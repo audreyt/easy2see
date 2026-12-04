@@ -14,6 +14,7 @@ import {ConfigPlugin, withEntitlementsPlist} from "expo/config-plugins"
 const withEasy2SeeEntitlements: ConfigPlugin = (config) => {
   return withEntitlementsPlist(config, (config) => {
     delete config.modResults["aps-environment"]
+    delete config.modResults["com.apple.developer.associated-domains"]
     return config
   })
 }

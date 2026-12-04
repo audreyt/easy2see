@@ -25,23 +25,21 @@ import {ConfigPlugin, withDangerousMod} from "@expo/config-plugins"
 
 const MARKER_BEGIN = "# @generated begin ios-pod-min-deployment-target"
 const MARKER_END = "# @generated end ios-pod-min-deployment-target"
-const MIN_DEPLOYMENT_TARGET = "12.0"
-
-function minDeploymentTargetRuby(): string {
+function minDeploymentTargetRuby(minimum: string): string {
   return [
     `    ${MARKER_BEGIN} (DO NOT MODIFY — plugins/ios-pod-min-deployment-target.ts)`,
     `    acs_ios12 = ['AzureCommunicationCalling', 'AzureCommunicationCommon']`,
     `    installer.pods_project.targets.each do |target|`,
     `      target.build_configurations.each do |config|`,
     `        if acs_ios12.include?(target.name)`,
-    `          config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '${MIN_DEPLOYMENT_TARGET}'`,
+    `          config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '${minimum}'`,
     `          if target.name == 'AzureCommunicationCommon'`,
     `            config.build_settings['DYLIB_INSTALL_NAME_BASE'] = '@rpath'`,
     `          end`,
     `        else`,
     `          current = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']`,
-    `          if current.nil? || current.to_f < ${MIN_DEPLOYMENT_TARGET}`,
-    `            config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '${MIN_DEPLOYMENT_TARGET}'`,
+    `          if current.nil? || Gem::Version.new(current) < Gem::Version.new('${minimum}')`,
+    `            config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '${minimum}'`,
     `          end`,
     `        end`,
     `      end`,
@@ -69,7 +67,10 @@ const withIosPodMinDeploymentTarget: ConfigPlugin = (config) => {
       if (!anchor.test(contents)) {
         throw new Error(`[ios-pod-min-deployment-target] no react_native_post_install(...) in Podfile`)
       }
-      contents = contents.replace(anchor, (m) => `${m}${minDeploymentTargetRuby()}\n`)
+      // Xcode 27 rejects legacy resource-bundle targets below iOS 15. For
+      // Easy2See, build them at the same minimum as the application.
+      const minimum = cfg.ios?.bundleIdentifier === "org.audreyt.easy2see" ? "15.5" : "12.0"
+      contents = contents.replace(anchor, (m) => `${m}${minDeploymentTargetRuby(minimum)}\n`)
       fs.writeFileSync(podfilePath, contents, "utf8")
       return cfg
     },

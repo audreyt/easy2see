@@ -246,7 +246,7 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       appleTeamId: isEasy2See ? "P8PJ468WJ2" : "T5XXXL6N36",
       ...(googleServicesPlist ? {googleServicesFile: googleServicesPlist} : {}),
       // Universal Links for the miniapp links come from the @mentra/engine plugin below.
-      associatedDomains: [],
+      ...(isEasy2See ? {} : {associatedDomains: []}),
       infoPlist: withHostPrompts({
         CFBundleDisplayName: appName,
         ...(isEasy2See ? {UIFileSharingEnabled: true, LSSupportsOpeningDocumentsInPlace: true} : {}),
@@ -521,7 +521,7 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
         },
       ],
       "expo-web-browser",
-      ...(isEasy2See ? ["./plugins/ios-easy2see-entitlements.ts", "./plugins/ios-easy2see-signing.ts"] : []),
+      ...(isEasy2See ? ["./plugins/ios-easy2see-entitlements.ts", "./plugins/ios-easy2see-signing.ts", "./plugins/ios-easy2see-pods.ts"] : []),
       "expo-image",
     ],
     experiments: {

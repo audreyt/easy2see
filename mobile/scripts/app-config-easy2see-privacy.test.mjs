@@ -68,7 +68,7 @@ for (const [name, env, androidPackage] of [
       properties.ios.extraPods.map((p) => p.name),
       ["AzureCommunicationCommon", "SDWebImage", "SDWebImageSVGCoder"],
     )
-    assert.deepEqual(config.ios.associatedDomains, [])
+    assert.equal(config.ios.associatedDomains, undefined)
     assert.deepEqual(config.android.intentFilters, [])
   })
 }
