@@ -6,7 +6,7 @@
     <title data-zh="Easy2See：手機與智慧眼鏡的即時字幕、翻譯與提詞器">Easy2See: captions, translation and teleprompter for your phone and smart glasses</title>
     <meta
       name="description"
-      content="Easy2See shows live captions and translation on your phone, and a teleprompter on supported display glasses such as Even G2. No account. Strict local mode keeps your input on your device; optional Gemini translation sends it to Google." data-zh="Easy2See 在手機上顯示即時字幕與翻譯，並在支援的顯示眼鏡（例如 Even G2）上提供提詞器。不需要帳號。嚴格本機模式不會傳出你的輸入；選用的 Gemini 翻譯會把輸入傳送給 Google。" />
+      content="Easy2See puts captions on your iPhone when you're listening and helps you follow your script when you're speaking. No account. Strict local translation keeps your input on your device; optional Gemini translation with your own key sends it to Google." data-zh="聽人說話時在 iPhone 上看字幕，演講時看著講稿說。不需要帳號。嚴格本機翻譯不會傳出你的輸入；選用的 Gemini 翻譯（使用你自己的金鑰）會把輸入傳送給 Google。" />
     <meta name="theme-color" content="#faf8f3" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1d1719" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
@@ -49,10 +49,10 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
     <main id="main">
       <div class="column hero">
         <p class="eyebrow">For iPhone &middot; Even G2 display glasses &middot; No account</p>
-        <h1>Words you can see, <em>right when you need them.</em></h1>
+        <h1>Follow a conversation <em>or give a talk</em></h1>
         <p class="lede">
-          Easy2See turns speech into live captions and translation on your phone, and puts a teleprompter on supported
-          display glasses such as Even G2. No account. Translation can stay strictly on your device, or use Google Gemini if you opt in.
+          Easy2See puts captions on your iPhone when you&rsquo;re listening and helps you follow your script when you&rsquo;re
+          speaking. The App Store release is in preparation.
         </p>
         <p class="note">
           <span class="label">Status</span>Easy2See's first App Store release is being prepared. It is not yet available
@@ -65,37 +65,37 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <h2 id="features">What Easy2See does</h2>
           <dl class="rows">
             <div class="row">
-              <dt>Live captions</dt>
+              <dt>Captions and translation</dt>
               <dd>
-                <p>See what is being said as it is said, on your phone screen.</p>
+                <p>Read live captions and translations on your iPhone without wearing glasses.</p>
                 <span class="tag">Works without glasses</span>
               </dd>
             </div>
             <div class="row">
-              <dt>Translation</dt>
+              <dt>Script on glasses</dt>
               <dd>
-                <p>Read speech translated into another language, on your device or, if you opt in, with Google Gemini.</p>
-                <span class="tag">Works without glasses</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>Teleprompter</dt>
-              <dd>
-                <p>Load a script and read it hands-free on the glasses display.</p>
+                <p>Use Even G2 to read your script without holding a screen.</p>
                 <span class="tag">Needs display glasses, such as Even G2</span>
+              </dd>
+            </div>
+            <div class="row">
+              <dt>Slides on a display</dt>
+              <dd>
+                <p>On supported devices, the teleprompter can show your slides on an external display.</p>
+                <span class="tag">Supported devices only</span>
               </dd>
             </div>
             <div class="row">
               <dt>Recorder</dt>
               <dd>
-                <p>Record audio and export it as a WAV file when you choose to.</p>
+                <p>Use Recorder to save audio and export it as a WAV file if you choose.</p>
                 <span class="tag">WAV export</span>
               </dd>
             </div>
             <div class="row">
               <dt>Easy2Say</dt>
               <dd>
-                <p>Conversation support that helps you reply, with AI cues on devices that support them.</p>
+                <p>Easy2Say offers cues to help you respond in a conversation on devices that support Apple Intelligence and run iOS 26 or later.</p>
                 <span class="tag">AI cues need iOS 26+ and Apple Intelligence</span>
               </dd>
             </div>
@@ -106,15 +106,17 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
       <section class="section" aria-labelledby="local">
         <div class="column">
           <h2 id="local">You choose what leaves your device</h2>
-          <p>
-            Captions, teleprompter, Recorder WAV exports and Easy2Say conversation AI run locally. In strict local
-            mode, translation uses Apple's on-device translation and never sends your input anywhere. If you opt in to
-            Gemini translation, the speech or text you translate goes to Google, under Google's own terms and privacy
-            policy. The developer does not receive your speech, transcripts, scripts or recordings in either mode.
+          <p class="lede">
+            You don&rsquo;t need an Easy2See account. Strict local translation never sends audio or text to a cloud
+            service. Google Gemini translation sends speech or text to Google only if you turn it on and provide your
+            own API key.
           </p>
           <p>
-            There is no account to create, and Easy2See does not include app analytics or crash-reporting services. Read
-            the <a href="/privacy/">privacy policy</a> for the details.
+            Captions, teleprompter, Recorder WAV exports and Easy2Say conversation AI run locally. If you opt in to
+            Gemini, what you translate goes to Google under Google's own terms and privacy policy. The developer does
+            not receive your speech, transcripts, scripts or recordings in either mode, and Easy2See does not include
+            app analytics or crash-reporting services. Read the <a href="/privacy/">privacy policy</a> for the
+            details.
           </p>
         </div>
       </section>
@@ -204,10 +206,9 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
     <main id="main">
       <div class="column hero">
         <p class="eyebrow">適用於 iPhone &middot; Even G2 顯示眼鏡 &middot; 不需要帳號</p>
-        <h1>看得見的文字，<em>就在你需要的那一刻。</em></h1>
+        <h1>聊天時看字幕，<em>演講時看講稿</em></h1>
         <p class="lede">
-          Easy2See 把語音轉成手機上的即時字幕與翻譯，並在支援的顯示眼鏡（例如 Even
-          G2）上提供提詞器。不需要帳號。翻譯可以完全留在你的裝置上，也可以在你選擇啟用時使用 Google Gemini。
+          用 Easy2See 聽人說話時，可以在 iPhone 上看字幕；輪到你演講時，也能看著講稿說。Easy2See 正在準備上架 App Store。
         </p>
         <p class="note"><span class="label">狀態</span>Easy2See 的首個 App Store 版本正在準備中，目前還不能下載。</p>
       </div>
@@ -217,37 +218,37 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <h2 id="features">Easy2See 的功能</h2>
           <dl class="rows">
             <div class="row">
-              <dt>即時字幕</dt>
+              <dt>字幕與翻譯</dt>
               <dd>
-                <p>把正在說的話，即時顯示在手機螢幕上。</p>
+                <p>不必戴眼鏡，就能直接在 iPhone 上看即時字幕和翻譯。</p>
                 <span class="tag">不需要眼鏡也能使用</span>
               </dd>
             </div>
             <div class="row">
-              <dt>翻譯</dt>
+              <dt>眼鏡上看講稿</dt>
               <dd>
-                <p>閱讀翻譯成另一種語言的語音內容，可以在你的裝置上進行，或在你選擇啟用時使用 Google Gemini。</p>
-                <span class="tag">不需要眼鏡也能使用</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>提詞器</dt>
-              <dd>
-                <p>載入稿件，在眼鏡顯示器上免持閱讀。</p>
+                <p>戴上 Even G2 就能看講稿，不必手拿螢幕。</p>
                 <span class="tag">需要有顯示功能的眼鏡，例如 Even G2</span>
+              </dd>
+            </div>
+            <div class="row">
+              <dt>外接螢幕放投影片</dt>
+              <dd>
+                <p>在支援的裝置上使用提詞器時，可以把投影片放到外接螢幕上播放。</p>
+                <span class="tag">僅限支援的裝置</span>
               </dd>
             </div>
             <div class="row">
               <dt>錄音機（Recorder）</dt>
               <dd>
-                <p>錄下音訊，並在你選擇時匯出成 WAV 檔。</p>
+                <p>你可以用 Recorder 儲存錄音，需要時再匯出成 WAV 檔。</p>
                 <span class="tag">WAV 匯出</span>
               </dd>
             </div>
             <div class="row">
               <dt>Easy2Say</dt>
               <dd>
-                <p>協助你在對話中回應，並在支援的裝置上提供 AI 提示。</p>
+                <p>如果你的裝置支援 Apple Intelligence，且使用 iOS 26 或以上版本，Easy2Say 就能在聊天時提供提示，幫你接話。</p>
                 <span class="tag">AI 提示需要 iOS 26 或更新版本，以及 Apple Intelligence</span>
               </dd>
             </div>
@@ -258,13 +259,13 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
       <section class="section" aria-labelledby="local">
         <div class="column">
           <h2 id="local">由你決定哪些內容會離開裝置</h2>
-          <p>
-            即時字幕、提詞器、Recorder 的 WAV 匯出檔，以及 Easy2Say 的對話 AI，都在本機執行。在嚴格本機模式下，翻譯使用
-            Apple 的裝置端翻譯，不會把你的輸入傳到任何地方。如果你選擇啟用 Gemini 翻譯，你要翻譯的語音或文字會傳送給
-            Google，並適用 Google 自己的條款與隱私權政策。不論哪種模式，開發者都不會收到你的語音、逐字稿、稿件或錄音。
+          <p class="lede">
+            使用 Easy2See 不需要註冊帳號。嚴格本機翻譯模式不會將音訊或文字傳送到任何雲端服務。只有在你啟用 Google Gemini 翻譯並提供自己的 API 金鑰後，這項功能才會將語音或文字傳送給 Google。
           </p>
           <p>
-            不必建立帳號，Easy2See 也不包含應用程式分析或當機回報服務。詳情請閱讀<a href="/privacy/">隱私權政策</a>。
+            即時字幕、提詞器、Recorder 的 WAV 匯出檔，以及 Easy2Say 的對話 AI，都在本機執行。如果你選擇啟用 Gemini，你要翻譯的內容會傳送給
+            Google，並適用 Google 自己的條款與隱私權政策。不論哪種模式，開發者都不會收到你的語音、逐字稿、稿件或錄音，Easy2See
+            也不包含應用程式分析或當機回報服務。詳情請閱讀<a href="/privacy/">隱私權政策</a>。
           </p>
         </div>
       </section>
