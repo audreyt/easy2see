@@ -1,6 +1,7 @@
 package com.mentra.bluetoothsdk.sgcs
 
 import com.mentra.bluetoothsdk.BluetoothSdkDefaults
+import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceStore
 import com.mentra.bluetoothsdk.PhotoRequest
@@ -51,7 +52,7 @@ abstract class SGCManager {
     abstract fun sortMicRanking(list: MutableList<String>): MutableList<String>
 
     // Camera & Media
-    abstract fun requestPhoto(request: PhotoRequest)
+    abstract fun uploadPhoto(request: PhotoRequest)
     abstract fun startStream(message: MutableMap<String, Any>)
     abstract fun stopStream()
     /**
@@ -59,7 +60,6 @@ abstract class SGCManager {
      * Mentra Live overrides this; other devices stay on the no-op.
      */
     open fun replayStreamControlReady() {}
-    abstract fun sendStreamKeepAlive(message: MutableMap<String, Any>)
     abstract fun startVideoRecording(requestId: String, save: Boolean, sound: Boolean)
     open fun queryVideoRecordingStatus(requestId: String) {
         Bridge.log("SGC: queryVideoRecordingStatus operation not supported")
@@ -347,6 +347,11 @@ abstract class SGCManager {
 
     // Incident Reporting
     abstract fun sendIncidentId(incidentId: String, apiBaseUrl: String? = null)
+
+    /** Tell the glasses Cloud recorded [reportId] for a BES crash incident (Mentra Live only). */
+    open fun sendBesCrashReported(incidentKey: String, reportId: String) {
+        throw BluetoothSdkException("unsupported_device", "BES crash reporting is not supported on $type.")
+    }
 
     // Gallery
     abstract fun queryGalleryStatus()

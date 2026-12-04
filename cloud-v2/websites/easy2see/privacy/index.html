@@ -6,14 +6,14 @@
     <title data-zh="Easy2See 隱私權政策">Easy2See Privacy Policy</title>
     <meta
       name="description"
-      content="How Easy2See handles your data: content is processed and stored on your device, with no account and no developer cloud processing or app analytics." data-zh="說明 Easy2See 如何處理你的資料：內容在你的裝置上處理與儲存，不需要帳號，開發者也不做雲端處理或應用程式分析。" />
+      content="How Easy2See handles your data: no account and no app analytics. Strict local mode keeps your input on your device; optional Gemini translation sends it to Google." data-zh="說明 Easy2See 如何處理你的資料：不需要帳號，也沒有應用程式分析。嚴格本機模式讓輸入留在你的裝置上；選用的 Gemini 翻譯會把輸入傳送給 Google。" />
     <meta name="theme-color" content="#faf8f3" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1d1719" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
     <link rel="canonical" href="https://easy2see.app/privacy/" />
     <link rel="icon" href="/assets/easy2see-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/site.css" />
-  
+
     <script>(function(){
 var K='easy2see-lang',d=document.documentElement,s=null,q=null;
 try{q=new URLSearchParams(location.search).get('lang');s=localStorage.getItem(K);}catch(e){}
@@ -51,16 +51,16 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <div class="page-head">
           <p class="eyebrow">Privacy</p>
           <h1>Privacy policy</h1>
-          <p class="meta">Last updated: 1 October 2026</p>
+          <p class="meta">Last updated: 4 December 2026</p>
           <p class="lede">
-            The short version: your content is processed and stored on your device. We run no cloud service for it and
-            no app analytics.
+            The short version: no account and no app analytics. In strict local mode your content stays on your
+            device. If you opt in to Gemini translation, the input you translate is sent to Google.
           </p>
         </div>
 
         <div class="prose">
           <h2>Who we are</h2>
-          <p>Easy2See is made by Audrey Tang. Contact: <a href="mailto:au@civic.ai">au@civic.ai</a>.</p>
+          <p>Easy2See is an independent fork of MentraOS, developed in the open on <a href="https://github.com/audreyt/easy2see">GitHub</a>. To ask a privacy question, open an issue on its <a href="https://github.com/audreyt/easy2see/issues">issues page</a>.</p>
 
           <h2>No account</h2>
           <p>
@@ -69,9 +69,20 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
           <h2>What stays on your device</h2>
           <p>
-            Captions, translation, teleprompter scripts, Recorder audio and WAV exports, and Easy2Say conversation AI
-            are processed and stored locally on your device. The developer does not receive this content and does not
-            process it in the cloud.
+            Captions, teleprompter scripts, Recorder audio and WAV exports, and Easy2Say conversation AI are processed
+            and stored locally on your device. In strict local mode, translation uses Apple's on-device translation and
+            never sends your input over the network. The developer does not receive this content and does not process
+            it in the cloud.
+          </p>
+
+          <h2>Optional cloud translation with Gemini</h2>
+          <p>
+            Gemini translation is opt-in. If you choose the Gemini Live engine and add your own Gemini API key, the
+            speech or text you translate is sent to Google's Gemini service. Google handles it under its own terms and
+            privacy policy, and we cannot control or make promises about how Google processes or keeps it. Some
+            languages, such as Tibetan, need this mode. Your key is stored in your device's iOS Keychain, and you can
+            remove it in the translation settings. To keep translation input on your device, choose the On-Device
+            engine.
           </p>
 
           <h2>No analytics or crash reporting</h2>
@@ -116,10 +127,10 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             and browser details to serve pages. The site sets no cookies, has no forms and uses no analytics.
           </p>
 
-          <h2>Email</h2>
+          <h2>Reporting issues</h2>
           <p>
-            If you email us, we use your message and address to reply to you. Please do not send recordings or other
-            sensitive content.
+            Issues on GitHub are public, and GitHub's own terms and privacy policy apply to them. Please do not post
+            recordings, credentials, API keys, transcripts or other sensitive content.
           </p>
 
           <h2>Deleting your data</h2>
@@ -132,14 +143,14 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <p>If this policy changes, we will update this page and the date above.</p>
 
           <h2>Contact</h2>
-          <p>Questions about privacy: <a href="mailto:au@civic.ai">au@civic.ai</a>.</p>
+          <p>Questions about privacy: open an issue on the <a href="https://github.com/audreyt/easy2see/issues">GitHub issues page</a>.</p>
         </div>
       </div>
     </main>
 
     <footer class="site-footer">
       <div class="column">
-        <p>Easy2See by Audrey Tang. App Store release in preparation.</p>
+        <p>Easy2See. App Store release in preparation.</p>
         <p>
           A <a href="https://github.com/audreyt/easy2see">fork</a> of <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> by Mentra Labs, Inc. and
           contributors, under the
@@ -148,7 +159,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <p>
           <a href="/">Home</a> &middot; <a href="/support/">Support</a> &middot;
           <a href="/privacy/">Privacy</a> &middot;
-          <a href="mailto:au@civic.ai">au@civic.ai</a>
+          <a href="https://github.com/audreyt/easy2see/issues">Issues</a>
         </p>
       </div>
     </footer>
@@ -172,21 +183,29 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <div class="page-head">
           <p class="eyebrow">隱私權</p>
           <h1>隱私權政策</h1>
-          <p class="meta">最後更新：2026 年 10 月 1 日</p>
-          <p class="lede">簡短版：你的內容在你的裝置上處理與儲存。我們不為這些內容提供雲端服務，也不做應用程式分析。</p>
+          <p class="meta">最後更新：2026 年 12 月 4 日</p>
+          <p class="lede">簡短版：不需要帳號，也沒有應用程式分析。在嚴格本機模式下，你的內容留在你的裝置上。如果你選擇啟用 Gemini 翻譯，你要翻譯的輸入會傳送給 Google。</p>
         </div>
 
         <div class="prose">
           <h2>我們是誰</h2>
-          <p>Easy2See 由唐鳳製作。聯絡信箱：<a href="mailto:au@civic.ai">au@civic.ai</a>。</p>
+          <p>Easy2See 是 MentraOS 的獨立分支版本，在 <a href="https://github.com/audreyt/easy2see">GitHub</a> 上公開開發。若有隱私問題，請到它的<a href="https://github.com/audreyt/easy2see/issues">問題回報頁面</a>提出。</p>
 
           <h2>不需要帳號</h2>
           <p>使用 Easy2See 不需要建立帳號，我們也不會在應用程式中詢問你的姓名或電子郵件地址。</p>
 
           <h2>留在你裝置上的內容</h2>
           <p>
-            即時字幕、翻譯、提詞器稿件、Recorder 的錄音與 WAV 匯出檔，以及 Easy2Say 的對話
-            AI，都在你的裝置上處理並儲存於本機。開發者不會收到這些內容，也不會在雲端處理它們。
+            即時字幕、提詞器稿件、Recorder 的錄音與 WAV 匯出檔，以及 Easy2Say 的對話
+            AI，都在你的裝置上處理並儲存於本機。在嚴格本機模式下，翻譯使用 Apple 的裝置端翻譯，不會透過網路傳送你的輸入。開發者不會收到這些內容，也不會在雲端處理它們。
+          </p>
+
+          <h2>選用的 Gemini 雲端翻譯</h2>
+          <p>
+            Gemini 翻譯需要你主動選用。如果你選擇 Gemini Live 引擎並加入你自己的 Gemini API
+            金鑰，你要翻譯的語音或文字會傳送到 Google 的 Gemini 服務。Google
+            依其自身條款與隱私權政策處理這些內容，我們無法控制，也不對它如何處理或保存作任何承諾。部分語言（例如藏語）需要此模式。你的金鑰儲存在裝置的
+            iOS 鑰匙圈中，你可以在翻譯設定中移除。想讓翻譯輸入留在裝置上，請選擇「在裝置上」引擎。
           </p>
 
           <h2>沒有分析或當機回報</h2>
@@ -217,8 +236,8 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             位址與瀏覽器細節。本網站不設定 Cookie，沒有表單，也不使用分析。
           </p>
 
-          <h2>電子郵件</h2>
-          <p>如果你寄信給我們，我們會用你的訊息與電子郵件地址來回覆你。請不要寄送錄音或其他敏感內容。</p>
+          <h2>回報問題</h2>
+          <p>GitHub 上的 issue 是公開的，並適用 GitHub 自己的條款與隱私權政策。請不要張貼錄音、憑證、API 金鑰、逐字稿或其他敏感內容。</p>
 
           <h2>刪除你的資料</h2>
           <p>
@@ -230,14 +249,14 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <p>如果這份政策有變動，我們會更新此頁面與上方的日期。</p>
 
           <h2>聯絡</h2>
-          <p>有關隱私的問題：<a href="mailto:au@civic.ai">au@civic.ai</a>。</p>
+          <p>有關隱私的問題：請到 <a href="https://github.com/audreyt/easy2see/issues">GitHub 問題回報頁面</a>開一個 issue。</p>
         </div>
       </div>
     </main>
 
     <footer class="site-footer">
       <div class="column">
-        <p>Easy2See 由唐鳳製作。App Store 版本籌備中。</p>
+        <p>Easy2See。App Store 版本籌備中。</p>
         <p>
           本專案是 Mentra Labs, Inc. 與貢獻者所開發之
           <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> 的<a href="https://github.com/audreyt/easy2see">分支版本</a>，採用
@@ -246,7 +265,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <p>
           <a href="/">首頁</a> &middot; <a href="/support/">支援</a> &middot;
           <a href="/privacy/">隱私權</a> &middot;
-          <a href="mailto:au@civic.ai">au@civic.ai</a>
+          <a href="https://github.com/audreyt/easy2see/issues">問題回報</a>
         </p>
       </div>
     </footer>

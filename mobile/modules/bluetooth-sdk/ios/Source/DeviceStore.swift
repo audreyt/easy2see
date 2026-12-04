@@ -31,10 +31,13 @@ class DeviceStore {
         store.set("glasses", "micEnabled", false)
         store.set("glasses", "voiceActivityDetectionEnabled", BluetoothSdkDefaults.voiceActivityDetectionEnabled)
         store.set("glasses", "bluetoothClassicConnected", false)
+        store.set("glasses", "bluetoothClassicProfilesConnected", false)
+        store.set("glasses", "bluetoothAudioRouted", false)
         store.set("glasses", "caseRemoved", true)
         store.set("glasses", "caseOpen", true)
         store.set("glasses", "caseCharging", false)
         store.set("glasses", "caseBatteryLevel", -1)
+        store.set("glasses", "heat", GlassesHeat.ok.rawValue)
         store.set("glasses", "headUp", false)
         store.set("glasses", "bluetoothMacAddress", "")
         store.set("glasses", "wifiMacAddress", "")
@@ -50,6 +53,7 @@ class DeviceStore {
         store.set("glasses", "hotspotSsid", "")
         store.set("glasses", "hotspotPassword", "")
         store.set("glasses", "hotspotGatewayIp", "")
+        store.set("glasses", "hotspotFrequency", 0)
         store.set("glasses", "bluetoothName", "")
         store.set("glasses", "macAddress", "")
         store.set("glasses", "controllerConnected", false)
@@ -59,6 +63,7 @@ class DeviceStore {
         store.set("glasses", "signalStrength", -1)
         store.set("glasses", "signalStrengthUpdatedAt", 0)
         store.set("glasses", "ringSignalStrength", -1)
+        store.set("glasses", "audioSetup", GlassesAudioSetupState.idle.toMap())
 
         // CORE STATE:
         store.set("bluetooth", "systemMicUnavailable", false)
@@ -130,7 +135,7 @@ class DeviceStore {
         dashboardHeightDebounceTask?.cancel()
         dashboardHeightDebounceTask = Task { @MainActor in
             try? await Task.yield()
-            let h = store.get("bluetooth", "dashboard_height") as? Int ?? 4
+            let h = intValue(store.get("bluetooth", "dashboard_height")) ?? 4
             DeviceManager.shared.sgc?.setDashboardHeightOnly(h)
         }
     }
@@ -139,15 +144,39 @@ class DeviceStore {
         dashboardDepthDebounceTask?.cancel()
         dashboardDepthDebounceTask = Task { @MainActor in
             try? await Task.yield()
-            let d = store.get("bluetooth", "dashboard_depth") as? Int ?? 2
+            let d = intValue(store.get("bluetooth", "dashboard_depth")) ?? 2
             DeviceManager.shared.sgc?.setDashboardDepthOnly(d)
         }
+    }
+
+    /// Publishes `GlassesStatus.audioSetup` and `audio_setup_changed` when the state changed.
+    @discardableResult
+    func publishAudioSetup(_ state: GlassesAudioSetupState) -> Bool {
+        guard GlassesAudioSetupState(map: store.get("glasses", "audioSetup")) != state else { return false }
+        let map = state.toMap()
+        store.set("glasses", "audioSetup", map)
+        Bridge.sendTypedMessage("audio_setup_changed", body: ["state": map])
+        return true
+    }
+
+    /// Glasses without a driver-specific audio rule report `not_applicable` while ready and
+    /// `idle` otherwise. Runs before readiness is stored, so the update that marks the glasses
+    /// ready already carries the matching `audioSetup`.
+    private func publishModelDefaultAudioSetup(_ category: String, _ key: String, _ value: Any) {
+        guard ObservableStore.normalizeCategory(category) == "glasses", key == "fullyBooted",
+              let ready = value as? Bool,
+              DeviceManager.shared.sgc?.publishesAudioSetup != true
+        else { return }
+        publishAudioSetup(.modelDefault(ready: ready))
     }
 
     /// Apply changes with side effects
     func apply(_ category: String, _ key: String, _ value: Any) {
         let oldValue = store.get(category, key)
         let storeWouldSkipSet = store.wouldSkipSet(category, key, value)
+        if !storeWouldSkipSet {
+            publishModelDefaultAudioSetup(category, key, value)
+        }
         store.set(category, key, value)
         if storeWouldSkipSet {
             return
@@ -202,7 +231,7 @@ class DeviceStore {
             }
 
         case ("bluetooth", "brightness"):
-            let b = value as? Int ?? 50
+            let b = intValue(value) ?? 50
             let auto = store.get("bluetooth", "auto_brightness") as? Bool ?? true
             Task {
                 guard let device = DeviceManager.shared.sgc else { return }
@@ -214,7 +243,7 @@ class DeviceStore {
             }
 
         case ("bluetooth", "auto_brightness"):
-            let b = store.get("bluetooth", "brightness") as? Int ?? 50
+            let b = intValue(store.get("bluetooth", "brightness")) ?? 50
             let auto = value as? Bool ?? true
             let autoBrightnessChanged = (oldValue as? Bool) != auto
             Task {
@@ -236,7 +265,7 @@ class DeviceStore {
             scheduleDashboardDepthToGlasses()
 
         case ("bluetooth", "head_up_angle"):
-            if let angle = value as? Int {
+            if let angle = intValue(value) {
                 DeviceManager.shared.sgc?.setHeadUpAngle(angle)
             }
 

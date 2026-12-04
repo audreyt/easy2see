@@ -46,6 +46,8 @@ changes. Adding this JS package alone cannot reroute logs in an older binary.
 - React Native `0.72+`.
 - Expo `49+` when using Expo.
 - Android min SDK `28+`.
+- Android source builds use Kotlin `2.3.0+`; the Expo config plugin selects it
+  automatically. The public Maven SDK still targets Kotlin 2.1 consumers.
 - iOS deployment target `15.1+`.
 - Native macOS deployment target `13+`. The Starter Kit's separate
   `react-native-macos` host requires macOS `14+` and a matching React Native / Expo
@@ -90,6 +92,16 @@ For Expo apps, add the plugin to `app.json` or `app.config.ts`:
     ]
   }
 }
+```
+
+On iOS the SDK's speech models link against onnxruntime's C library, the
+`onnxruntime-c` pod. Its usual download host, `download.onnxruntime.ai`, can be
+unreachable, so the plugin adds Mentra's copy of the pod to your `Podfile`. An
+app without the plugin (React Native without Expo) adds the same line to its
+app target:
+
+```ruby
+pod 'onnxruntime-c', :podspec => 'https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/onnxruntime-c-1.18.0/onnxruntime-c.podspec.json'
 ```
 
 Then regenerate native projects and run a development build:
@@ -217,9 +229,9 @@ reordering rows just because RSSI metadata arrives later.
 
 ## Mentra SDK Usage Analytics
 
-The SDK sends three usage events to Mentra's PostHog project by default so
-Mentra can understand SDK adoption, successful glasses connections, and
-enterprise device deployments:
+The SDK sends usage events to Mentra's PostHog project by default so Mentra
+can understand SDK adoption, glasses connections, enterprise device
+deployments, and how Mentra Live features are used:
 
 - `bluetooth_sdk_started`: sent once per app runtime after the native SDK starts.
 - `bluetooth_sdk_glasses_connected`: sent when SDK status transitions from not connected to connected.
@@ -228,6 +240,45 @@ enterprise device deployments:
 The connected event waits for the glasses model when the model is not known at
 the moment the connection flag flips; if the connection ends first it is sent
 without a model and with `glasses_model_unresolved=true`.
+
+Each usage occurrence below is one event, sent when it happens:
+
+- `bluetooth_sdk_glasses_disconnected`: a connection reported as connected
+  ended. Carries `session_duration_ms`, `disconnect_reason` (`user_disconnect`,
+  `forget`, `cancel`, `bluetooth_off`, `link_lost`, or `unknown`), and the
+  battery levels seen during the connection. A connection already up when the
+  SDK started is not reported.
+- `bluetooth_sdk_photo_taken`: an `uploadPhoto` call settled, or a photo taken
+  with the glasses button failed (successful button photos never reach the
+  phone). Carries `trigger` (`api` / `button`), `success`, `error_code`,
+  `latency_ms`, the requested size, mode, compression, gallery save and
+  transfer method, and `file_size_bytes` when the response carries it.
+- `bluetooth_sdk_video_recorded`: an app- or button-started recording stopped
+  or failed. Carries `trigger`, `success`, `error_code`, `duration_ms` (phone
+  clock, start to stop status), the requested resolution and frame rate,
+  gallery save, maximum duration, and `stopped_by_app`.
+- `bluetooth_sdk_stream_started` / `bluetooth_sdk_stream_ended`: a
+  `startStream` call settled, and that stream later ended. `protocol` comes
+  from the URL scheme only (`rtmp`, `srt`, `whip`, or `unknown`). The start
+  carries the requested video settings, `capture_audio`, `glasses_network`, and
+  `latency_ms`; the end carries `duration_ms`, `end_state`, `stopped_by_app`,
+  `reconnect_attempts`, `error_code`, and the last bitrate, frame rate, dropped
+  frames, and temperature when the stream reported statistics.
+- `bluetooth_sdk_mic_session`: the active microphone turned off or changed.
+  Carries `duration_ms`, `mic_source`, and `local_transcription`.
+- `bluetooth_sdk_wifi_setup` / `bluetooth_sdk_hotspot_started`:
+  `sendWifiCredentials` settled, or the glasses hotspot was asked to start,
+  with `success`, `error_code`, and `latency_ms`.
+- `bluetooth_sdk_ota_finished`: a glasses software update completed or failed,
+  with the failed step and error, `total_steps`, `duration_ms`, and the
+  glasses versions it started from.
+- `bluetooth_sdk_request_failed`: a glasses command timed out
+  (`error_code=request_timeout`), named by `operation`. At most 100 per SDK
+  start.
+
+These usage events also carry the connected glasses' `glasses_model`,
+`glasses_device_id` and `glasses_build_number` when known. A recording or
+stream whose end never reaches the running app produces only its start.
 
 Analytics delivery never blocks Bluetooth SDK behavior: events are submitted
 asynchronously off the caller thread. An upload that fails (no network, non-2xx)
@@ -281,10 +332,30 @@ write token, not a private PostHog personal API key. Apps do not configure the
 analytics destination; these SDK usage events are always sent to Mentra's
 PostHog project unless analytics are disabled.
 
+### Update check
+
+Separately from analytics, the SDK checks for a newer SDK release every time it
+starts, whether or not analytics are disabled. The check is one HTTPS request
+(4-second timeout, no retry) to
+`https://core.mentraglass.com/api/client/bluetooth-sdk/update-check` carrying
+`install_id` (the same anonymous install id analytics uses), `app_identifier`,
+`app_version`, `app_build`, `app_build_type`, `app_install_source`,
+`app_environment`, `sdk_version`, `sdk_platform`, `sdk_surface`,
+`os_platform`, and `os_version`. Mentra records each check. The SDK compares
+itself with the latest release on its own channel (stable, beta, or dev).
+
+When a newer release exists, the SDK prints a banner with the update command to
+the developer console: Logcat (`MentraBluetoothSDK` tag) on Android, the Xcode
+console on iOS, and `console.warn` in React Native, which shows as a LogBox
+warning in debug builds. The banner repeats every 15 minutes while the SDK
+instance lives. Nothing is shown in app UI. A network that blocks
+`core.mentraglass.com` loses only the banner; SDK behavior is unchanged.
+
 Captured properties include `event_source`, `sdk_platform`, `sdk_surface`,
 `sdk_version`, `app_identifier` (the Android package or iOS bundle identifier),
 the platform-specific `app_package` or `app_bundle_identifier`, OS
-platform/version, and `event_kind`. Every event also carries host build facts:
+platform/version, `phone_manufacturer`, `phone_model`, `locale`, `timezone`,
+and `event_kind`. Every event also carries host build facts:
 `app_version`, `app_build`, `app_build_type` (`debug` / `release`),
 `app_install_source` (`play_store`, `app_store`, `testflight`, `adhoc_or_dev`,
 `simulator`, `sideload`, a named third-party store, `other_store`, or `unknown`
@@ -308,15 +379,18 @@ decode it from the glasses' BLE advertisement / manufacturer data.
 
 Apart from that glasses serial, the SDK does not upload BLE MAC addresses,
 CoreBluetooth identifiers, the host phone's Android device serial, Bluetooth
-device names, user ids, tokens, Wi-Fi credentials, microphone data, photos, or
-transcripts. PostHog receives a locally generated anonymous SDK install id as
+device names, user ids, tokens, Wi-Fi names or credentials, stream, webhook or
+upload URLs, microphone data, photos, videos, or transcripts, and it never reads
+device location. Error details have URLs removed before they are sent. PostHog
+derives an approximate location (country, region, city) from the IP address
+each event is sent from. PostHog receives a locally generated anonymous SDK install id as
 `distinct_id`, and events include `$process_person_profile: false`.
 
 ## React Hooks
 
 React Native apps can import optional lifecycle helpers from the `react`
 subpath for common lifecycle plumbing. Use the root `BluetoothSdk` object for
-commands such as `requestPhoto()`, `startStream()`, and `setMicState()`.
+commands such as `uploadPhoto()`, `startStream()`, and `setMicState()`.
 
 ```tsx
 import {Button, Text, View} from "react-native"
@@ -352,7 +426,7 @@ pass a `defaultDeviceStorage` adapter to `useMentraBluetooth` if you want a
 default device to survive app restarts.
 
 Use `useMentraBluetooth()` as the React status API for connection, battery,
-Wi-Fi, hotspot, scan, and SDK runtime state.
+Wi-Fi, scan, and SDK runtime state.
 
 The React hook exposes `glasses.connection` as a discriminated union:
 
@@ -382,9 +456,59 @@ const discoveredDevice = await scanAndChooseDevice()
 await BluetoothSdk.connect(discoveredDevice)
 await saveDeviceToYourAppStorage(discoveredDevice)
 
-await BluetoothSdk.clearDefaultDevice()
+await BluetoothSdk.unpair()
 await saveDeviceToYourAppStorage(null)
 ```
+
+## Mentra Live pairing
+
+React Native apps should use `MentraLivePairingFlow` or `useMentraLivePairing` from
+`@mentra/engine/pairing`. They provide the same scan, bond adoption, connect, Pair
+Audio and failure flow as the Mentra App. See
+[Pair Mentra Live](https://docs.mentraglass.com/bluetooth-sdk/pairing).
+
+`confirmReplaceOwner()` and `confirm_replace_owner_result` are removed. `owner_replaced` is deprecated and is never emitted. The replacement is `GlassesStatus.pairingState`, also delivered as `pairing_state_changed`. SDK `3.3.0` removed them; apps upgrading from `3.2` follow [MIGRATION.md](./MIGRATION.md).
+
+On supported Mentra Live firmware, three power-button presses open one 120-second window and the glasses speak a 4-character code. Three presses again cancel it. The phone that was already paired pauses automatic reconnect for that window plus a 30-second margin (`pairingState.endsAtMs`), then reconnects after `pairing_mode_ended` with `reason` `"timeout"` or `"cancelled"`. If the glasses stop accepting this phone (another phone paired, or repeated authentication rejections on secure-pairing firmware), this phone's state becomes `pairing_rejected`: reconnect stops, and the UI should show Pair Again. That state clears only after a successful explicit pair or `forget()`.
+
+`useMentraBluetooth().glasses` does not include `pairingState`. Read `getGlassesStatus()`, `subscribeGlassesStatus()`, or:
+
+```ts
+BluetoothSdk.addListener("pairing_state_changed", (event) => {
+  if (event.state.state === "pairing_rejected") showPairAgain()
+})
+
+BluetoothSdk.addListener("pair_failure", (event) => {
+  if (event.code === "ios_forget_pairing") {
+    // iOS still has a Bluetooth pairing for these glasses.
+    // Settings > Bluetooth > Forget This Device, then pair again.
+  }
+})
+```
+
+`entering_pairing_mode` includes `window_id`. `pairing_info` includes `auto_audio` and no longer includes `awaiting_confirm` or `retained_owner_link`. With `former_owner_keys: true` the glasses keep this phone's keys after another phone takes them over or this phone unpairs, and take it back in pairing mode with the pairing it has: the SDK keeps the phone's Bluetooth pairing on Android, and an iOS app need not send the person to forget the glasses in Settings after Unpair. Do not use the word "owner" in user-facing sample copy.
+
+## Glasses audio setup
+
+`GlassesStatus.audioSetup`, also delivered as `audio_setup_changed` (`{state}`), says whether the user has to do anything to get glasses audio working. The SDK decides it for every glasses model. Render it; do not add your own audio timers or platform checks.
+
+| `audioSetup.state` | Meaning | What to show |
+| --- | --- | --- |
+| `idle` | No glasses session | Nothing |
+| `not_applicable` | No audio step (Android attaches audio from the BLE bond; glasses without Classic audio) | Nothing |
+| `connecting` | Glasses connected, audio expected to come up on its own | A "connecting" state |
+| `connected` | Classic audio (A2DP or HFP) is up | Nothing |
+| `needs_user` | Audio did not come up on its own (`action: "connect_in_settings"`) | Ask the user to connect the glasses in Settings > Bluetooth |
+
+On iPhone, after a pair the SDK waits up to 8 seconds on firmware that brings audio up from the BLE pair and reports `needs_user` at once on older firmware. After a reconnect it waits 10 seconds. The state moves to `connected` as soon as audio comes up. Mentra Live firmware that reports its own audio link (`classic_link`) is preferred over the phone's audio route, which is wrong while another Bluetooth audio device holds it.
+
+```ts
+BluetoothSdk.addListener("audio_setup_changed", (event) => {
+  if (event.state.state === "needs_user") showConnectAudioInSettings()
+})
+```
+
+`useMentraBluetooth().glasses` does not include `audioSetup`. Read `getGlassesStatus()`, `subscribeGlassesStatus()`, or the event.
 
 ## Native notification controls
 
@@ -426,9 +550,6 @@ console.log(wifiStatus.state)
 
 const forgetResult = await BluetoothSdk.forgetWifiNetwork("Office WiFi")
 console.log(forgetResult.outcome)
-
-const hotspotStatus = await BluetoothSdk.setHotspotState(true)
-console.log(hotspotStatus.state)
 
 await BluetoothSdk.setWifiAdbState(true) // Mentra Live Wi-Fi ADB (wireless debugging)
 
@@ -506,8 +627,8 @@ Disabling restores normal hotspot-only behavior: the server rebinds to an active
 
 Both the native SDK and ASG client need this command; older glasses firmware times out without claiming success. The client app must have local-network access and permit cleartext HTTP to the local device under its platform/MDM policy.
 
-WiFi, hotspot, and version-info commands resolve from the ASG response path, not local dispatch:
-`requestWifiScan()` resolves from the ASG `wifi_scan_result` completion response with the updated scan list, including `[]` when no networks are found. Intermediate `wifi_scan_result` events can arrive with `scanComplete: false` while the glasses stream discovered networks; the final event uses `scanComplete: true`. If older glasses stream non-empty scan results but never send the completion event, the request resolves with the accumulated scan list when the request times out. `sendWifiCredentials()` resolves when the requested SSID is connected, `forgetWifiNetwork()` returns a semantic `WifiForgetResult`, `getSavedWifiNetworks()` returns a semantic `SavedWifiNetworksResult`, `setHotspotState()` resolves when the requested hotspot state is reported, and `requestVersionInfo()` waits for all chunks declared by the correlated response's `chunkCount`, `chunkIndex`, and `final` metadata. Legacy single-message responses complete immediately. Factory ASG27 declares build 27 in `version_info_1` and completes on its final `version_info_2` carrying the OTA URL; other legacy chunked responses complete on `version_info_3` after `version_info_1`. Missing final chunks time out rather than returning partial data after a quiet period.
+WiFi and version-info commands resolve from the ASG response path, not local dispatch:
+`requestWifiScan()` resolves from the ASG `wifi_scan_result` completion response with the updated scan list, including `[]` when no networks are found. Intermediate `wifi_scan_result` events can arrive with `scanComplete: false` while the glasses stream discovered networks; the final event uses `scanComplete: true`. If older glasses stream non-empty scan results but never send the completion event, the request resolves with the accumulated scan list when the request times out. `sendWifiCredentials()` resolves when the requested SSID is connected, `forgetWifiNetwork()` returns a semantic `WifiForgetResult`, `getSavedWifiNetworks()` returns a semantic `SavedWifiNetworksResult`, and `requestVersionInfo()` waits for all chunks declared by the correlated response's `chunkCount`, `chunkIndex`, and `final` metadata. Legacy single-message responses complete immediately. Factory ASG27 declares build 27 in `version_info_1` and completes on its final `version_info_2` carrying the OTA URL; other legacy chunked responses complete on `version_info_3` after `version_info_1`. Missing final chunks time out rather than returning partial data after a quiet period.
 
 Current Mentra Live builds advertise `wifiForgetResultVersion` and `savedWifiNetworksVersion` in `version_info_1`. Native queues calls while those capabilities are unknown, sharing one 15-second deadline for negotiation and response. A discovery timeout rejects and never guesses that the glasses are legacy. Only version 1 is supported: modern commands carry `protocolVersion: 1`, a nonempty request ID, and the glasses process session ID; legacy forget commands omit all three fields. Unknown or malformed versions fail closed. Correlated results must match the complete tuple and (for forget) exact SSID; unrelated `wifi_status` events never settle a modern request. Session changes and disconnects reject pending WiFi work instead of allowing stale responses to cross sessions.
 
@@ -523,7 +644,7 @@ React Native narrows returned values to success shapes where the raw listener ev
 
 | API | Returned Value After `await` | Error Path |
 | --- | --- | --- |
-| `requestPhoto(...)` | Terminal `PhotoSuccessResponseEvent` with `state: "success"` after capture and delivery finish. `uploadUrl` is always present; webhook JSON metadata such as `photoUrl`, `statusUrl`, `contentType`, or `fileSizeBytes` is included when the receiver returns it. | Rejects when raw `photo_response.state === "error"`, the SDK cannot send the command, or the terminal photo response times out. |
+| `uploadPhoto(...)` | Terminal `PhotoSuccessResponseEvent` with `state: "success"` after capture and delivery finish. `uploadUrl` is always present; webhook JSON metadata such as `photoUrl`, `statusUrl`, `contentType`, or `fileSizeBytes` is included when the receiver returns it. | Rejects when raw `photo_response.state === "error"`, the SDK cannot send the command, or the terminal photo response times out. |
 | `startVideoRecording(...)` | `VideoRecordingStartedStatusEvent` with `success: true` and `status: "recording_started"`. | Rejects on `success: false` statuses such as `already_recording`, send failure, or timeout. |
 | `stopVideoRecording(...)` | `VideoRecordingStoppedStatusEvent` with `success: true` and `status: "recording_stopped"`. When a webhook URL is supplied, resolves after the video upload succeeds. | Rejects on `success: false` statuses such as `not_recording`, webhook upload failure, send failure, or timeout. |
 | `queryVideoRecordingStatus(requestId)` | `VideoRecordingStatusEvent` with the current `recording` state and elapsed `duration_ms` when available. | Rejects when disconnected, another video command uses the same request ID, or the response times out. |
@@ -557,7 +678,7 @@ Engine coordinator:
 
 Release CI embeds an immutable manifest URL and checksum into every published
 SDK distribution. The completed coordinated release record correlates the SDK
-package with its exact manifest and OTA bundle. A completed release is available at
+package with its exact manifest and, for beta and stable releases, its OTA bundle. A completed release is available at
 `https://github.com/Mentra-Community/MentraOS/releases/tag/mentra-v<releaseIdentity>`
 and contains `mentra-release-<releaseIdentity>.json`, which records the exact
 package coordinates, asset URLs, sizes, checksums, and build provenance.
@@ -572,10 +693,11 @@ Android/iOS OTA contract or infrastructure beneath a coordinator. React Native
 application pages should render Mentra Engine's semantic controller state
 instead of sequencing raw events.
 
-Each coordinated prerelease publishes a portable OTA bundle. Stable releases
-promote the exact beta-tested OTA bytes, so always resolve the bundle coordinate
-and URL from `mentra-release-<releaseIdentity>.json` rather than constructing a
-filename. The selected archive contains
+Each beta release publishes a portable OTA bundle; development releases do not.
+A stable release publishes byte-identical copies of the promoted beta's OTA
+manifest and bundle under its own names, so always resolve the bundle
+coordinate and URL from `mentra-release-<releaseIdentity>.json` rather than
+constructing a filename. The selected archive contains
 `version.template.json`, every referenced ASG/MTK/BES artifact, `SHA256SUMS`,
 and a dependency-free configuration script. After unpacking it, generate the
 final manifest for its exact hosting URL:
@@ -599,7 +721,7 @@ Mentra Live also rejects `ota_start` before acknowledgement when its known batte
 ## Photo Upload
 
 ```ts
-const photo = await BluetoothSdk.requestPhoto({
+const photo = await BluetoothSdk.uploadPhoto({
   size: "medium",
   webhookUrl: "https://api.example.com/mentra/photo",
   authToken: "optional-token",
@@ -611,32 +733,91 @@ const photo = await BluetoothSdk.requestPhoto({
 console.log("photo delivered", photo.photoUrl ?? photo.uploadUrl, photo.fileSizeBytes)
 ```
 
-`requestPhoto(...)` resolves only after the full photo action reaches terminal success: capture completed and the photo was delivered to the webhook, either directly from the glasses over Wi-Fi or through the phone's Bluetooth fallback relay. If you omit `requestId`, the SDK generates one and the terminal response includes it. It rejects if the ASG reports `state: "error"`, if phone-side fallback upload fails, if the SDK cannot send the command, or if no terminal `photo_response` arrives within 30 seconds (110 seconds when `presend_thumbnail` is enabled). Photo requests use this longer operation-specific deadline because max-quality BLE fallback can legitimately exceed the 15-second deadline used by ordinary commands. Use `photo_status` for intermediate stages such as `accepted`, `configuring`, `capturing`, `captured`, `uploading`, `ble_fallback_compression`, `ready_for_transfer`, and `transferring`; `photo_status` is progress, while `photo_response` is terminal success/error. The raw `photo_response` event stream still includes both success and error events for subscribers. The webhook should accept multipart form data with a `photo` file and `requestId`. If `authToken` is provided, the uploader adds `Authorization: Bearer <token>`. The camera light is always enabled for photo capture.
+`uploadPhoto(...)` resolves only after the full photo action reaches terminal success: capture completed and the photo was delivered to the webhook, either directly from the glasses over Wi-Fi or through the phone's Bluetooth fallback relay. If you omit `requestId`, the SDK generates one and the terminal response includes it. It rejects if the ASG reports `state: "error"`, if phone-side fallback upload fails, if the SDK cannot send the command, or if no terminal `photo_response` arrives within 30 seconds. Photo requests use this longer operation-specific deadline because max-quality BLE fallback can legitimately exceed the 15-second deadline used by ordinary commands. Use `photo_status` for intermediate stages such as `accepted`, `configuring`, `capturing`, `captured`, `uploading`, `ble_fallback_compression`, `ready_for_transfer`, and `transferring`; `photo_status` is progress, while `photo_response` is terminal success/error. The raw `photo_response` event stream still includes both success and error events for subscribers. The webhook should accept multipart form data with a `photo` file and `requestId`. If `authToken` is provided, the uploader adds `Authorization: Bearer <token>`. The camera light is always enabled for photo capture.
 
-Set `presend_thumbnail: true` to receive a JPEG preview over Bluetooth before the
-full photo (default: `false`). Listen for `photo_status` with
-`status: "thumbnail_received"`; `thumbnailUrl` is a JPEG data URI and
-`fileSizeBytes` is the preview size. The preview preserves aspect ratio, is at
-most 500 pixels on its longest edge, never upscales, and uses JPEG quality 50.
-Preview pixels match the full delivered image's display orientation, including
-EXIF rotation/mirroring on direct uploads; no EXIF-aware preview renderer is needed.
-It does not resolve `requestPhoto()` or replace the full webhook delivery.
-The opted-in end-to-end deadline is 110 seconds: capture (45) + preview
-transfer/retries and ACK (30) + full delivery (30) + response transit margin (5).
-Both native SDK facades mirror ASG's constants; the glasses job watchdog is 105
-seconds. Progress and preview ACK never restart these timers.
-An upload target is required; save-only capture does not support previews.
-Compatible ASG firmware is required; older firmware may ignore this option.
+To keep the photo on the phone and upload nothing, use `capturePhoto`. It returns at once with the capture's stages:
 
-On the BLE delivery path, full-image encoding overlaps preview transmission,
-but the full image is sent only after the phone acknowledges the preview.
-Preview send failure or a missing acknowledgement fails the request rather than
-starting a competing transfer. ASG timing logs use `BlePhotoTiming`; thumbnail
-transmission and CPU processing overlap, so their durations are not additive.
+```ts
+const capture = BluetoothSdk.capturePhoto({sound: true, preview: true}) // size: "auto"
+await capture.captured // the camera is free for the next photo
+const preview = await capture.preview // {url: "data:image/jpeg;base64,...", width, height}, at most 500 px
+const photo = await capture.photo() // {requestId, fileUri: "file:///.../photo_<id>.jpg", mimeType, size}
+await capture.release() // the full photo isn't needed (any more): the glasses delete it
+```
+
+`takePhoto(options)` is `capturePhoto(options).photo()` followed by `release()`: the whole photo, with no preview, and the glasses' copy deleted.
+
+`size` defaults to `"auto"`: a size for the link the photo is sent over, which the glasses decide when they send it. Over Bluetooth that is 1280x960 at JPEG quality 60, whatever `compress` says, the largest that arrives in about 2 seconds; over the glasses Wi-Fi link, 2560x1920 (5 MP) as captured. For the full sensor, ask for `"max"`. `"low"` is 640x480, `"medium"` 1280x960, `"high"` 2560x1920 and `"max"` the full sensor, 4032x3024, except that over Bluetooth `"high"` arrives at 1600x1200 and `"max"` at 1920x1440. Glasses from before `auto` take it as `"medium"`.
+
+`preview: true` asks the glasses for a small preview (at most 500 px), sent over Bluetooth right after the capture and before any full photo; the capture then has `preview`. Without it the glasses send none and the capture has no `preview` (Kotlin's `preview()` and Swift's `preview()` fail with `preview_not_requested`), which leaves Bluetooth to the full photos: ask for a preview only when you show it before the full photo. For a preview only, await it and `release()` without calling `photo()`. The full photo waits on the glasses (deferred delivery) until the first `photo()` call asks for it, for 30 minutes at most; later calls return the same photo, and not calling `photo()` is how a photo is skipped. The file is in the app's cache folder and is yours to move or delete. It needs no internet connection. Any number of captures can be in flight: the glasses refuse one (`CAMERA_BUSY`) only while another is being taken, never because photos are being sent. With `queue: true`, a capture waits in the camera's queue instead, up to 10: for photos back to back, as a camera session takes them with `ready()`, not for presses. After the glasses restart or reconnect, the SDK asks again for the previews and photos it still waits for. A preview that didn't arrive rejects `preview` with `PREVIEW_FAILED`; the full photo can still be asked for. Glasses without deferred photos (`deferredPhotosVersion` below 2 in the glasses status) send the whole photo at once: `photo()` resolves with it, and it is also the preview when one was asked for.
+
+### Photos over Wi-Fi
+
+Full photos travel over the fast link (the glasses Wi-Fi) while it is up,
+whoever holds it, and over Bluetooth otherwise: `capture.photo()` and
+`takePhoto` pick the way by themselves. `BluetoothSdk.link` shows both links,
+and an app that takes many photos can open a camera session (below), or hold
+the fast link itself for as long as it needs it:
+
+```ts
+import BluetoothSdk, {type LinkState} from "@mentra/bluetooth-sdk"
+
+console.log(BluetoothSdk.link.state) // {glasses: "connected" | "disconnected", fast: "up" | "down"}
+await BluetoothSdk.link.openFast() // resolves once the fast link is up
+const stop = BluetoothSdk.link.onChange((state: LinkState) => {
+  console.log(`glasses ${state.glasses}, fast link ${state.fast}`)
+})
+await BluetoothSdk.link.closeFast()
+stop()
+```
+
+`state.glasses` says whether the glasses are connected over Bluetooth;
+`state.fast` whether the fast link is up. The SDK picks the radio (Wi-Fi Direct
+on Android with glasses that support it, the glasses' hotspot otherwise) and
+shares the one link with its other users: `closeFast()` gives your hold back,
+and the link goes down 5 seconds after nobody else holds it, so an app that
+opens it again at once, such as a miniapp restarting, finds it still up. Both
+calls are idempotent.
+`openFast()` rejects if the link can't come up; photos keep going over
+Bluetooth. While it is held, the SDK brings the link back after the glasses
+restart, and `onChange` reports fast `"down"` meanwhile (photos go over
+Bluetooth) and `"up"` when it is back. Your app never sees a network name,
+password or address. On an iPhone, joining the glasses' hotspot takes the
+phone's Wi-Fi while it is held, so hold it only while you take photos.
+
+`openCamera(options)` opens the camera for a stretch of work (documenting a
+site, a walk-through). While it is open the camera stays warm, so each photo is
+taken at once, and the SDK holds the fast link for you: you don't call
+`link.openFast()` yourself.
+
+- `await session.capture(options)` takes one photo now (a tap), with these
+  options over the session's. It works over Bluetooth too.
+- To take photos back to back, ask for each once the session has room for it: `await session.ready()`, then `session.capture({...options, queue: true})`. A queued capture waits in the glasses camera's own queue behind the photo being taken, so the camera goes as fast as it can with no round trip between photos; a capture without `queue` (a tap) waits until the camera is free, so it is taken now or refused, never late.
+  - `ready()` resolves while the glasses are connected and fewer than 12 of the session's photos are unreleased with the fast link up, or none over Bluetooth only. So with the fast link up you get about one photo a second; without it (the glasses out of Wi-Fi range, or the link couldn't come up), about one every 4 to 5 seconds, over Bluetooth, at Bluetooth's size (1280x960 for `size: "auto"`). Once the link is back it speeds up again by itself. `link.state.fast` and `link.onChange` tell you which.
+  - `ready()` waits while the glasses are disconnected, and rejects once the session closes.
+- Each photo is a capture like `capturePhoto`'s. Release each one once you have it (`photo()`, then `release()`): `ready()` counts the unreleased ones. Release a queued capture you no longer want before the camera takes it, and the glasses drop it.
+- `close()` stops taking photos, and resolves once every photo the session handed out is released.
+
+```ts
+const camera = BluetoothSdk.openCamera({size: "medium"})
+const one = await camera.capture({sound: true}) // a tap
+let running = true
+while (running) {
+  await camera.ready() // room for another: one at a time over Bluetooth
+  const capture = await camera.capture({sound: false, queue: true}) // silent, queued on the glasses camera
+  capture.captured.then(async () => {
+    const photo = await capture.photo() // {fileUri, thumbnail, ...}
+    await capture.release() // over Bluetooth, the next photo waits for this
+  })
+}
+await camera.close()
+```
 
 For one-shot manual capture tuning, pass `exposureTimeNs` and `iso` together. `exposureTimeNs` is sensor exposure time in nanoseconds; `iso` is sensor ISO. If `exposureTimeNs` is omitted, `null`, invalid, or unsupported by the connected glasses, the camera uses auto exposure and ignores `iso`.
 
 To own and explicitly release a warm camera, pass a request ID to `warmUpCamera({requestId, ...})`, then call `stopCameraWarmUp(requestId)` when the foreground UI closes. Warm holds default to 15 seconds and are capped at 5 minutes. Stopping while the camera is opening rejects the pending warm-up with `camera_warm_up_cancelled`; stopping after `ready` emits `stopped`. Compatible ready leases share the camera and expire independently.
+
+To keep the camera warm for as long as a screen or session needs it, hold it instead: `const warm = await BluetoothSdk.holdCameraWarm({size: "medium"})`, then `await warm.release()`. The hold re-arms the glasses' 5-minute lease before it lapses, and again after the camera stops (a glasses restart), so every photo with the same settings is taken at once until you release it.
 
 Use `setCameraFov({fov, roiPosition})` to configure Mentra Live camera field of view and crop position. FOV is clamped to 62-118 degrees; ROI position is `"center"`, `"bottom"`, or `"top"`. You can also call `setCameraFov({preset: "narrow" | "standard" | "wide"})`; presets map to 82, 102, and 118 degrees with center ROI. FOV calls use a 45-second deadline covering one active and one coalesced pending update on ASG, including camera re-registration. Replaced pending commands reject with `fov_superseded`. The returned `CameraFovResult` resolves only after the ASG client reports that the setting was applied to camera hardware after the restart cooldown, and the promise rejects if the glasses report an error, persist the setting without hardware application, or time out. Raw `settings_ack` events remain available through `addListener("settings_ack", ...)` for diagnostic fields such as `hardwareApplied`. Treat FOV as a framing/ROI control; output resolution and effective detail can vary by capture path, firmware, and camera mode.
 
@@ -659,7 +840,7 @@ await BluetoothSdk.startStream({
 await BluetoothSdk.stopStream()
 ```
 
-Use `rtmp://` or `rtmps://` for RTMP, `srt://` for SRT, and `http://` or `https://` for WHIP/WebRTC ingest. `startStream()` resolves with the correlated `stream_status` event once the glasses report `status: "streaming"`; `stopStream()` resolves when the glasses report `status: "stopped"` or confirms the stream was already stopped / not streaming. `stopStream()` returns a normalized stopped event for that already-stopped case. Stream starts reject if the glasses report an error before streaming; stream stops reject for real stop errors, send failure, another stop in flight, or timeout. Stream video input fields are `width`, `height`, `bitrate`, and `fps`. The SDK sends stream keep-alives automatically while streaming and reports keep-alive failures through `stream_status`. The camera light is always enabled while streaming.
+Use `rtmp://` or `rtmps://` for RTMP, `srt://` for SRT, and `http://` or `https://` for WHIP/WebRTC ingest. `startStream()` resolves with the correlated `stream_status` event once the glasses report `status: "streaming"`; `stopStream()` resolves when the glasses report `status: "stopped"` or confirms the stream was already stopped / not streaming. `stopStream()` returns a normalized stopped event for that already-stopped case. Stream starts reject if the glasses report an error before streaming; stream stops reject for real stop errors, send failure, another stop in flight, or timeout. Stream video input fields are `width`, `height`, `bitrate`, and `fps`. The camera light is always enabled while streaming.
 `stream_status` events may include `resolvedConfig`, which reports the effective transport, video, and audio settings after glasses defaults, clamps, and camera preflight. The resolved effective frame rate is reported as `resolvedConfig.video.fps`. While live, supported firmware emits periodic `streaming` events whose `stats` object contains `bitrate` (bits per second), `fps`, `droppedFrames`, `duration` (seconds), and `temperatureC` when the CPU sensor is available.
 
 ## Events
@@ -689,7 +870,40 @@ export function HardwareEventLogger() {
 
 For non-React modules, `BluetoothSdk.addListener(...)` is the low-level subscription API. Keep the returned subscription and call `remove()` when the listener is no longer needed.
 
-Common event names include `button_press`, `touch_event`, `head_up`, `battery_status`, `wifi_status_change`, `wifi_scan_result`, `hotspot_status_change`, `photo_status`, `photo_response`, `gallery_status`, `settings_ack`, `version_info`, `stream_status`, `ota_start_ack`, `ota_status`, `mic_pcm`, `mic_lc3`, `mic_health`, `local_transcription`, `rgb_led_control_response`, `audio_connected`, `audio_disconnected`, and `log`.
+Common event names include `button_press`, `touch_event`, `head_up`, `battery_status`, `wifi_status_change`, `wifi_scan_result`, `photo_status`, `photo_response`, `gallery_status`, `settings_ack`, `version_info`, `stream_status`, `ota_start_ack`, `ota_status`, `mic_pcm`, `mic_lc3`, `mic_health`, `local_transcription`, `rgb_led_control_response`, `pair_failure`, `pairing_info`, `entering_pairing_mode`, `pairing_mode_ended`, `pairing_state_changed`, `audio_connected`, `audio_disconnected`, and `log`. `owner_replaced` remains in the type map and is never emitted.
+
+### Claiming touchpad gestures
+
+On Mentra Live, disable a gesture's stock action before using it in your app:
+
+```ts
+await BluetoothSdk.setTouchGestureDefaultBehaviorEnabled("double_tap", false)
+// double_tap events still reach useBluetoothEvent("touch_event", ...).
+// Restore play/pause when your app releases the gesture:
+await BluetoothSdk.setTouchGestureDefaultBehaviorEnabled("double_tap", true)
+```
+
+The supported names are `single_tap`, `double_tap`, `triple_tap`, `long_press`,
+`forward_swipe`, `backward_swipe`, `up_swipe`, and `down_swipe`. Each setting
+changes only that gesture. Stock media actions (play/pause, volume, previous/next
+track) and gesture feedback are suppressed; the gesture event itself is still
+sent. This applies on both Android and iOS, without claiming a phone media player
+or relying on remote media-key interception.
+
+Overrides are RAM-only on the glasses and reset to the normal stock behavior on
+BLE disconnect or reboot. Set them again after reconnecting. They do not change
+camera-button behavior or gallery mode. Gestures without a stock action still
+produce events. On native Android use `TouchGesture.DOUBLE_TAP`; on native iOS
+use `.doubleTap` with `setTouchGestureDefaultBehaviorEnabled(_:enabled:)`.
+
+This requires BES firmware implementing `cs_tpdef` / `sr_tpdef`. The promise
+resolves only after the matching firmware `settings_ack` with
+`setting: "touch_gesture_default"`, `gesture`, and `enabled`. Unsupported devices
+and invalid gesture names reject. Older firmware cannot suppress these actions
+and will time out; do not treat that timeout as success. A release containing this
+SDK API alone does not update BES firmware.
+
+Common event names include `button_press`, `touch_event`, `head_up`, `battery_status`, `wifi_status_change`, `wifi_scan_result`, `photo_status`, `photo_response`, `gallery_status`, `settings_ack`, `version_info`, `stream_status`, `ota_start_ack`, `ota_status`, `mic_pcm`, `mic_lc3`, `mic_health`, `local_transcription`, `rgb_led_control_response`, `audio_connected`, `audio_disconnected`, and `log`.
 
 React Native event payload fields usually use camelCase. OTA events intentionally mirror the glasses firmware field names, such as `overall_percent` and `version_name`. For example, `touch_event` includes `gestureName`, `wifi_scan_result` includes `networks` and `scanComplete`, `version_info` matches the `requestVersionInfo()` result shape, `photo_response` success includes `uploadUrl` and may include webhook-returned `photoUrl`, `statusUrl`, `contentType`, and `fileSizeBytes`, and `gallery_status` includes `hasContent`, `cameraBusy`, and optional `cameraBusyReason`. `photo_status` reports intermediate photo states such as `accepted`, `queued`, `configuring`, `capturing`, `captured`, `compressing`, `ble_fallback_compression`, `uploading`, `ready_for_transfer`, `transferring`, and `failed`; the `configuring` event includes `resolvedConfig` with the effective JPEG dimensions, quality, requested size, transfer method, compression, and manual exposure fields when present. The `capturing` event may include `requestedCaptureConfig` and `meteredPreview`; the `captured` event may include `captureMetadata` with the HAL-applied exposure, ISO, frame duration, and AE state. `mic_pcm` includes `sampleRate`, `bitsPerSample`, `channels`, and `encoding`; `mic_lc3` includes `sampleRate`, `channels`, `encoding`, `frameDurationMs`, `frameSizeBytes`, `bitrate`, and `packetizedFromGlasses`.
 
@@ -725,10 +939,28 @@ MentraOS repo root:
 ./scripts/check-android-compile.sh bluetooth-sdk
 ```
 
-The `android/` folder in this package is source for the generated Expo Android
-project, not the local Gradle entrypoint. The check script prepares
-`mobile/android` and uses its Gradle wrapper with `-PmentraPublicSdk=true`,
-matching the CI release workflow's public SDK dependency mode.
+The check script prepares `mobile/android` and uses its Gradle wrapper with
+`-PmentraPublicSdk=true`, matching the CI release workflow's public SDK
+dependency mode. Inside an Expo app, the `android/` folder in this package is
+included by autolinking as `:mentra-bluetooth-sdk`.
+
+A plain Android app can also build the native SDK from a MentraOS checkout,
+without publishing it to Maven local, through a Gradle composite build. In the
+app's `settings.gradle.kts`:
+
+```kotlin
+includeBuild("/path/to/MentraOS/mobile/modules/bluetooth-sdk/android") {
+    dependencySubstitution {
+        substitute(module("com.mentraglass:bluetooth-sdk")).using(project(":"))
+    }
+}
+```
+
+The app keeps its `com.mentraglass:bluetooth-sdk` dependency; Gradle replaces it
+with the source build. This standalone build has the same dependencies as the
+Maven Central artifact (`-PmentraPublicSdk=true` is its default) and leaves out
+the Expo adapter classes, which need an Expo host. It needs the Android NDK for
+`lc3Lib`.
 
 For bare native iOS or macOS apps, use the public SwiftPM repository:
 
@@ -738,7 +970,7 @@ https://github.com/Mentra-Community/mentra-bluetooth-sdk-ios.git
 
 Select a coordinated SDK version that includes your target platform, then add
 the `MentraBluetoothSDK` product to your app target. Native macOS support is new
-on `dev`; use the local source override until a supporting release is published.
+on `dev`; use the local package below until a supporting release is published.
 
 For local SDK development, add this package folder directly in Xcode:
 
@@ -754,7 +986,8 @@ permission/audio-input capability for host microphone capture and network-server
 capability for local SDK servers. macOS uses CoreAudio instead of
 `AVAudioSession`; it does not provide iOS background modes or ANCS relay. See
 [the macOS integration guide](../../../mintlify-docs/bluetooth-sdk/macos.mdx)
-and the Starter Kit's `examples/macos` and `examples/react-native-macos` hosts.
+and the [`examples/bluetooth/macos`](../../../examples/bluetooth/macos/README.md) and
+[`examples/bluetooth/react-native-macos`](../../../examples/bluetooth/react-native-macos/README.md) hosts.
 
 Maintainers publishing the public SwiftPM mirror should follow
 [RELEASING_IOS_SPM.md](./RELEASING_IOS_SPM.md).
@@ -774,7 +1007,7 @@ secrets, not in the repository.
 
 ## Starter Example App
 
-The [Mentra Bluetooth SDK Starter Kit](https://github.com/Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit) includes starter example apps for Android, iOS, and React Native / Expo. The React Native starter demonstrates scan/connect, display, camera photo upload, RTMP/SRT/WebRTC streaming, Wi-Fi/hotspot, microphone PCM, RGB LED, gallery mode, and console event inspection.
+The [Mentra Bluetooth SDK Starter Kit](https://github.com/Mentra-Community/Mentra-Bluetooth-SDK-Starter-Kit) includes starter example apps for Android, iOS, and React Native / Expo. The React Native starter demonstrates scan/connect, display, camera photo upload, RTMP/SRT/WebRTC streaming, Wi-Fi, deferred photos over the fast link, microphone PCM, RGB LED, gallery mode, and console event inspection.
 
 BLE JPEG photo compression supports `none` (Q95), `low` (Q88), `medium` (Q78), and `high` (Q60) on updated glasses firmware. Omitted compression defaults to `none`. Values are sent unchanged and invalid values are rejected. Pixel limits are controlled separately by `size`.
 

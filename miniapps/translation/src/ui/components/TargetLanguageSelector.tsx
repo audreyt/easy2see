@@ -2,7 +2,13 @@ import {Check, Search} from "lucide-react"
 import type {CSSProperties} from "react"
 import {useEffect, useState} from "react"
 
-import {TARGET_LANGUAGES, getFlagEmoji, getLanguageName} from "../lib/languages"
+import {TARGET_LANGUAGES, findLanguage, getFlagEmoji, getLanguageName} from "../lib/languages"
+
+const QUICK_PICK_TARGETS = [
+  {code: "bo", flag: "🏔️", label: "བོད་ཡིག Tibetan"},
+  {code: "zh-TW", flag: "🇹🇼", label: "繁體中文"},
+  {code: "en-US", flag: "🇺🇸", label: "English"},
+] as const
 
 interface TargetLanguageSelectorProps {
   currentTargetLanguage: string
@@ -39,6 +45,20 @@ export function TargetLanguageSelector({
     }
   }
 
+  const handleQuickPick = async (code: string) => {
+    setTargetLanguage(code)
+    setSaving(true)
+    try {
+      await onSave(code)
+    } catch (error) {
+      console.error("Failed to save quick-pick target language:", error)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const selectedCanonicalCode = findLanguage(targetLanguage)?.code ?? targetLanguage
+
   const filteredLanguages = TARGET_LANGUAGES.filter(
     (lang) =>
       lang.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -48,7 +68,7 @@ export function TargetLanguageSelector({
 
   return (
     <div className="flex flex-col h-full bg-zinc-100 dark:bg-zinc-950">
-      <div className="px-6 py-4 flex flex-col gap-4 shrink-0">
+      <div className="px-6 py-4 flex flex-col gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <div
             className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
@@ -59,6 +79,30 @@ export function TargetLanguageSelector({
             </span>
           </div>
           <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">Any source language</span>
+        </div>
+
+        {/* 1-tap quick-pick pills */}
+        <div className="flex flex-wrap gap-2">
+          {QUICK_PICK_TARGETS.map((item) => {
+            const itemCanonical = findLanguage(item.code)?.code ?? item.code
+            const active = selectedCanonicalCode === itemCanonical
+            return (
+              <button
+                key={item.code}
+                type="button"
+                disabled={saving}
+                onClick={() => void handleQuickPick(item.code)}
+                className={`px-3.5 py-2 rounded-full text-sm font-semibold font-['Red_Hat_Display'] flex items-center gap-1.5 shadow-sm transition-colors border ${
+                  active
+                    ? "border-transparent"
+                    : "bg-white dark:bg-zinc-900 text-gray-900 dark:text-zinc-50 border-gray-200 dark:border-zinc-700 hover:bg-gray-50 dark:hover:bg-zinc-800"
+                }`}
+                style={active ? {backgroundColor: accentColor, color: accentForeground} : {}}>
+                <span>{item.flag}</span>
+                <span>{item.label}</span>
+              </button>
+            )
+          })}
         </div>
 
         <div className="relative">
@@ -79,7 +123,7 @@ export function TargetLanguageSelector({
       <div className="flex-1 overflow-y-auto min-h-0 px-6 pb-4">
         <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-sm overflow-hidden">
           {filteredLanguages.map((lang) => {
-            const selected = targetLanguage === lang.code
+            const selected = selectedCanonicalCode === lang.code
             return (
               <button
                 key={lang.code}

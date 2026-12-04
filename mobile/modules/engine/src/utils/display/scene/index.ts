@@ -9,6 +9,8 @@ export type {
   SceneFrame,
   SceneProcessResult,
   SceneRectStyle,
+  SceneRichTextLayout,
+  SceneRichTextStyle,
   SceneTextStyle,
 } from "./types"
 export {boxesEqual, contentHash, elementContentHash} from "./types"

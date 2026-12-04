@@ -15,26 +15,6 @@ export function linkedGroups(text) {
   return [...block.matchAll(/^\s*-\s*['"]?([a-z0-9-]+)['"]?\s*$/gm)].map((match) => match[1])
 }
 
-export function syncProblems(resources, groups, now = Date.now(), maxAgeMs = 300_000) {
-  const problems = []
-  for (const group of groups) {
-    for (const kind of ["SecretStore", "ExternalSecret"]) {
-      const resource = resources.find((item) => item.kind === kind && item.metadata.name === `${group}.1`)
-      const ready = resource?.status?.conditions?.find((condition) => condition.type === "Ready")
-      if (ready?.status !== "True") {
-        problems.push(`${group}: ${kind} ${ready?.reason ?? "missing"}`)
-      }
-      if (kind === "ExternalSecret" && ready?.status === "True") {
-        const refresh = Date.parse(resource.status.refreshTime)
-        if (!Number.isFinite(refresh) || now - refresh > maxAgeMs || refresh > now + 60_000) {
-          problems.push(`${group}: stale or invalid refresh time`)
-        }
-      }
-    }
-  }
-  return problems
-}
-
 export function appProblems(app, yaml, exportedOverrides) {
   const problems = []
   const groups = linkedGroups(yaml)
@@ -55,8 +35,33 @@ export function groupProblems(scope, exported) {
     ["DOPPLER_PROJECT", scope.project],
     ["DOPPLER_CONFIG", scope.config],
   ]) {
-    const actual = exported.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1]?.replace(/^['"]|['"]$/g, "")
+    const actual = environmentValue(exported, key)
     if (actual !== expected) problems.push(`${scope.name}: unexpected ${key}`)
+  }
+  return problems
+}
+
+function environmentValue(text, key) {
+  return text.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1]?.replace(/^['"]|['"]$/g, "")
+}
+
+// Groups listed together must not reach the same data: their values for the
+// rule's keys, taken together, must differ. A group without any of the keys
+// does not use that resource. Values are compared in memory, never reported.
+export function isolationProblems(rules, exportedByGroup) {
+  const problems = []
+  for (const rule of rules ?? []) {
+    const seen = []
+    for (const group of rule.groups) {
+      const exported = exportedByGroup.get(group)
+      if (exported === undefined) continue
+      const values = rule.keys.map((key) => environmentValue(exported, key) ?? "")
+      if (values.every((value) => !value)) continue
+      const tuple = JSON.stringify(values)
+      const twin = seen.find((other) => other.tuple === tuple)
+      if (twin) problems.push(`${rule.name}: ${twin.group} and ${group} share ${rule.keys.join(" + ")}`)
+      else seen.push({group, tuple})
+    }
   }
   return problems
 }
@@ -73,23 +78,13 @@ async function porter(args, token) {
 
 export async function checkHealth(contract, {run = porter, token = process.env.PORTER_TOKEN} = {}) {
   const problems = []
+  const exportedByGroup = new Map()
   for (const cluster of contract.clusters) {
     const apps = contract.apps.filter((app) => app.cluster === cluster.id)
     const flags = ["--project", String(contract.project), "--cluster", String(cluster.id)]
-    const resources = JSON.parse(
-      await run(
-        ["kubectl", ...flags, "--", "get", "secretstores,externalsecrets", "-n", "porter-env-group", "-o", "json"],
-        token,
-      ),
-    )
-    problems.push(
-      ...syncProblems(
-        resources.items,
-        contract.groups.filter((group) => group.cluster === cluster.id).map((group) => group.name),
-      ),
-    )
     for (const scope of contract.groups.filter((group) => group.cluster === cluster.id)) {
       const exported = await run(["env", "pull", "--group", scope.name, ...flags], token)
+      exportedByGroup.set(scope.name, exported)
       problems.push(...groupProblems(scope, exported))
     }
     // Bounded batches keep the audit read-only and avoid overloading the API.
@@ -107,6 +102,7 @@ export async function checkHealth(contract, {run = porter, token = process.env.P
       problems.push(...batch.flat())
     }
   }
+  problems.push(...isolationProblems(contract.isolation, exportedByGroup))
   return problems
 }
 
@@ -119,7 +115,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       process.exitCode = 1
     } else {
       console.info(
-        `Doppler sync healthy for ${contract.apps.length} managed apps; no Porter overrides or manual groups.`,
+        `Doppler groups complete for ${contract.apps.length} managed apps; no Porter overrides or manual groups.`,
       )
       if (contract.exceptions?.length)
         console.info(

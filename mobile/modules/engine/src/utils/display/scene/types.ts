@@ -36,11 +36,32 @@ export interface SceneRectStyle {
   radius?: number
 }
 
+export type SceneRichTextLayout = "inline" | "split_bilingual"
+
+export interface SceneRichTextStyle {
+  /** 4-bit grayscale brightness level (1..14) for unsaid/upcoming or secondary text (default 7; spoken/primary is 15). */
+  dimLevel?: number
+  /** Font size in points for native rasterized rich text (default 24). */
+  fontSize?: number
+  /** Layout mode for rasterized rich text (`"inline"` default, or `"split_bilingual"`). */
+  layout?: SceneRichTextLayout
+}
+
 /** A scene element as it arrives from the miniapp SDK (pre-processing). */
 export type SceneElementInput =
   | {type: "text"; id?: string; box: SceneBox; text: string; style?: SceneTextStyle}
   | {type: "image"; id?: string; box: SceneBox; data: string}
   | {type: "rect"; id?: string; box: SceneBox; style?: SceneRectStyle}
+  | {
+      type: "rich_text"
+      id?: string
+      box?: SceneBox
+      text: string
+      spokenChars: number
+      upcoming?: string
+      secondary?: string
+      style?: SceneRichTextStyle
+    }
 
 export type SceneElementType = SceneElementInput["type"]
 
@@ -56,9 +77,15 @@ export interface FrameElement {
   type: SceneElementType
   box: SceneBox
   text?: string
+  /** UTF-16 code-unit offset inside `text` that has already been spoken (for `rich_text`). */
+  spokenChars?: number
+  /** Subsequent upcoming text rendered below `text` in dimmer shade (for `rich_text`). */
+  upcoming?: string
+  /** Dim top-band secondary text rendered above `text` in `split_bilingual` layout (for `rich_text`). */
+  secondary?: string
   /** Image pixels, base64 (PNG documented; SGCs decode → re-encode to wire format and scale to box). */
   data?: string
-  style?: SceneTextStyle | SceneRectStyle
+  style?: SceneTextStyle | SceneRectStyle | SceneRichTextStyle
   change: SceneChange
   /** Hash of the element's content (text/data + style) — lets SGCs skip BLE re-upload without retaining pixels. */
   contentHash: string
@@ -129,15 +156,18 @@ export function boxesEqual(a: SceneBox, b: SceneBox): boolean {
 export function elementContentHash(el: {
   type: SceneElementType
   text?: string
+  spokenChars?: number
+  upcoming?: string
+  secondary?: string
   data?: string
-  style?: SceneTextStyle | SceneRectStyle
+  style?: SceneTextStyle | SceneRectStyle | SceneRichTextStyle
 }): string {
   const style = el.style ?? {}
   const styleKey = Object.keys(style)
     .sort()
     .map((k) => `${k}=${(style as Record<string, unknown>)[k]}`)
     .join(",")
-  return contentHash(el.type, el.text, el.data, styleKey)
+  return contentHash(el.type, el.text, el.spokenChars, el.upcoming, el.secondary, el.data, styleKey)
 }
 
 /** Host-known render feedback. Offsets use JavaScript UTF-16 indices. */

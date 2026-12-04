@@ -1,21 +1,20 @@
 #!/usr/bin/env bun
 import "./configure-zx-shell.mjs"
 import {createHash} from "node:crypto"
-import {archiveBuild, installBuild, installationRoot} from "./install-ios-mac.mjs"
+import {archiveBuild, installBuild, installedApp} from "./install-ios-mac.mjs"
 import {runPodInstallIfNeeded} from "./cocoapods-install.mjs"
 import {setBuildEnv} from "./set-build-env.mjs"
 import {writeMacXcodeEnvironment} from "./ios-mac-environment.mjs"
 
 const args = process.argv.slice(2)
 if (args.includes("--help")) {
-  console.log(`Usage: bun ios:mac [--debug] [--build-only] [--e2e-host-network]
+  console.log(`Usage: bun ios:mac [--debug] [--build-only]
 
 Build the iOS app for this Apple Silicon Mac, then launch it in the background.
 Release is the default: JavaScript is bundled, so Metro is unnecessary.
---debug uses Metro; start bun start in a separate terminal.
+--debug uses Metro; start bun start in a separate terminal (it also serves
+  every miniapp of the checkout live).
 --build-only archives the build and leaves the installed app untouched.
---e2e-host-network compiles the test-only Mac network lease adapter. Runs using
-  this adapter test real media but do not qualify native iPhone Wi-Fi association.
 Set EXPO_PUBLIC_ASG_OTA_VERSION_URL to an explicitly selected public manifest
   to enable glasses OTA. Without a manifest, local builds keep OTA disabled.
 Uses the existing Xcode account, development signing, and mobile/.env.
@@ -23,25 +22,17 @@ Does not archive, export an IPA, or upload to TestFlight.`)
   process.exit(0)
 }
 for (const arg of args) {
-  if (!["--debug", "--build-only", "--e2e-host-network"].includes(arg)) throw new Error(`Unknown argument: ${arg}`)
+  if (!["--debug", "--build-only"].includes(arg)) throw new Error(`Unknown argument: ${arg}`)
 }
 if (process.platform !== "darwin" || process.arch !== "arm64") {
   throw new Error("ios:mac requires an Apple Silicon Mac.")
 }
 
 const configuration = args.includes("--debug") ? "Debug" : "Release"
-const e2eHostNetwork = args.includes("--e2e-host-network")
 const projectRoot = process.cwd()
 const derivedData = path.resolve("build/ios-mac")
-if (e2eHostNetwork) {
-  await fs.access("modules/glasses-media/ios/CoreKit/Sources/GlassesMediaCore/MacE2EHotspotLease.swift")
-}
+// A debug build gets the miniapps live from the `bun start` it connects to.
 await setBuildEnv()
-// A copied .env may still name an old release. The repository root owns the
-// local version, including the value Metro embeds in the Settings screen.
-const localVersion = JSON.parse(await fs.readFile("../package.json", "utf8")).version
-if (!/^\d+\.\d+\.\d+$/.test(localVersion)) throw new Error("Invalid canonical local version")
-process.env.EXPO_PUBLIC_MENTRAOS_VERSION = localVersion
 // Local builds keep debug symbols local, as the PR compile check does.
 process.env.SENTRY_DISABLE_AUTO_UPLOAD = "true"
 // The shared helper installs Pods with the repository's download/cache policy.
@@ -93,7 +84,6 @@ const common = [
   // Xcode 27 treats old Pod deployment targets as errors for iOS-on-Mac.
   // Compile all targets with the app's configured minimum, preserving its support floor.
   `IPHONEOS_DEPLOYMENT_TARGET=${deploymentTarget}`,
-  ...(e2eHostNetwork ? ["SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) MENTRA_E2E"] : []),
 ]
 
 console.log(`Building ${configuration} for this Mac (${id}).`)
@@ -129,7 +119,6 @@ const manifest = {
   sourceStatus: sourceBefore.status,
   sourceDiffSha256: createHash("sha256").update(sourceBefore.diff).digest("hex"),
   configuration,
-  networkAdapter: e2eHostNetwork ? "mac-host-verified-test-only" : "native",
   otaManifestUrl: process.env.EXPO_PUBLIC_ASG_OTA_VERSION_URL?.trim() || null,
   destination,
   app,
@@ -146,7 +135,7 @@ if (manifest.otaManifestUrl && configuration === "Release") {
 // Keep evidence in immutable ZIPs, not separately registered .app installations.
 // Replacement happens only after a successful build and normal app termination.
 Object.assign(manifest, await archiveBuild(app, manifest, path.join(derivedData, "Archives")))
-manifest.launchPath = path.join(installationRoot(), "Mentra.app")
+manifest.launchPath = installedApp(manifest.bundleId)
 const manifestPath = path.join(derivedData, "build-manifest.json")
 await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n")
 console.log(`Built app: ${app}\nBuild evidence: ${path.join(derivedData, "build-manifest.json")}`)

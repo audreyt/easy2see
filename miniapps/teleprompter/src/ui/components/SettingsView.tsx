@@ -89,7 +89,7 @@ export function SettingsView({
         <ToggleRow
           icon={<Repeat className="w-5 h-5" />}
           label="Auto-restart"
-          description="Loop back to the top automatically when you reach the end."
+          description="Loop back to the top in timed mode. AI Scroll stops at the end."
           checked={settings.autoRestart}
           onChange={onSetAutoRestart}
         />
@@ -202,3 +202,4 @@ function Segmented<T extends number>({
     </div>
   )
 }
+

@@ -47,10 +47,6 @@ const settle = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve()
 }
 
-/** Distinct language per case: the coordinator caches probe verdicts by locale. */
-let seq = 0
-const freshLang = () => `x${(++seq).toString(36)}-ZZ`
-
 const req = (
   language: string,
   engine: "auto" | "sherpa" | "apple",
@@ -259,21 +255,19 @@ describe("local transcription coordinator (Contract A)", () => {
     expect(activationCalls).toEqual([[true, ["zh-TW"]]])
 
     // Gate the next native call so the resubscribe lands mid-flight.
-    let release: (() => void) | null = null
+    const shutdown = Promise.withResolvers<void>()
     let gated = false
     bluetoothSdk.setLocalTranscription = async (active: boolean, locales: string[]) => {
       activationCalls.push([active, locales])
       if (gated) return
       gated = true
-      await new Promise<void>((resolve) => {
-        release = resolve
-      })
+      await shutdown.promise
     }
     coordinator.onSubscriptionChange([])
     // Let the [] reconcile reach its await, then resubscribe before it resumes.
     await settle()
     coordinator.onSubscriptionChange([r])
-    release?.()
+    shutdown.resolve()
     await settle()
 
     // The shutdown applied, then the superseded reconcile re-ran and
@@ -284,5 +278,14 @@ describe("local transcription coordinator (Contract A)", () => {
       [true, ["zh-TW"]],
     ])
     expect(coordinator.isActive()).toBe(true)
+  })
+
+  test("native activation failure cannot leave Apple reported active", async () => {
+    installProbe({available: true, reason: "ok"})
+    bluetoothSdk.setLocalTranscription = async () => { throw new Error("bridge failure") }
+    coordinator.onSubscriptionChange([req("zh-TW", "apple")])
+    await settle()
+    expect(coordinator.isActive()).toBe(false)
+    expect(unavailable).toEqual([{packageName: "com.test.app", stream: "transcription:zh-TW", reason: "activation-failed"}])
   })
 })

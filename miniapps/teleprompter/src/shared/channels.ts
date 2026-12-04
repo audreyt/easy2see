@@ -25,7 +25,7 @@ export interface Channels {
   // ── UI → background ────────────────────────────────────────────────────
 
   /** Replace the script text. Resets playback to the top. */
-  "tp:set-script": {script: string}
+  "tp:set-script": {script: string; voiceLocale?: "zh-TW"}
   "tp:set-wpm": {wpm: number}
   "tp:set-lines": {lines: number}
   "tp:set-width": {width: LineWidth}
@@ -34,12 +34,14 @@ export interface Channels {
   "tp:set-show-timecode": {enabled: boolean}
   "tp:set-save-recording": {enabled: boolean}
 
-  /** Transport controls. */
-  "tp:play": Record<string, never>
+  /** Transport controls. followVoice (Stage) turns AI Scroll on before playing. */
+  "tp:play": {manualOnly?: boolean; followVoice?: boolean}
   "tp:pause": Record<string, never>
   "tp:restart": Record<string, never>
-  /** Seek to a fraction of the script (0–100). */
-  "tp:seek": {percent: number}
+  /** Seek by percentage (0–100) or to a cue's exact script position. */
+  "tp:seek": {percent: number} | {word: number}
+  /** An explicit operator selection, in script tokens rather than weighted time. */
+  "tp:resume-at": {word: number; manualOnly?: boolean; followVoice?: boolean}
   /** Manual line nudge (+1 / -1 …) without changing play state. */
   "tp:nudge": {lines: number}
 
@@ -51,3 +53,4 @@ declare global {
   // eslint-disable-next-line no-var
   var mentra: import("@mentra/miniapp/ui").MentraTyped<Channels>
 }
+

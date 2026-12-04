@@ -11,20 +11,26 @@
  */
 
 import {useMemo} from "react"
+import {AppState} from "react-native"
 import {AsyncResult, Result, result as Res} from "typesafe-ts"
 import {create} from "zustand"
+import type {FleetLaunchFailureReason} from "@mentra/cloud-protocol"
 
 import type {ClientApp} from "../types/applet"
 import {DeviceTypes} from "../types/enums"
 import {getModelCapabilities} from "../types/hardware"
 import {HardwareCompatibility, type CompatibilityResult} from "../utils/hardware/hardware"
 import {storage} from "../utils/storage/storage"
-import appRegistry from "../services/AppRegistry"
+import appRegistry, {buildHardwareRequirements, type UninstallOptions} from "../services/AppRegistry"
 import localDisplayManager from "../services/LocalDisplayManager"
+import {fleetEvents} from "../services/fleet/fleetEvents"
 import {islandNotifications} from "../services/NotificationsEmitter"
 import sttModelManager from "../services/STTModelManager"
 import {miniappLauncher} from "../services/MiniappLauncher"
+import {checkMiniappAge, isMiniappAgeGateOn, miniappRequiredAge} from "../services/miniappAgeGate"
 import {miniappRunningRegistry} from "../services/MiniappRunningRegistry"
+import {nativeMiniappExecution} from "../services/NativeMiniappExecution"
+import {isMiniappAvailable} from "../runtime/bootstrap"
 import {resolveHiddenStatus} from "./appVisibility"
 import {SETTINGS, useSettingsStore} from "./settings"
 import BluetoothSdk from "@mentra/bluetooth-sdk"
@@ -37,9 +43,24 @@ export interface StartOptions {
   skipNavigation?: boolean
   /** Present the app after launch checks, before bundle loading and runtime startup. */
   onAccepted?: () => void | Promise<void>
+  /**
+   * Who started the miniapp: `"user"` for a person's own choice (a tap on Home, a pick from the glasses menu),
+   * `"automatic"` for everything else. It is the default. Fleet's launch record names it, and only a person's start
+   * shows UI: an automatic start that a check refuses (glasses not connected, an update in progress, no speech
+   * model) is refused silently.
+   */
+  trigger?: "user" | "automatic"
+  /**
+   * False for a start that doesn't wait for the miniapp's update check: the restart of a miniapp around an install.
+   * Every other start of a miniapp that isn't running waits (`MiniappLauncher.waitForUpdate`).
+   */
+  checkForUpdate?: boolean
 }
 
+/** Host seams for a start. The refusal explanations are only for a person's own start. */
 export interface AppStoreHooks {
+  /** An open was refused because the miniapp is updating; the host explains why. */
+  onUpdateBlocked?: (app: ClientApp) => void
   /**
    * A start was blocked because the app is hardware-incompatible. Engine made
    * the decision (and raised the `version_incompatible` notification); the host
@@ -53,6 +74,8 @@ export interface AppStoreHooks {
    * alert / settings navigation here.
    */
   onMissingSpeechModel?: (app: ClientApp) => void
+  /** A start was refused because the miniapp's server no longer admits this account; the host explains why. */
+  onAccessRevoked?: (app: ClientApp) => void
   /**
    * An open request passed the gates — fired on EVERY open, including
    * re-opening an already-running app, so the host's navigation / open
@@ -62,6 +85,18 @@ export interface AppStoreHooks {
 }
 
 let hostHooks: AppStoreHooks = {}
+
+/** The running-state change at the end of each start, one at a time (see `start`). */
+let startTransitions: Promise<unknown> = Promise.resolve()
+/** How many times each package has been stopped, so a start can tell whether a later start stopped it. */
+const stopCounts = new Map<string, number>()
+
+function oneStartAtATime<T>(transition: () => Promise<T>): Promise<T> {
+  const run = startTransitions.then(transition)
+  startTransitions = run.catch(() => {})
+  return run
+}
+const uninstallingPackages = new Set<string>()
 
 export function installAppStoreHooks(hooks: AppStoreHooks): void {
   hostHooks = {...hostHooks, ...hooks}
@@ -73,6 +108,15 @@ export function installAppStoreHooks(hooks: AppStoreHooks): void {
 
 interface AppStatusState {
   apps: ClientApp[]
+  /** Packages with an update downloading or activating. Opens and uninstall are refused meanwhile. */
+  updatingPackages: ReadonlySet<string>
+  /**
+   * Mark a package as updating until the returned function is called. Throws
+   * while it is already updating or being uninstalled.
+   */
+  beginUpdate: (packageName: string) => () => void
+  /** Run `update` with the package marked as updating. */
+  runUpdate: <T>(packageName: string, update: () => Promise<T>) => Promise<T>
   /**
    * Source of truth for which app is foregrounded in the Compositor overlay.
    * The per-app `foregrounded` boolean is derived from this in `projectApps`
@@ -89,7 +133,7 @@ interface AppStatusState {
   clearForeground: () => void
   stopAll: () => AsyncResult<void, Error>
   install: (url: string, opts?: {versionOverride?: string}) => AsyncResult<void, Error>
-  uninstall: (packageName: string, version?: string) => AsyncResult<void, Error>
+  uninstall: (packageName: string, version?: string, options?: UninstallOptions) => AsyncResult<void, Error>
   saveScreenshot: (packageName: string, screenshot: string) => Promise<void>
   setHiddenStatus: (packageName: string, status: boolean) => void
   getHiddenStatus: (packageName: string) => boolean
@@ -179,14 +223,36 @@ const startStopApp = async (app: ClientApp, status: boolean): Promise<void> => {
   }
 }
 
+/** What the paired glasses (or none) have: what each app's `compatibility`, and so the gate in `start()`, checks. */
+function pairedGlassesCapabilities() {
+  const defaultWearable =
+    (useSettingsStore.getState().getSetting(SETTINGS.default_wearable.key) as DeviceTypes | undefined) ||
+    DeviceTypes.NONE
+  return getModelCapabilities(defaultWearable)
+}
+
+/**
+ * Whether a release declaring these `hardwareRequirements` (its `miniapp.json`'s) would pass the hardware gate in
+ * `start()` with the glasses paired now.
+ */
+export function launchesWithPairedGlasses(hardwareRequirements: unknown, packageName: string): boolean {
+  const requirements = buildHardwareRequirements(
+    hardwareRequirements as Parameters<typeof buildHardwareRequirements>[0],
+    packageName,
+  )
+  return HardwareCompatibility.checkCompatibility(requirements, pairedGlassesCapabilities()).isCompatible
+}
+
 /**
  * Build the final `apps` array for the store from the installed/offline app
  * source. Pure — same inputs -> same outputs.
  */
 function projectApps(previousState: AppStatusState, localApps: ClientApp[]): ClientApp[] {
-  // Dedupe by packageName, keep first occurrence.
+  // Dedupe by packageName, keep first occurrence. A miniapp the host keeps
+  // background-only (a Store) never enters the user-facing list.
   const byPackage = new Map<string, ClientApp>()
   for (const app of localApps) {
+    if (!isMiniappAvailable(app.packageName)) continue
     if (!byPackage.has(app.packageName)) byPackage.set(app.packageName, app)
   }
 
@@ -196,10 +262,7 @@ function projectApps(previousState: AppStatusState, localApps: ClientApp[]): Cli
     previousByPackage.set(oldApp.packageName, oldApp)
   }
 
-  const defaultWearable =
-    (useSettingsStore.getState().getSetting(SETTINGS.default_wearable.key) as DeviceTypes | undefined) ||
-    DeviceTypes.NONE
-  const capabilities = getModelCapabilities(defaultWearable)
+  const capabilities = pairedGlassesCapabilities()
 
   // Single pass: dedupe → screenshot carry-over → compat → hidden, all into
   // fresh objects. The previous in-place mutation re-used object references
@@ -238,6 +301,7 @@ function projectApps(previousState: AppStatusState, localApps: ClientApp[]): Cli
       // through to the root router (restart). Deriving here keeps the flag stable
       // across both passes.
       foregrounded: app.packageName === previousState.foregroundedPackage,
+      updating: previousState.updatingPackages.has(app.packageName),
     }
     const prev = previousByPackage.get(app.packageName)
     return prev && shallowEqualApp(prev, next) ? prev : next
@@ -277,22 +341,125 @@ function compatibilityEqual(a?: CompatibilityResult, b?: CompatibilityResult): b
   )
 }
 
+/** Called by a start once it is past every gate and actually starts the miniapp. */
+interface LaunchAttempt {
+  begin(): void
+}
+
+/**
+ * Tells Fleet how each start went, around the launch and without touching it: the result, or the failure it throws,
+ * is returned as the launch gave it. Only a start that got past every gate is a launch: `started` when it succeeded,
+ * `failed` when the spawn or start itself failed. A refusal (another miniapp is loading, incompatible glasses, a
+ * missing speech model, an update in progress, a package that is not available) and re-opening a miniapp that is
+ * already running start nothing and are not reported. Nor is opening one of the Mentra App's own screens (a native
+ * built-in that declares no `nativeExecution`), which is not a miniapp to Fleet. Fleet's `launch` never throws.
+ *
+ * From the moment it begins, the start claims the miniapp (`fleetEvents.claimLaunch`): the spawn it causes, which the
+ * launcher reports for every other path, and the Compositor's own call to the launcher are this launch, not more.
+ */
+function reportingLaunches(
+  launch: (app: ClientApp, opts: StartOptions | undefined, attempt: LaunchAttempt) => Promise<boolean>,
+): (app: ClientApp, opts?: StartOptions) => Promise<boolean> {
+  return async (clientApp, opts) => {
+    let attempted = false
+    let started = false
+    const claim: {release?: () => FleetLaunchFailureReason | undefined} = {}
+    try {
+      started = await launch(clientApp, opts, {
+        begin: () => {
+          attempted = true
+          claim.release ??= fleetEvents.claimLaunch(clientApp.packageName)
+        },
+      })
+      return started
+    } finally {
+      // The launcher classified any spawn failure it held back for this start; this report carries it.
+      const failureReason = claim.release?.()
+      if (attempted) {
+        // The version it runs: the wait for its update check may have installed another than the caller's.
+        const launched = useAppStatusStore.getState().apps.find((app) => app.packageName === clientApp.packageName)
+        fleetEvents.launch({
+          packageName: clientApp.packageName,
+          miniappName: clientApp.name,
+          versionName: launched?.version ?? clientApp.version,
+          start: opts?.trigger ?? "automatic",
+          outcome: started ? "started" : "failed",
+          ...(!started && failureReason ? {failureReason} : {}),
+        })
+      }
+    }
+  }
+}
+
 export const useAppStatusStore = create<AppStatusState>((set, get) => ({
   apps: [],
+  updatingPackages: new Set(),
   foregroundedPackage: null,
 
   refresh: async () => {
-    const previousState = get()
     const localApps = await appRegistry.getInstalledMiniapps()
-    set({apps: projectApps(previousState, localApps)})
+    // Update and foreground state may have changed while the registry was read.
+    set((state) => {
+      // An app the host made unavailable loses foreground ownership. A temporary
+      // registry omission keeps it, so ordinary refreshes never reopen the UI.
+      const foregroundedPackage =
+        state.foregroundedPackage && isMiniappAvailable(state.foregroundedPackage) ? state.foregroundedPackage : null
+      return {foregroundedPackage, apps: projectApps({...state, foregroundedPackage}, localApps)}
+    })
   },
 
-  start: async (clientApp: ClientApp, opts?: StartOptions) => {
+  beginUpdate: (packageName) => {
+    if (get().updatingPackages.has(packageName)) throw new Error(`${packageName} is already updating`)
+    if (uninstallingPackages.has(packageName)) throw new Error(`${packageName} is being uninstalled`)
+    const setUpdating = (updating: boolean) => {
+      set((state) => {
+        const updatingPackages = new Set(state.updatingPackages)
+        if (updating) updatingPackages.add(packageName)
+        else updatingPackages.delete(packageName)
+        return {
+          updatingPackages,
+          apps: state.apps.map((app) => (app.packageName === packageName ? {...app, updating} : app)),
+        }
+      })
+    }
+    setUpdating(true)
+    let ended = false
+    return () => {
+      if (ended) return
+      ended = true
+      setUpdating(false)
+    }
+  },
+
+  runUpdate: async (packageName, update) => {
+    const end = get().beginUpdate(packageName)
+    try {
+      return await update()
+    } finally {
+      end()
+    }
+  },
+
+  start: reportingLaunches(async (clientApp: ClientApp, opts: StartOptions | undefined, attempt: LaunchAttempt) => {
     const state = get()
     const packageName = clientApp.packageName
-    const app = state.apps.find((a) => a.packageName === packageName)
-    if (!app) {
+    // Only a person's own start explains a refusal; anything else is refused silently.
+    const byUser = opts?.trigger === "user"
+    const explain = byUser ? hostHooks : {}
+    if (!isMiniappAvailable(packageName)) return false
+    const installed = state.apps.find((a) => a.packageName === packageName)
+    if (!installed) {
       console.error(`ISLAND: app not found for package name: ${packageName}`)
+      return false
+    }
+    // Read again once the wait for its update check is over, below.
+    let app: ClientApp = installed
+    if (state.updatingPackages.has(packageName)) {
+      explain.onUpdateBlocked?.(app)
+      return false
+    }
+    if (app.local && appRegistry.isMiniappAccessRevoked(packageName)) {
+      explain.onAccessRevoked?.(app)
       return false
     }
 
@@ -314,9 +481,9 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
       return false
     }
 
-    // Hardware-compatibility gate — engine decides and blocks; the host renders
-    // its branded alert via onIncompatibleBlocked (and/or the structured
-    // notification below). `!isCompatible` (not `=== false`) keeps the semantics
+    // Hardware-compatibility gate — engine decides and blocks; for a person's
+    // start the host renders its branded alert via onIncompatibleBlocked
+    // (and/or the structured notification below). `!isCompatible` (not `=== false`) keeps the semantics
     // of the host gate this replaces: an unknown verdict blocks, not launches.
     if (!app.compatibility?.isCompatible) {
       islandNotifications.emit({
@@ -326,7 +493,7 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
         metadata: {missingRequired: app.compatibility?.missingRequired ?? []},
         timestamp: Date.now(),
       })
-      hostHooks.onIncompatibleBlocked?.(app)
+      explain.onIncompatibleBlocked?.(app)
       return false
     }
 
@@ -340,7 +507,24 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
         reason: `${app.name ?? packageName} needs an on-device speech model before it can start`,
         timestamp: Date.now(),
       })
-      hostHooks.onMissingSpeechModel?.(app)
+      explain.onMissingSpeechModel?.(app)
+      return false
+    }
+
+    // The age gate, before the screen opens or another miniapp stops, so a refusal changes nothing: the person was
+    // asked their age, or told why. Only a gated miniapp waits here. The launch is checked again as its context
+    // spawns, for every other way in.
+    if (app.local && !app.running && isMiniappAgeGateOn()) {
+      const rated = miniappLauncher.installedAgeRating(packageName)
+      if (miniappRequiredAge(rated.ageRating) !== null) {
+        const verdict = await checkMiniappAge(rated, {interactive: AppState.currentState === "active"})
+        if (verdict !== "allowed") return false
+      }
+    }
+
+    // A model check or the age gate above may have yielded while an update started.
+    if (get().updatingPackages.has(packageName)) {
+      explain.onUpdateBlocked?.(app)
       return false
     }
 
@@ -358,28 +542,61 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
 
     // If the tapped app is already running, this is a re-open: the nav/foreground
     // above already drove the animation, and there's nothing to spawn. Short-
-    // circuit before the spawn pipeline.
-    if (app.running) {
+    // circuit before the spawn pipeline. Another start of it may have finished
+    // while this one waited above.
+    if (app.running || get().apps.find((a) => a.packageName === packageName)?.running) {
       saveLastOpenTime(packageName)
       return true
     }
 
-    // Foreground-only-one rule: stop other running standard apps.
-    if (app.type === "standard") {
-      const runningForeground = state.apps.filter(
-        (a) => a.running && a.type === "standard" && a.packageName !== packageName,
-      )
-      for (const r of runningForeground) {
-        await get().stop(r.packageName)
+    // A miniapp that isn't running is checked for an update before it starts, behind the splash the seam above put
+    // up, so that another build installs while it is still stopped and nothing is asked once it runs. Nothing has
+    // changed yet, so a start cancelled while it waits (the miniapp was stopped: the person left its splash) leaves
+    // everything as it was.
+    if (app.local && opts?.checkForUpdate !== false) {
+      const stopsBefore = stopCounts.get(packageName) ?? 0
+      const goesOn = await miniappLauncher.waitForUpdate(packageName)
+      if (!goesOn || (stopCounts.get(packageName) ?? 0) !== stopsBefore) return false
+      // The app as it is now: the wait may have installed another build, and an install or a removal may have begun.
+      const current = get().apps.find((a) => a.packageName === packageName)
+      if (!current) return false
+      app = current
+      if (get().updatingPackages.has(packageName)) {
+        explain.onUpdateBlocked?.(app)
+        return false
+      }
+      if (app.running) {
+        saveLastOpenTime(packageName)
+        return true
       }
     }
+    // Past every gate: from here on this is a launch, reported to Fleet as started or failed. A native built-in that
+    // declares no execution is the Mentra App's own interface (Settings, Feedback), not a miniapp, and is not reported.
+    if (app.local || app.nativeExecution) attempt.begin()
 
-    set((s) => ({
-      apps: s.apps.map((a) => (a.packageName === packageName ? {...a, running: true, loading: false} : a)),
-    }))
+    // Foreground-only-one rule: stop other running standard apps, then mark this one running. Starts that waited
+    // above (the age question, a presentation) can get here together, so each does this one at a time, on the
+    // state as it is then: the last one in stops the others.
+    let stopsWhenMarked = 0
+    await oneStartAtATime(async () => {
+      if (app.type === "standard") {
+        const runningForeground = get().apps.filter(
+          (a) => a.running && a.type === "standard" && a.packageName !== packageName,
+        )
+        for (const r of runningForeground) {
+          await get().stop(r.packageName)
+        }
+      }
 
-    saveLastOpenTime(packageName)
-    await startStopApp(app, true)
+      set((s) => ({
+        apps: s.apps.map((a) => (a.packageName === packageName ? {...a, running: true, loading: false} : a)),
+      }))
+      saveLastOpenTime(packageName)
+      await startStopApp(app, true)
+      stopsWhenMarked = stopCounts.get(packageName) ?? 0
+    })
+    // A start that came in after this one may have stopped it already: it doesn't come back.
+    if ((stopCounts.get(packageName) ?? 0) !== stopsWhenMarked) return false
 
     // Spawn the background JS context for local miniapps. This used to be a
     // side effect of LocalMiniappView mounting on foreground; pulling it here
@@ -389,7 +606,8 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
     // (no JS bundle).
     if (app.local) {
       try {
-        await miniappLauncher.ensureRunning(packageName)
+        // Its update check was waited for above.
+        await miniappLauncher.ensureRunning(packageName, undefined, {checkForUpdate: false})
       } catch (e) {
         // Spawn / bundle-resolve failed — revert the optimistic running flag so
         // the home list and miniapps.list() don't show a "running" app with no
@@ -407,9 +625,10 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
     }
 
     return true
-  },
+  }),
 
   stop: async (packageName: string) => {
+    stopCounts.set(packageName, (stopCounts.get(packageName) ?? 0) + 1)
     const state = get()
     const app = state.apps.find((a) => a.packageName === packageName)
     if (!app) {
@@ -432,8 +651,9 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
     await startStopApp(app, false)
 
     // Tear down the background JS context for local miniapps. No-op for native
-    // offline built-ins.
+    // offline built-ins. A start of it still waiting for its update check starts nothing.
     if (app.local) {
+      miniappLauncher.cancelStart(packageName)
       try {
         await miniappLauncher.stop(packageName)
       } catch (e) {
@@ -443,9 +663,18 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
   },
 
   setForeground: async (packageName: string) => {
+    if (!isMiniappAvailable(packageName)) return
     const app = get().apps.find((a) => a.packageName === packageName)
     if (!app) {
       console.error(`ISLAND: setForeground — app not found: ${packageName}`)
+      return
+    }
+    if (get().updatingPackages.has(packageName)) {
+      hostHooks.onUpdateBlocked?.(app)
+      return
+    }
+    if (app.local && appRegistry.isMiniappAccessRevoked(packageName)) {
+      hostHooks.onAccessRevoked?.(app)
       return
     }
 
@@ -490,11 +719,32 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
 
   install: (url, opts) => appRegistry.installFromUrl(url, opts),
 
-  uninstall: (packageName, version) => {
+  uninstall: (packageName, version, options) => {
     return Res.try_async(async () => {
-      const res = await appRegistry.uninstall(packageName, version)
-      if (res.is_error()) throw res.error
-      set((s) => ({apps: s.apps.filter((a) => a.packageName !== packageName)}))
+      if (get().updatingPackages.has(packageName)) throw new Error(`${packageName} is updating; try again shortly`)
+      if (uninstallingPackages.has(packageName)) throw new Error(`${packageName} is already being uninstalled`)
+      uninstallingPackages.add(packageName)
+      try {
+        // Only for Fleet's record: a lookup that fails (or throws) never stops the removal.
+        const removed =
+          version ??
+          (await Promise.resolve()
+            .then(() => appRegistry.getActiveVersion(packageName))
+            .catch(() => undefined))
+        const res = await appRegistry.uninstall(packageName, version, options)
+        // Fleet (Phase 12): every removal attempt, and how it went. The reason of a failed one is not known here.
+        fleetEvents.install({
+          packageName,
+          operation: "remove",
+          source: options?.fleetSource ?? "url",
+          ...(removed ? {fromVersion: removed} : {}),
+          ...(res.is_error() ? {outcome: "failed" as const, reason: "unknown" as const} : {outcome: "succeeded" as const}),
+        })
+        if (res.is_error()) throw res.error
+        set((s) => ({apps: s.apps.filter((a) => a.packageName !== packageName)}))
+      } finally {
+        uninstallingPackages.delete(packageName)
+      }
     })
   },
 
@@ -529,7 +779,8 @@ export const useAppStatusStore = create<AppStatusState>((set, get) => ({
     return value
   },
 
-  setApps: (apps) => set({apps}),
+  setApps: (apps) =>
+    set((state) => ({apps: apps.map((app) => ({...app, updating: state.updatingPackages.has(app.packageName)}))})),
 }))
 
 // Project miniappRunningRegistry membership into the store's `running` field
@@ -550,6 +801,64 @@ miniappRunningRegistry.subscribe(() => {
     useAppStatusStore.setState({apps: updated})
   }
 })
+
+/**
+ * The miniapp the user can see: the foregrounded one, while the Mentra App itself is in the foreground. The store
+ * keeps a miniapp foregrounded when the app goes to the background or the phone locks; it is not visible then.
+ */
+export function visibleMiniappPackage(
+  state: Pick<AppStatusState, "foregroundedPackage"> = useAppStatusStore.getState(),
+): string | null {
+  return AppState.currentState === "active" ? state.foregroundedPackage : null
+}
+
+// Native built-ins have no JS context, so they never enter miniappRunningRegistry. Which of them is executing is
+// derived here, from the store every open, minimize and stop goes through, and from the app state: one that executes
+// while open (Gallery) only while it is running and visible, one that executes while running (Notify) whenever it
+// runs. A running flag alone is not execution for the first kind: it outlives a minimize, and even a restart.
+function executingNativeMiniapps(state: AppStatusState): string[] {
+  const visible = visibleMiniappPackage(state)
+  const executing: string[] = []
+  for (const app of state.apps) {
+    if (app.local || !app.running) continue
+    if (app.nativeExecution === "running" || (app.nativeExecution === "open" && app.packageName === visible)) {
+      executing.push(app.packageName)
+    }
+  }
+  return executing
+}
+/** The built-ins that execute while they run (Notify) that were executing at the last publish. */
+let executingWhileRunning: ReadonlySet<string> = new Set()
+
+/**
+ * A built-in that executes while it runs, and starts running without the store's `start`, was restored: its running
+ * flag was read back after a process death. That is an automatic launch. A `start` claims, and reports, its own.
+ */
+function reportRestoredBuiltIns(state: AppStatusState, executing: readonly string[]): void {
+  const now = new Set<string>()
+  for (const app of state.apps) {
+    if (app.local || app.nativeExecution !== "running" || !executing.includes(app.packageName)) continue
+    now.add(app.packageName)
+    if (executingWhileRunning.has(app.packageName)) continue
+    fleetEvents.launchUnlessClaimed({
+      packageName: app.packageName,
+      miniappName: app.name,
+      versionName: app.version,
+      start: "automatic",
+      outcome: "started",
+    })
+  }
+  executingWhileRunning = now
+}
+
+const publishNativeExecution = () => {
+  const state = useAppStatusStore.getState()
+  const executing = executingNativeMiniapps(state)
+  reportRestoredBuiltIns(state, executing)
+  nativeMiniappExecution.set(executing)
+}
+useAppStatusStore.subscribe(publishNativeExecution)
+AppState.addEventListener("change", publishNativeExecution)
 
 // The display-manager's core (foreground) slot is DERIVED state: always the
 // currently-running standard app, no matter HOW it came to run — user tap
@@ -580,7 +889,13 @@ useSettingsStore.subscribe(
 // ---------------------------------------------------------------------------
 
 export const useApps = () => useAppStatusStore((state) => state.apps)
-export const useStart = () => useAppStatusStore((state) => state.start)
+
+/** `start` for a person's own action (a tap on Home): the launch is reported as a user start unless the caller says otherwise. */
+const startForUser: AppStatusState["start"] = (app, opts) =>
+  useAppStatusStore.getState().start(app, {...opts, trigger: opts?.trigger ?? "user"})
+
+/** The start function for UI the user acts in. Automatic and system callers use the store's `start` directly. */
+export const useStart = () => startForUser
 export const useStop = () => useAppStatusStore((state) => state.stop)
 export const useSetForeground = () => useAppStatusStore((state) => state.setForeground)
 export const useClearForeground = () => useAppStatusStore((state) => state.clearForeground)

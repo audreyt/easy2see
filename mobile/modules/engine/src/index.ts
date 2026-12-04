@@ -33,8 +33,29 @@ export type {
 export type {IslandNotification, IslandNotificationKind} from "./facades/notifications"
 export type {WifiSearchResult} from "./facades/glassesWifi"
 export type {IdentitySnapshot} from "./services/PairingIdentity"
+export type {RunningUpdateFailure, RunningUpdateOffer} from "./services/runningUpdateOffer"
+export type {MiniappStartWait} from "./services/MiniappLauncher"
+// engine.miniapps.install: its options, its result and its error codes.
+export {
+  InstallMiniappError,
+  type InstallMiniappErrorCode,
+  type InstallMiniappOptions,
+  type InstallMiniappResult,
+  type InstallMiniappSource,
+  type MiniappInstallPreview,
+  type MiniappListing,
+} from "./services/installMiniapp"
+// engine.miniapps.installFromLink: its options and the codes of a link that names nothing to install. The link
+// reader itself is `@mentra/engine/miniapp-links`, which needs no engine runtime.
+export {
+  MiniappLinkError,
+  type InstallMiniappFromLinkOptions,
+  type MiniappLinkErrorCode,
+} from "./services/installMiniappFromLink"
+export type {MiniappLink, MiniappLinkOptions} from "./miniapp-links"
 export type {DisplayMirrorEvent} from "./facades/displayMirror"
 export type {
+  AgeRestrictionNotice,
   IslandConfigureOptions,
   IslandAuth,
   IslandConfigValues,
@@ -52,7 +73,7 @@ export type {
 // (the hook layer, same precedent as the apps hooks below), and the pure
 // device-model key helpers. The raw useSettingsStore stays internal;
 // imperative access goes through engine.settings.
-export {SETTINGS, useSetting} from "./stores/settings"
+export {PHONE_WIDE_SETTING_KEYS, SETTINGS, SIGN_OUT_ERASED_SETTING_KEYS, useSetting} from "./stores/settings"
 export {MENTRA_LIVE_SETTING_KEYS, getBluetoothSettingKeysForDevice} from "./stores/bluetoothSettingKeys"
 
 // Runtime-shared constants and contract DTOs.
@@ -144,6 +165,7 @@ export {
 // glasses-camera DTO types (re-exported through the host @/types/asg shim).
 export type {GalleryNotice, GalleryNoticeCode} from "./services/asg/galleryNotices"
 export {MediaLibraryPermissions} from "./utils/permissions/MediaLibraryPermissions"
+export type {AppPermissionReceipt, AppPermissionSnapshot, AppPermissionStatus} from "@mentra/crust"
 export {deriveGalleryDisplayName} from "./utils/permissions/galleryDisplayName"
 export type {
   PhotoInfo,
@@ -192,16 +214,9 @@ export {
   type OrderMap,
 } from "./stores/apps"
 
-// Pure dev-miniapp launch-route decision (registration itself is internal).
-export {
-  decideDevLaunchRoute,
-  type DecideDevLaunchOptions,
-  type DevLaunchResult,
-  type DevManifest,
-} from "./utils/devMiniappLaunch"
-export {decideDevOpenRoute, type DevOpenDecision} from "./utils/devMiniappSnapshot"
 export {HardwareCompatibility, type CompatibilityResult} from "./utils/hardware"
 export {getAppBuildInfo} from "./utils/appBuildInfo"
+export {deleteMiniappDataOfAccount, isMiniappKeyKeptAtSignOut} from "./services/miniappAccountData"
 export {BgTimer, throttle, debounce} from "./utils/timers"
 export {default as glassesMicProbe, parseMicProbeParams} from "./services/GlassesMicProbe"
 export type {MicProbeA2dpMode, MicProbeOptions, MicProbeSample} from "./services/GlassesMicProbe"

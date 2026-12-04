@@ -3,10 +3,13 @@ import {execFileSync} from "node:child_process"
 import {readFile, stat, writeFile} from "node:fs/promises"
 import path from "node:path"
 import {fileURLToPath} from "node:url"
+import {PR_BUILD_REPOSITORIES} from "./pr-android-artifacts.mjs"
+import {packagingFingerprint, prApp, recordedPrApp} from "./pr-mobile-build.mjs"
 import {artifactUrl} from "./release-artifact-storage.mjs"
 import {iosInstallationFiles} from "./pr-ios-artifacts-install.mjs"
 
-export function iosReceiptName(pr, sha, runId, attempt) {
+/** `app` is a key of PR_APPS (pr-mobile-build.mjs). */
+export function iosReceiptName(pr, sha, runId, attempt, app = "mentra") {
   if (
     !Number.isSafeInteger(pr) ||
     pr <= 0 ||
@@ -17,11 +20,27 @@ export function iosReceiptName(pr, sha, runId, attempt) {
     attempt <= 0
   )
     throw new Error("Invalid iOS publication coordinates")
-  return `mentra-ios-pr-${pr}-${sha}-${runId}-${attempt}.json`
+  return `${prApp(app).prefix}-ios-pr-${pr}-${sha}-${runId}-${attempt}.json`
 }
 
-export function validateIosReceipt(receipt, {pr, sha, runId, attempt}) {
-  iosReceiptName(pr, sha, runId, attempt)
+/** A receipt with `reusedFrom` republishes that earlier head's unchanged publication for this head. */
+export function validateIosReceipt(receipt, {pr, sha, runId, attempt, app = "mentra"}) {
+  const {prefix} = prApp(app)
+  iosReceiptName(pr, sha, runId, attempt, app)
+  const source = receipt.reusedFrom
+  const keys = Object.keys(source ?? {}).filter((key) => key !== "buildAttempt").sort().join()
+  if (
+    source !== undefined &&
+    (keys !== "headSha,runAttempt,runId" ||
+      source.headSha === sha ||
+      receipt.buildAttempt !== undefined ||
+      receipt.app?.headSha !== source.headSha ||
+      !PR_BUILD_REPOSITORIES.some(
+        (repository) =>
+          receipt.app.otaManifestUrl === artifactUrl(repository, "pr-builds", `ota-pr-${pr}-${source.headSha}.json`),
+      ))
+  )
+    throw new Error("Invalid reused iOS publication")
   if (
     ![1, 2].includes(receipt.schemaVersion) ||
     receipt.pr !== pr ||
@@ -33,10 +52,13 @@ export function validateIosReceipt(receipt, {pr, sha, runId, attempt}) {
   )
     throw new Error("iOS receipt belongs to a different revision or workflow attempt")
   if (receipt.app?.macPackageVersion === 2) {
+    // The installer of the app the receipt records: the dev app's or the Mentra App's.
+    const macInstaller = recordedPrApp(app, receipt.app.bundleId)?.macInstaller
     const installer = receipt.macInstaller
     if (
-      receipt.app.macInstaller !== "Install Mentra.app" ||
-      installer?.bundleId !== "com.mentra.mac-installer" ||
+      !macInstaller ||
+      receipt.app.macInstaller !== macInstaller.name ||
+      installer?.bundleId !== macInstaller.bundleId ||
       installer.teamId !== "T5XXXL6N36" ||
       installer.notarizationStatus !== "Accepted" ||
       installer.stapled !== true ||
@@ -44,8 +66,10 @@ export function validateIosReceipt(receipt, {pr, sha, runId, attempt}) {
     )
       throw new Error("Mac package is missing verified installer notarization")
   }
-  const sourceName = iosReceiptName(pr, sha, runId, receipt.buildAttempt ?? receipt.runAttempt)
-  const suffix = sourceName.slice("mentra-ios-".length, -".json".length)
+  const sourceName = source
+    ? iosReceiptName(pr, source.headSha, source.runId, source.buildAttempt ?? source.runAttempt, app)
+    : iosReceiptName(pr, sha, runId, receipt.buildAttempt ?? receipt.runAttempt, app)
+  const suffix = sourceName.slice(`${prefix}-ios-`.length, -".json".length)
   const kinds =
     receipt.schemaVersion === 2
       ? [
@@ -71,7 +95,7 @@ export function validateIosReceipt(receipt, {pr, sha, runId, attempt}) {
   for (const [kind, ext] of kinds) {
     const asset = receipt.artifacts?.[kind]
     if (
-      asset?.name !== `mentra-ios-${kind}-${suffix}.${ext}` ||
+      asset?.name !== `${prefix}-ios-${kind}-${suffix}.${ext}` ||
       !/^[a-f0-9]{64}$/.test(asset.sha256) ||
       !Number.isSafeInteger(asset.size) ||
       asset.size <= 0
@@ -87,8 +111,9 @@ export async function publishIosArtifacts(directory, env = process.env, {exec = 
     sha: env.PR_HEAD_SHA,
     runId: Number(env.SOURCE_RUN_ID),
     attempt: Number(env.SOURCE_RUN_ATTEMPT),
+    app: env.MENTRA_PR_APP || "mentra",
   }
-  let receiptName = iosReceiptName(coordinates.pr, coordinates.sha, coordinates.runId, coordinates.attempt)
+  let receiptName = iosReceiptName(coordinates.pr, coordinates.sha, coordinates.runId, coordinates.attempt, coordinates.app)
   const receipt = JSON.parse(await readFile(path.join(directory, receiptName), "utf8"))
   const assets = validateIosReceipt(receipt, coordinates)
   const repository = env.GITHUB_REPOSITORY
@@ -109,12 +134,13 @@ export async function publishIosArtifacts(directory, env = process.env, {exec = 
   // receipt for this publication attempt so the notifier cannot pick an old run.
   receipt.buildAttempt = coordinates.attempt
   receipt.runAttempt = Number(env.GITHUB_RUN_ATTEMPT)
-  receiptName = iosReceiptName(coordinates.pr, coordinates.sha, coordinates.runId, receipt.runAttempt)
-  for (const [kind, {name, content}] of Object.entries(iosInstallationFiles(receipt, repository))) {
+  receiptName = iosReceiptName(coordinates.pr, coordinates.sha, coordinates.runId, receipt.runAttempt, coordinates.app)
+  for (const [kind, {name, content}] of Object.entries(iosInstallationFiles(receipt, repository, undefined, coordinates.app))) {
     await writeFile(path.join(directory, name), content)
     assets[kind] = {name, size: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex")}
   }
   receipt.schemaVersion = 2
+  receipt.packagingFingerprint = packagingFingerprint("ios")
   validateIosReceipt(receipt, {...coordinates, attempt: receipt.runAttempt})
   await writeFile(path.join(directory, receiptName), JSON.stringify(receipt, null, 2) + "\n")
   // The existing publisher verifies uploaded bytes and recovers ambiguous uploads.

@@ -3,14 +3,13 @@ import {describe, expect, test} from "bun:test"
 import {SUPPORTED_TRANSCRIPTION_LANGUAGES} from "../../../../cloud-v2/packages/protocol/src/languages"
 import {LOCAL_LANGUAGES, engineFor, toLocalLanguageTag} from "./languages"
 
-// The two on-device engines the host can actually serve (Contract A):
-//   sherpa — downloadable Sherpa-ONNX streaming zipformer (six locales)
-//   apple  — Apple Speech lanes; the host's LocalTranslationLocales
+// Easy2See explicitly requests Apple Speech on-device lanes. The host's LocalTranslationLocales
 //            speechLocaleIdentifier table maps these wire tags to Apple
 //            recognizer ids (zh-HK reaches the zh-TW lane via the hant rule).
 // If the host grows a locale the picker stays conservative until this list
 // is updated on purpose.
-const SHERPA_CODES: Record<string, true> = {
+// Preserve the original six base languages alongside the expanded Apple locales.
+const BASE_CODES: Record<string, true> = {
   "en-US": true,
   "fr-FR": true,
   "de-DE": true,
@@ -65,19 +64,15 @@ describe("local language table", () => {
   test("every picker entry routes to an on-device engine", () => {
     for (const lang of LOCAL_LANGUAGES) {
       const engine = engineFor(lang.code)
-      expect(engine === "sherpa" || engine === "apple").toBe(true)
-      if (engine === "sherpa") {
-        expect(lang.code in SHERPA_CODES).toBe(true)
-      } else {
-        expect(lang.code in APPLE_CODES).toBe(true)
-      }
+      expect(engine).toBe("apple")
+      expect(lang.code in APPLE_CODES).toBe(true)
     }
   })
 
-  test("codes are unique and every Sherpa locale is offered", () => {
+  test("codes are unique and every base locale is offered", () => {
     const codes = LOCAL_LANGUAGES.map((l) => l.code)
     expect(new Set(codes).size).toBe(codes.length)
-    for (const code of Object.keys(SHERPA_CODES)) {
+    for (const code of Object.keys(BASE_CODES)) {
       expect(codes).toContain(code)
     }
   })
@@ -92,15 +87,14 @@ describe("local language table", () => {
     // zh-TW/zh-HK need the Apple route (or a host download), never Sherpa.
     expect(engineFor("zh-TW")).toBe("apple")
     expect(engineFor("zh-HK")).toBe("apple")
-    expect(engineFor("zh-CN")).toBe("sherpa")
+    expect(engineFor("zh-CN")).toBe("apple")
   })
 
-  test("downloadable-model entries are labeled needsDownload", () => {
+  test("Apple Speech entries do not request a separate Sherpa model download", () => {
     for (const lang of LOCAL_LANGUAGES) {
-      if (lang.engine === "sherpa") {
-        expect(lang.needsDownload).toBe(true)
-      }
+      expect(lang.needsDownload).toBe(false)
     }
+    expect(engineFor("auto")).toBe("apple")
   })
 })
 

@@ -12,7 +12,7 @@ import {TextMeasurer} from "../measurer/TextMeasurer"
 import {TextWrapper} from "../wrapper/TextWrapper"
 import type {DisplayProfile} from "../profiles/types"
 import type {DiffableElement} from "./differ"
-import type {SceneBox, SceneDisplayCapabilities, SceneElementInput, SceneTextStyle} from "./types"
+import type {SceneBox, SceneDisplayCapabilities, SceneElementInput, SceneRichTextStyle, SceneTextStyle} from "./types"
 import {processText, sourceLines} from "./text"
 import type {SceneTextLayout} from "./types"
 import {elementContentHash} from "./types"
@@ -61,6 +61,18 @@ export function profileLineHeightPx(profile: DisplayProfile, _canvasHeight: numb
   return profile.lineHeightPx ?? null
 }
 
+/** Default centered box for a `rich_text` element when `box` is omitted (88,44 400×200 on G2 576×288). */
+function defaultRichTextBox(caps: SceneDisplayCapabilities): SceneBox {
+  const w = Math.min(400, caps.width)
+  const h = Math.min(200, caps.height)
+  return {
+    x: Math.max(0, Math.floor((caps.width - w) / 2)),
+    y: Math.max(0, Math.floor((caps.height - h) / 2)),
+    w,
+    h,
+  }
+}
+
 /**
  * Process a raw scene against a device's capabilities + profile. Output is
  * diff-ready (text pre-wrapped, boxes clamped, content hashed) and reflects
@@ -83,16 +95,22 @@ export function processScene(
 
   // Validate + dedupe explicit ids (first occurrence wins; dupes are dev error).
   const seenIds = new Set<string>()
-  const valid: {el: SceneElementInput; index: number}[] = []
+  const valid: {el: SceneElementInput; box: SceneBox; index: number}[] = []
   input.forEach((raw, index) => {
-    if (!raw || typeof raw !== "object" || !raw.box) {
+    if (!raw || typeof raw !== "object") {
       dropped.push(reportId(raw ?? ({type: "text"} as SceneElementInput), index))
+      degraded = true
+      return
+    }
+    const rawBox = raw.type === "rich_text" ? (raw.box ?? defaultRichTextBox(caps)) : raw.box
+    if (!rawBox) {
+      dropped.push(reportId(raw, index))
       degraded = true
       return
     }
     // Non-finite box numbers (NaN/±Infinity/non-number) would survive the
     // Math.* clamp below and poison the frame all the way to native ints.
-    const b = raw.box
+    const b = rawBox
     if (![b.x, b.y, b.w, b.h].every((n) => typeof n === "number" && Number.isFinite(n))) {
       dropped.push(reportId(raw, index))
       degraded = true
@@ -111,7 +129,7 @@ export function processScene(
       }
       seenIds.add(key)
     }
-    valid.push({el, index})
+    valid.push({el, box: b, index})
   })
 
   // Clamp + per-type limits, then budget in array order.
@@ -130,15 +148,72 @@ export function processScene(
     }
   }
 
-  for (const {el, index} of valid) {
-    const clamped = clampBox(el.box, caps.width, caps.height)
+  for (const {el, box: origBox, index} of valid) {
+    const clamped = clampBox(origBox, caps.width, caps.height)
     if (!clamped) {
       dropped.push(reportId(el, index))
       degraded = true
       continue
     }
-    const shrunk = boxShrunk(el.box, clamped)
+    const shrunk = boxShrunk(origBox, clamped)
     if (shrunk) degraded = true
+
+    if (el.type === "rich_text") {
+      // Rich two-brightness caption: passes straight through to native SGC
+      // without host TextWrapper newline insertion so UTF-16 `spokenChars`
+      // offsets remain exact for CoreText rendering on G2 (and clean fallback
+      // on non-G2 devices).
+      if (imageBudget <= 0 && textBudget <= 0) {
+        dropped.push(reportId(el, index))
+        degraded = true
+        continue
+      }
+      if (imageBudget > 0) imageBudget--
+      else textBudget--
+
+      const rawText = typeof el.text === "string" ? el.text : ""
+      const spokenChars = Number.isFinite(el.spokenChars)
+        ? Math.max(0, Math.min(rawText.length, Math.floor(el.spokenChars)))
+        : 0
+      const upcoming = typeof el.upcoming === "string" ? el.upcoming : undefined
+      const secondary = typeof el.secondary === "string" ? el.secondary : undefined
+      let richStyle: SceneRichTextStyle | undefined
+      if (el.style && typeof el.style === "object") {
+        const cleaned: SceneRichTextStyle = {}
+        if (typeof el.style.dimLevel === "number" && Number.isFinite(el.style.dimLevel)) {
+          cleaned.dimLevel = Math.max(1, Math.min(14, Math.round(el.style.dimLevel)))
+        }
+        if (typeof el.style.fontSize === "number" && Number.isFinite(el.style.fontSize)) {
+          cleaned.fontSize = Math.max(12, Math.min(48, Math.round(el.style.fontSize)))
+        }
+        if (el.style.layout === "inline" || el.style.layout === "split_bilingual") {
+          cleaned.layout = el.style.layout
+        }
+        if (Object.keys(cleaned).length > 0) richStyle = cleaned
+      }
+      append(
+        {
+          id: el.id,
+          type: "rich_text",
+          box: clamped,
+          text: rawText,
+          spokenChars,
+          ...(upcoming !== undefined ? {upcoming} : {}),
+          ...(secondary !== undefined ? {secondary} : {}),
+          ...(richStyle ? {style: richStyle} : {}),
+          contentHash: elementContentHash({
+            type: "rich_text",
+            text: rawText,
+            spokenChars,
+            upcoming,
+            secondary,
+            style: richStyle,
+          }),
+        },
+        index,
+      )
+      continue
+    }
 
     if (el.type === "image") {
       // Images: a shrunk box can't be honored (we don't crop pixels host-side)

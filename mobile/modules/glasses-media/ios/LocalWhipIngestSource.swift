@@ -90,7 +90,7 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
                     }
                     self.forceCloseIngestLocked()
                     let closed = self.awaitIngestClosedLocked(timeoutMs: timeoutMs)
-                    NSLog("SOFTAP_TRACE stage=ingest_rebind oldUrl=\(oldUrl ?? "none") newUrl=\(newUrl) closed=\(closed)")
+                    MediaLog.log("SOFTAP_TRACE stage=ingest_rebind oldUrl=\(oldUrl ?? "none") newUrl=\(newUrl) closed=\(closed)")
                     if !closed {
                         completion(.failure(LocalMediaError("SoftAP ingest rebind did not release the old listener")))
                         return
@@ -334,6 +334,8 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
             guard gen == generation, peer != nil, !stopping else { return }
             firstFrameSeen = true
             transition(.live, "first_frame")
+            // Where a photo taken during this stream gets its frame.
+            StreamFrameGrab.shared.offer(buffer)
             onFrame?(buffer)
         }
     }
@@ -350,7 +352,7 @@ public final class LocalWhipIngestSource: NSObject, DecodedGlassesMediaSource {
     private func transition(_ state: SourceState, _ reason: String) {
         guard currentState != state else { return }
         currentState = state
-        NSLog("GLASSES-MEDIA source=\(state.rawValue) reason=\(reason)")
+        MediaLog.log("GLASSES-MEDIA source=\(state.rawValue) reason=\(reason)")
         onStateChange?(state, reason)
     }
 }
@@ -371,7 +373,8 @@ extension LocalWhipIngestSource: RTCPeerConnectionDelegate {
                 self.firstFrameSeen = false
                 self.transition(.connecting, "ice_disconnected")
                 let gen = self.generation
-                self.queue.asyncAfter(deadline: .now() + 6) {
+                // Same 10 s allowance as the phone publisher: DISCONNECTED usually heals on its own.
+                self.queue.asyncAfter(deadline: .now() + 10) {
                     guard gen == self.generation, self.peer === peerConnection, !self.firstFrameSeen else { return }
                     self.fail(LocalMediaError("Local ICE disconnected"))
                 }

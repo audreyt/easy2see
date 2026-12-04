@@ -20,6 +20,7 @@ import type {
   DisplayPreview,
   LiveTranscript,
   SpeechStatus,
+  OfflineModelStatus,
   Transcript,
 } from "./types"
 
@@ -42,6 +43,8 @@ export interface Channels {
   "captions:cloud-status": CloudClientStatus
   /** No transcript within the watchdog window (or recovery from it). */
   "captions:speech-status": SpeechStatus | null
+  /** On-device speech model state, for offline captions. */
+  "captions:offline-model-status": OfflineModelStatus
 
   // ── UI → background ────────────────────────────────────────────────────
 

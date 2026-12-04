@@ -1,12 +1,18 @@
-import {useEffect} from "react"
+import {useCallback, useEffect, useRef, useState} from "react"
 import {useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
 
 import {BottomNav, type Tab} from "./components/BottomNav"
 import {Header} from "./components/Header"
 import {ScriptView} from "./components/ScriptView"
 import {SettingsView} from "./components/SettingsView"
+import {AudiencePresentation} from "./components/AudiencePresentation"
+import {PresentationPanel} from "./components/PresentationPanel"
+import {builtinPresentation} from "./builtinPresentation"
+import {presentationCue} from "../shared/presentation"
+import type {Presentation} from "../shared/presentation"
 import {useDeveloperMode} from "./hooks/useDeveloperMode"
 import {useTeleprompter} from "./hooks/useTeleprompter"
+import {useExternalDisplay} from "./hooks/useExternalDisplay"
 import {HEADER_FROM, HEADER_TO} from "./lib/theme"
 
 /**
@@ -28,6 +34,48 @@ export function App() {
   }, [scheme])
   const {developerMode, holdHandlers} = useDeveloperMode()
   const tp = useTeleprompter()
+  const [presentation, setPresentation] = useState<Presentation | null>(null)
+  const externalDisplay = useExternalDisplay(presentation, tp)
+  const [presentationPanel, setPresentationPanel] = useHistoryState("presentationPanel", false)
+  const [audienceOpen, setAudienceOpen] = useHistoryState("audienceOpen", false)
+  const [scriptRevision, setScriptRevision] = useState(0)
+  const scriptRevisionRef = useRef(0)
+  const {pause, loadPresentationScript} = tp
+  const presentationRef = useRef(presentation)
+  presentationRef.current = presentation
+  const currentScriptRef = useRef(tp.settings?.script)
+  currentScriptRef.current = tp.settings?.script
+  const {restart} = tp
+  useEffect(() => {
+    if (builtinPresentation && !presentationRef.current && tp.settings?.script === builtinPresentation.script) {
+      setPresentation(builtinPresentation)
+    }
+  }, [tp.settings?.script])
+  const returnFromAudience = useCallback(() => setAudienceOpen(false), [setAudienceOpen])
+  const leaveAudience = useCallback(() => {
+    pause()
+    const loaded = presentationRef.current
+    if (loaded && currentScriptRef.current === loaded.script) loadPresentationScript(loaded.script)
+    else restart()
+  }, [pause, loadPresentationScript, restart])
+
+  const importPresentation = (loaded: Presentation) => {
+    // Invalidate callbacks from the previous ScriptView, including a debounce
+    // scheduled before the picker opened. Remounting also replaces its draft.
+    scriptRevisionRef.current += 1
+    setScriptRevision(scriptRevisionRef.current)
+    setPresentation(loaded)
+    loadPresentationScript(loaded.script)
+  }
+
+  if (audienceOpen) {
+    return <AudiencePresentation
+      presentation={presentation}
+      cue={presentation ? presentationCue(presentation, tp.settings?.script ?? "", tp.status) : null}
+      onReturn={returnFromAudience}
+      onLeave={leaveAudience}
+    />
+  }
 
   return (
     <div
@@ -41,6 +89,11 @@ export function App() {
       }}>
       <div className="min-h-0 flex-1 bg-zinc-100 dark:bg-zinc-950 flex flex-col overflow-hidden">
         <Header connected={tp.connected} />
+        {activeTab === "script" && !presentationPanel && (
+          <button type="button" className="presentation-entry" onClick={() => setPresentationPanel(true)}>
+            Audience presentation{presentation ? ` · ${presentation.title}` : ""}
+          </button>
+        )}
 
         <div className="flex-1 min-h-0 overflow-hidden relative">
           {tp.recording?.state === "error" && (
@@ -64,11 +117,40 @@ export function App() {
               onSetShowTimecode={tp.setShowTimecode}
               onSetSaveRecording={tp.setSaveRecording}
             />
+          ) : presentationPanel ? (
+            <PresentationPanel
+              presentation={presentation}
+              builtin={presentation === builtinPresentation ? null : builtinPresentation}
+              ready={Boolean(presentation && tp.settings.script === presentation.script && tp.status &&
+                tp.status.totalWords === presentation.totalWords)}
+              playing={tp.status?.state === "playing"}
+              externalOpen={externalDisplay.active}
+              externalError={externalDisplay.error}
+              onExternalDisplay={externalDisplay.supported && presentation?.totalWords ? externalDisplay.open : undefined}
+              onImport={importPresentation}
+              onPresent={() => {
+                tp.setVoiceFollow(true)
+                tp.setAutoRestart(false)
+                tp.play()
+                setAudienceOpen(true)
+              }}
+              onClear={() => {
+                setPresentation(null)
+                scriptRevisionRef.current += 1
+                setScriptRevision(scriptRevisionRef.current)
+                loadPresentationScript("")
+              }}
+              onClose={() => setPresentationPanel(false)}
+            />
           ) : (
             <ScriptView
+              key={scriptRevision}
               settings={tp.settings}
               status={tp.status}
-              onSetScript={tp.setScript}
+              onSetScript={(script) => {
+                if (scriptRevision !== scriptRevisionRef.current) return
+                tp.setScript(script)
+              }}
               onPlay={tp.play}
               onPause={tp.pause}
               onRestart={tp.restart}
@@ -98,3 +180,4 @@ export function App() {
 }
 
 export default App
+

@@ -132,4 +132,41 @@ describe("GlassesDisplayMirror", () => {
     expect(getByText("Scene mirror text")).toBeTruthy()
     expect(queryByText(/Unknown layout type/i)).toBeNull()
   })
+
+  it("renders split_bilingual rich_text with dimmed secondary top band and bright primary bottom band", () => {
+    useDisplayStore.setState({
+      currentEvent: {
+        view: "main",
+        layout: {
+          layoutType: "scene",
+          width: 576,
+          height: 288,
+          elements: [
+            {
+              id: "translation",
+              type: "rich_text",
+              box: {x: 88, y: 44, w: 400, h: 200},
+              text: "各位午安",
+              spokenChars: 4,
+              secondary: "Good afternoon",
+              style: {layout: "split_bilingual", dimLevel: 7, fontSize: 24},
+              change: "created",
+              contentHash: "sb-hash",
+            },
+          ],
+        },
+      },
+    })
+
+    const {getByText} = render(<GlassesDisplayMirror />)
+
+    const secondaryNode = getByText("Good afternoon")
+    const primaryNode = getByText("各位午安")
+    expect(secondaryNode).toBeTruthy()
+    expect(primaryNode).toBeTruthy()
+    const secStyles = Array.isArray(secondaryNode.props.style) ? secondaryNode.props.style : [secondaryNode.props.style]
+    const priStyles = Array.isArray(primaryNode.props.style) ? primaryNode.props.style : [primaryNode.props.style]
+    expect(secStyles.some((s: any) => typeof s?.opacity === "number" && s.opacity < 0.6)).toBe(true)
+    expect(priStyles.some((s: any) => s?.opacity === 1)).toBe(true)
+  })
 })

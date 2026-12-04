@@ -3,8 +3,7 @@
  * the background JSContext can route the no-speech hint and sanitize stored
  * settings against the same list the picker shows.
  *
- * Only languages that can run ON-DEVICE are listed: the six downloadable
- * Sherpa models plus the Apple on-device speech locales. The cloud app's
+ * Only Apple on-device speech locales are listed. The cloud app's
  * 60-language picker is gone — an entry with no local route would produce a
  * silent, frozen caption screen.
  */

@@ -1,0 +1,280 @@
+import {describe, expect, test} from "bun:test"
+import {
+  checkLayer,
+  ConfigurationDeclarationSchema,
+  fieldAsItStands,
+  FormTemplateSchema,
+  type FormField,
+  configurationFiles,
+  mergeConfiguration,
+  readConfigurationDeclaration,
+  type ConfigurationDeclaration,
+} from "./miniapp-configuration"
+
+const FORM = {name: "DVI.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 10, sha256: "a".repeat(64)}
+
+const declaration = ConfigurationDeclarationSchema.parse([
+  {key: "backendUrl", type: "url", default: "https://shipped.example", setBy: ["workspace"]},
+  {key: "photos", type: "choice", options: ["manual", "auto"], default: "manual", setBy: ["deployment", "workspace"]},
+  {
+    key: "modes",
+    type: "list",
+    merge: "append",
+    setBy: ["deployment", "workspace", "person"],
+    fields: [
+      {key: "name", type: "string"},
+      {key: "form", type: "file"},
+    ],
+    default: [{name: "Built in"}],
+  },
+]) as ConfigurationDeclaration
+
+describe("managed miniapp settings", () => {
+  test("a key takes the highest layer its setBy allows", () => {
+    const merged = mergeConfiguration(declaration, {deployment: {photos: "auto"}, workspace: {photos: "manual"}})
+    expect(merged.values.photos).toBe("manual")
+    expect(merged.sources.photos).toBe("workspace")
+  })
+
+  test("backendUrl comes from a deployment only, whatever the declaration says", () => {
+    const merged = mergeConfiguration(declaration, {workspace: {backendUrl: "https://elsewhere.example"}})
+    expect(merged.values.backendUrl).toBe("https://shipped.example")
+    expect(merged.rejected.workspace).toEqual(["backendUrl"])
+    expect(merged.unsupported).toEqual([])
+  })
+
+  test("an appended list keeps every layer's items, each tagged with its layer", () => {
+    const merged = mergeConfiguration(declaration, {workspace: {modes: [{name: "DVI", form: FORM}]}})
+    expect(merged.values.modes).toEqual([
+      {name: "Built in", source: "shipped"},
+      {name: "DVI", form: FORM, source: "workspace"},
+    ])
+    expect(configurationFiles(declaration, merged.values)).toEqual([FORM])
+  })
+
+  test("a value of the wrong type or an undeclared key is left out", () => {
+    const merged = mergeConfiguration(declaration, {workspace: {photos: "sometimes", other: "x"}})
+    expect(merged.values.photos).toBe("manual")
+    expect(merged.rejected.workspace).toEqual(["photos", "other"])
+    // The server accepted "sometimes" by its rules, so these are older: the Mentra App needs updating.
+    expect(merged.unsupported).toEqual(["photos"])
+  })
+
+  test("a refused value a higher layer replaces is not reported", () => {
+    const merged = mergeConfiguration(declaration, {deployment: {photos: "sometimes"}, workspace: {photos: "auto"}})
+    expect(merged.values.photos).toBe("auto")
+    expect(merged.unsupported).toEqual([])
+    expect(mergeConfiguration(declaration, {deployment: {photos: "auto"}, workspace: {photos: "sometimes"}}).unsupported).toEqual(["photos"])
+  })
+
+  test("a form value with a field type these rules don't know is reported, not silently dropped", () => {
+    const forms = ConfigurationDeclarationSchema.parse([
+      {key: "form", type: "form", setBy: ["workspace"]},
+    ]) as ConfigurationDeclaration
+    const template = {fields: [{id: "signed", label: "Signed", type: "signature"}], tables: []}
+    const merged = mergeConfiguration(forms, {workspace: {form: template}})
+    expect(merged.values.form).toBeUndefined()
+    expect(merged.unsupported).toEqual(["form"])
+  })
+
+  test("a choice may take its options from a list's items, besides its fixed ones", () => {
+    const modes = {key: "modes", type: "list", setBy: ["workspace"], fields: [{key: "name", type: "string"}]}
+    const choice = {key: "defaultMode", type: "choice", setBy: ["workspace"], options: ["ask"], optionLabels: {ask: "Ask each time"}, optionsFrom: {key: "modes", field: "name"}}
+    const parsed = ConfigurationDeclarationSchema.parse([modes, choice]) as ConfigurationDeclaration
+    expect(checkLayer(parsed, {defaultMode: "DVI"}, "workspace").values).toEqual({defaultMode: "DVI"})
+    expect(checkLayer(parsed, {defaultMode: "ask"}, "workspace").values).toEqual({defaultMode: "ask"})
+    expect(checkLayer(parsed, {defaultMode: ""}, "workspace").rejected).toEqual(["defaultMode"])
+    // The reference names a string field of a list; labels name the choice's own options.
+    expect(ConfigurationDeclarationSchema.safeParse([modes, {...choice, optionsFrom: {key: "modes", field: "form"}}]).success).toBe(false)
+    expect(ConfigurationDeclarationSchema.safeParse([choice]).success).toBe(false)
+    expect(ConfigurationDeclarationSchema.safeParse([modes, {...choice, optionLabels: {never: "Never"}}]).success).toBe(false)
+    expect(ConfigurationDeclarationSchema.safeParse([{key: "c", type: "choice", options: []}]).success).toBe(false)
+  })
+
+  test("without a declaration, only the deployment's strings pass, as before", () => {
+    const merged = mergeConfiguration(null, {deployment: {backendUrl: "https://acme.example", flag: true}, workspace: {x: "y"}})
+    expect(merged.values).toEqual({backendUrl: "https://acme.example"})
+  })
+
+  test("a URL is https, or http on the local network only", () => {
+    const urls = ConfigurationDeclarationSchema.parse([{key: "backendUrl", type: "url"}]) as ConfigurationDeclaration
+    const takes = (value: string) => checkLayer(urls, {backendUrl: value}, "deployment").rejected.length === 0
+    expect(["https://docs.example.com", "http://192.168.1.20:3150", "http://localhost:3150", "http://mac.local"].every(takes)).toBe(true)
+    expect(["http://docs.example.com", "ftp://192.168.1.20", "https://user:pw@docs.example.com"].some(takes)).toBe(false)
+  })
+
+  test("an entry whose default doesn't match its type is left out and named, alone", () => {
+    expect(
+      readConfigurationDeclaration({configuration: [{key: "n", type: "number", default: "1"}, {key: "s", type: "string"}]}),
+    ).toEqual({declaration: [{key: "s", type: "string"}], unsupported: ["n"]})
+  })
+})
+
+describe("form templates", () => {
+  const forms = ConfigurationDeclarationSchema.parse([
+    {
+      key: "modes",
+      type: "list",
+      setBy: ["workspace"],
+      fields: [
+        {key: "name", type: "string"},
+        {key: "form", type: "form", process: "/forms/process", accept: [".xlsx"], maxBytes: 100},
+      ],
+    },
+    {key: "checklist", type: "form", setBy: ["workspace"]},
+  ]) as ConfigurationDeclaration
+  const template = {
+    fields: [{id: "vin", label: "VIN", type: "text", required: true}],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "vin", label: "VIN", type: "text", perSession: true},
+          {id: "type", label: "Type", type: "choice", options: ["12 - Scratched"]},
+          {id: "photos", label: "Photos", type: "photo"},
+        ],
+      },
+    ],
+  }
+  const check = (key: string, value: unknown) => checkLayer(forms, {[key]: value}, "workspace").rejected.length === 0
+
+  test("a template with its source document is a form value, and the document is a file it names", () => {
+    const value = {...template, file: FORM, instructions: "VIN is required"}
+    expect(check("modes", [{name: "DVI", form: value}])).toBe(true)
+    expect(configurationFiles(forms, {modes: [{name: "DVI", form: value}]})).toEqual([FORM])
+  })
+
+  test("a setting without a process route takes a template only", () => {
+    expect(check("checklist", template)).toBe(true)
+    expect(check("checklist", {...template, file: FORM})).toBe(false)
+  })
+
+  test("the format's rules are checked wherever a template is saved or received", () => {
+    const column = template.tables[0].columns[1]
+    expect(check("checklist", {...template, fields: [{id: "vin", label: "VIN", type: "text", perSession: true}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "choice"}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "text", options: ["x"]}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "photo", options: ["x"]}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "a", label: "A", type: "video"}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "Damage Area", label: "A", type: "text"}]})).toBe(false)
+    expect(check("checklist", {...template, fields: [{id: "damages", label: "A", type: "text"}]})).toBe(false)
+    expect(check("checklist", {...template, tables: [{...template.tables[0], columns: [column, column]}]})).toBe(false)
+    expect(check("checklist", {...template, extra: 1})).toBe(false)
+  })
+
+  test("a source document over the setting's size is refused", () => {
+    expect(check("modes", [{form: {...template, file: {...FORM, size: 101}}}])).toBe(false)
+  })
+})
+
+describe("form template variants", () => {
+  const codes = (prefix: string) => [`01 - ${prefix} Antenna`, `02 - ${prefix} Battery`]
+  const dvi = (changes: {make?: object; area?: object; grid?: object} = {}) => ({
+    fields: [],
+    tables: [
+      {
+        id: "damages",
+        label: "Damages",
+        columns: [
+          {id: "make", label: "Make", type: "text", perSession: true, required: true, ...changes.make},
+          {
+            id: "area",
+            label: "Area",
+            type: "choice",
+            required: true,
+            options: codes("M22"),
+            variants: [{when: [{place: "damages.make", is: ["Hyundai", "Kia"]}], options: codes("GLOVIS")}],
+            ...changes.area,
+          },
+          {
+            id: "grid",
+            label: "Grid",
+            type: "choice",
+            hidden: true,
+            options: ["1", "2"],
+            variants: [{when: [{place: "damages.make", is: ["Hyundai", "Kia"]}], hidden: false, required: true}],
+            ...changes.grid,
+          },
+        ],
+      },
+    ],
+  })
+  const problem = (template: object) => {
+    const parsed = FormTemplateSchema.safeParse(template)
+    return parsed.success ? null : parsed.error.issues[0]!.message
+  }
+
+  test("options and visibility by make stand", () => {
+    expect(problem(dvi())).toBeNull()
+  })
+
+  test("the field as it stands: the make's list, the default for any other make, nothing while it's empty", () => {
+    const area = (dvi().tables[0]!.columns[1] as FormField)
+    const make = (value: string) => () => value
+    expect(fieldAsItStands(area, make(" KIA "))?.options).toEqual(codes("GLOVIS"))
+    expect(fieldAsItStands(area, make("Ford"))?.options).toEqual(codes("M22"))
+    expect(fieldAsItStands(area, make(""))).toBeNull()
+    const grid = dvi().tables[0]!.columns[2] as FormField
+    expect(fieldAsItStands(grid, make("Kia"))).toMatchObject({required: true})
+    expect(fieldAsItStands(grid, make("Kia"))?.hidden).toBeUndefined()
+    expect(fieldAsItStands(grid, make("Ford"))).toMatchObject({hidden: true})
+    expect(fieldAsItStands(grid, make("Ford"))?.variants).toBeUndefined()
+  })
+
+  test("a template that breaks a rule is refused, with why", () => {
+    expect(problem(dvi({area: {variants: [{when: [{place: "damages.model", is: ["Kia"]}], options: ["x"]}]}}))).toContain("isn't in the form")
+    expect(problem(dvi({make: {required: undefined}}))).toContain("must be required")
+    expect(problem(dvi({make: {type: "photo"}}))).toContain("can't depend on Make")
+    expect(problem(dvi({area: {variants: [{when: [{place: "damages.make", is: ["Kia"]}]}]}}))).toContain("changes nothing")
+    expect(
+      problem(dvi({area: {variants: [{when: [{place: "damages.make", is: ["Kia"]}], options: ["a"]}, {when: [{place: "damages.make", is: ["kia"]}], options: ["b"]}]}})),
+    ).toContain("can both hold")
+    // A chain (the grid by area, the area by make) stands; a loop doesn't.
+    expect(problem(dvi({grid: {variants: [{when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], hidden: false, required: false}]}}))).toBeNull()
+    expect(
+      problem(
+        dvi({
+          area: {variants: [{when: [{place: "damages.grid", is: ["1"]}], options: ["01 - M22 Antenna"]}]},
+          grid: {hidden: undefined, required: true, variants: [{when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], options: ["2"]}]},
+        }),
+      ),
+    ).toContain("loop")
+    expect(problem(dvi({grid: {required: true}}))).toContain("both hidden and required")
+    expect(problem(dvi({grid: {variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false}]}}))).toContain("says whether it's required")
+    expect(problem(dvi({make: {type: "choice", options: ["Ford", "Hyundai"]}}))).toContain("isn't one of Make's options")
+  })
+
+  test("a case can also depend on the row's own value: a grid by make and area, standing per row", () => {
+    const jeep = {
+      when: [
+        {place: "damages.make", is: ["Jeep", "Ram"]},
+        {place: "damages.area", is: ["01 - M22 Antenna"]},
+      ],
+      hidden: false,
+      required: true,
+    }
+    // An area with one list for every make, so it can be a controller.
+    const template = dvi({area: {variants: undefined}, grid: {variants: [...(dvi().tables[0]!.columns[2] as FormField).variants!, jeep]}})
+    expect(problem(template)).toBeNull()
+    const grid = template.tables[0]!.columns[2] as FormField
+    // The whole form: the make is known, the row's area isn't yet: the Jeep case is left to stand per row.
+    const forJeep = fieldAsItStands(grid, (place) => (place === "damages.make" ? "Jeep" : undefined))!
+    expect(forJeep.variants).toEqual([{...jeep, when: [jeep.when[1]]}])
+    expect(fieldAsItStands(forJeep, () => "01 - M22 Antenna")).toMatchObject({required: true})
+    expect(fieldAsItStands(forJeep, () => "02 - M22 Battery")).toMatchObject({hidden: true})
+    expect(fieldAsItStands(forJeep, () => "")).toBeNull()
+    // A Kia's grid holds whatever the area, even an empty one: the Jeep case is ruled out by the make.
+    expect(fieldAsItStands(grid, (place) => (place === "damages.make" ? "Kia" : ""))).toMatchObject({required: true})
+    // A Kia's grid holds whatever the area.
+    expect(fieldAsItStands(grid, (place) => (place === "damages.make" ? "Kia" : undefined))).toMatchObject({required: true})
+  })
+
+  test("two cases that can both hold, or a row's value read from elsewhere, are refused", () => {
+    const both = {variants: [{when: [{place: "damages.make", is: ["Kia"]}], hidden: false, required: true}, {when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], hidden: false, required: true}]}
+    expect(problem(dvi({area: {variants: undefined}, grid: both}))).toContain("can both hold")
+    const other = {id: "parts", label: "Parts", columns: [{id: "part", label: "Part", type: "choice", options: ["a"], variants: [{when: [{place: "damages.area", is: ["01 - M22 Antenna"]}], options: ["b"]}]}]}
+    const template = dvi({area: {variants: undefined}})
+    expect(problem({...template, tables: [...template.tables, other]})).toContain("value per row of another place")
+  })
+})

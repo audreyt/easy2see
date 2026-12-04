@@ -29,12 +29,13 @@ describe("language registry", () => {
   });
 
   test("every canonical tag reduces to a supported hint", () => {
-    // "fil-PH" (from tl) is the documented exception: its primary subtag is
-    // not in the hint set, so hint derivation yields null and the hint is
-    // simply omitted. Everything else must round-trip.
+    // "fil-PH" (from tl) and "bo-IN" (Tibetan, non-Soniox Gemini Live target)
+    // are the documented exceptions: their primary subtags are not in the
+    // Soniox hint set, so hint derivation yields null and the hint is simply
+    // omitted. Everything else must round-trip.
     for (const tag of SUPPORTED_TRANSCRIPTION_LANGUAGES) {
       const hint = toLanguageHint(tag);
-      if (tag === "fil-PH") {
+      if (tag === "fil-PH" || tag === "bo-IN") {
         expect(hint).toBeNull();
       } else {
         expect(hint).not.toBeNull();
@@ -55,12 +56,17 @@ describe("language registry", () => {
     expect(toTranscriptionLanguage("en")).toBe("en-US");
     expect(toTranscriptionLanguage("zh")).toBe("zh-CN");
     expect(toTranscriptionLanguage("tl")).toBe("fil-PH");
+    expect(toTranscriptionLanguage("bo")).toBe("bo-IN");
   });
 
   test("supported tags pass through unchanged, including extra regionals", () => {
     expect(toTranscriptionLanguage("fr-FR")).toBe("fr-FR");
     expect(toTranscriptionLanguage("en-GB")).toBe("en-GB");
     expect(toTranscriptionLanguage("zh-TW")).toBe("zh-TW");
+    expect(toTranscriptionLanguage("bo-IN")).toBe("bo-IN");
+    expect(isTranscriptionLanguage("bo-IN")).toBe(true);
+    expect(toLanguageHint("bo-IN")).toBeNull();
+    expect(toLanguageHint("bo")).toBeNull();
   });
 
   test("invalid input returns null, never a passthrough", () => {

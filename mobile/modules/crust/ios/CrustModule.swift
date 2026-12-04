@@ -76,6 +76,11 @@ public class CrustModule: Module {
             ProcessInfo.processInfo.isiOSAppOnMac
         }
 
+        AsyncFunction("getPermissionStatus") { (requestId: String?) -> [String: Any] in
+            if let requestId { return try await PermissionStatusReceipt.publish(requestId: requestId) }
+            return await PermissionStatusReceipt.current()
+        }
+
         Constant("PI") {
             Double.pi
         }
@@ -114,6 +119,11 @@ public class CrustModule: Module {
 
         Function("hello") {
             "Hello world! 👋"
+        }
+
+        // Where a path really is, symlinks resolved; the engine checks miniapp-named paths with it.
+        Function("canonicalFilePath") { (path: String) -> String? in
+            CanonicalFilePath.of(path)
         }
 
         AsyncFunction("setValueAsync") { (value: String) in
@@ -348,6 +358,18 @@ public class CrustModule: Module {
             #else
                 return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
             #endif
+        }
+
+        // Whether the app's screen is being recorded, mirrored (AirPlay,
+        // iPhone Mirroring) or otherwise captured right now.
+        AsyncFunction("isScreenCaptured") { () async -> Bool in
+            await MainActor.run {
+                let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                if #available(iOS 17.0, *) {
+                    return scenes.contains { $0.traitCollection.sceneCaptureState == .active }
+                }
+                return scenes.contains { $0.screen.isCaptured }
+            }
         }
 
         // Configure which screen edges defer iOS system gestures

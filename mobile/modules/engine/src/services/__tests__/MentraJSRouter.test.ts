@@ -401,6 +401,19 @@ describe("MentraJSRouter", () => {
     expect(crust.killCalls).toEqual(["com.foo"])
   })
 
+  test("every live context, a hidden one too, is in the context registry until it is torn down", async () => {
+    const {miniappContextRegistry, miniappRunningRegistry} = await import("../MiniappRunningRegistry")
+    const stopped: string[] = []
+    const unsubscribe = miniappContextRegistry.onRemoved((packageName) => stopped.push(packageName))
+    router.registerApp("com.hidden", undefined, false, false)
+    expect(miniappContextRegistry.has("com.hidden")).toBe(true)
+    expect(miniappRunningRegistry.has("com.hidden")).toBe(false)
+    await router.unregister("com.hidden")
+    unsubscribe()
+    expect(miniappContextRegistry.has("com.hidden")).toBe(false)
+    expect(stopped).toEqual(["com.hidden"])
+  })
+
   test("registeredPackages tracks registered packages", () => {
     router.registerApp("a")
     router.registerApp("b")
@@ -477,6 +490,52 @@ describe("MentraJSRouter", () => {
     expect(crust.spawnCalls).toHaveLength(0)
   })
 
+  describe("crash respawn on the injected timer", () => {
+    const RESPAWN_MS = 2_000
+    let armed: Array<{id: number; ms: number; callback: () => void}>
+    let cleared: number[]
+
+    beforeEach(async () => {
+      const {MentraJSCrashController} = await import("../MentraJSCrashController")
+      router.crashController = new MentraJSCrashController({now: () => 0, backoffMs: [RESPAWN_MS], maxRetries: 3})
+      armed = []
+      cleared = []
+      // Plain JS timers pause while the Android app is backgrounded, so the
+      // respawn must use the engine's BgTimer. Native timer ids can be 0.
+      router.timer = {
+        setTimeout(callback, ms) {
+          const id = ms === RESPAWN_MS ? 0 : armed.length + 1
+          armed.push({id, ms, callback})
+          return id
+        },
+        clearTimeout(id) {
+          cleared.push(id)
+        },
+      }
+      router.start()
+      await router.spawnAndRegister("com.foo", "/* miniapp js */")
+      crust.spawnCalls.length = 0
+    })
+
+    test("a liveness-timeout respawn is scheduled on it", async () => {
+      ;(runtimeMock.runtime as unknown as {onLivenessTimeout: (p: string) => void}).onLivenessTimeout("com.foo")
+      const respawns = armed.filter((entry) => entry.ms === RESPAWN_MS)
+      expect(respawns).toHaveLength(1)
+      expect(crust.spawnCalls).toHaveLength(0)
+
+      respawns[0]!.callback()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(crust.spawnCalls).toHaveLength(1)
+      expect(crust.dispatchCalls.at(-1)).toMatchObject({packageName: "com.foo", envelope: {kind: "init"}})
+    })
+
+    test("unregister cancels a pending respawn whose id is 0", async () => {
+      ;(runtimeMock.runtime as unknown as {onLivenessTimeout: (p: string) => void}).onLivenessTimeout("com.foo")
+      await router.unregister("com.foo")
+      expect(cleared).toContain(0)
+    })
+  })
+
   test("liveness timeout respawn re-registers the runtime app", async () => {
     const {MentraJSCrashController} = await import("../MentraJSCrashController")
     const controller = new MentraJSCrashController({
@@ -503,6 +562,36 @@ describe("MentraJSRouter", () => {
       packageName: "com.foo",
       envelope: {kind: "init"},
     })
+  })
+
+  test("records whether a context runs a local or development build before it is live, through a crash respawn", async () => {
+    const {isLocalBuildContext} = await import("../miniappBuildKind")
+    const {miniappContextRegistry} = await import("../MiniappRunningRegistry")
+    const {MentraJSCrashController} = await import("../MentraJSCrashController")
+    router.crashController = new MentraJSCrashController({now: () => 0, backoffMs: [1], maxRetries: 3})
+    router.start()
+    // What the data partition and the token see when the context becomes live.
+    const seenAtStart: boolean[] = []
+    const unsubscribe = miniappContextRegistry.subscribe(() => {
+      if (miniappContextRegistry.has("com.dev")) seenAtStart.push(isLocalBuildContext("com.dev"))
+    })
+    try {
+      await router.spawnAndRegister("com.dev", "/* dev js */", {developmentBuild: true})
+      expect(seenAtStart).toEqual([true])
+      ;(runtimeMock.runtime as unknown as {onLivenessTimeout: (packageName: string) => void}).onLivenessTimeout(
+        "com.dev",
+      )
+      await new Promise((r) => setTimeout(r, 20))
+      expect(crust.spawnCalls).toHaveLength(2)
+      expect(isLocalBuildContext("com.dev")).toBe(true)
+      // The installed release, started again, is not one.
+      await router.unregister("com.dev")
+      await router.spawnAndRegister("com.dev", "/* release js */")
+      expect(isLocalBuildContext("com.dev")).toBe(false)
+    } finally {
+      unsubscribe()
+      await router.unregister("com.dev")
+    }
   })
 
   test("recovery reopens mounted UI once the replacement connects, not at init", async () => {

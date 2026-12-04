@@ -149,6 +149,8 @@ export type MentraLiveOtaController = {
   install: () => void
   retryInstall: () => void
   finish: () => void
+  /** Leaves the update screens after a failed optional update, as the offer's Later does. */
+  dismiss: () => void
   discard: () => void
   openWifiSetup: () => void
 }
@@ -325,7 +327,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         return false
       if (installActionPendingRef.current || !isOtaAutoChainActive() || !result.updateInfo) return false
       const snapshot = ota.snapshot()
-      if (!snapshot.wifiStatusKnown || (!snapshot.wifiConnected && snapshot.hotspotOtaVersion !== 1)) return false
+      if (snapshot.hotspotOtaVersion !== 1 && (!snapshot.wifiStatusKnown || !snapshot.wifiConnected)) return false
 
       const admission = tryAdvanceOtaAutoChain(
         otaAutoChainFingerprint(result),
@@ -424,12 +426,22 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         }
         let result = await ota.checkForUpdates(checkOptions)
         if (!isCurrentCheck()) return
-        if (!result.hasCheckCompleted && result.checkFailureReason === "network" && isOtaAutoChainActive()) {
+        // Leaving the glasses hotspot after an update can leave the phone or Mac offline for a
+        // while: on 2026-11-18 the Mac's network was gone for 35 minutes. Keep checking, showing
+        // the failure after the first retry, until the internet returns or the person retries.
+        for (let retries = 0; !result.hasCheckCompleted && result.checkFailureReason === "network"; retries++) {
+          if (!isOtaAutoChainActive()) break
+          if (retries === 1) {
+            setErrorKind("network")
+            setCheckState("error")
+          }
           await new Promise((resolve) => setTimeout(resolve, AUTO_CHAIN_NETWORK_RETRY_DELAY_MS))
           if (!isCurrentCheck()) return
           result = await ota.checkForUpdates(checkOptions)
+          if (!isCurrentCheck()) return
+          // Back to checking once it answers: the paths below need not set a state of their own.
+          if (result.hasCheckCompleted) setCheckState("checking")
         }
-        if (!isCurrentCheck()) return
         selectedCheckResultRef.current = result
         selectedCheckDeviceRef.current = deviceRevision
         await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_DISPLAY_TIME_MS - (Date.now() - startTime))))
@@ -484,7 +496,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
             const fromVersion = currentReleaseVersion(ota.snapshot().appVersion)
             setOfferedReleaseTransition(result.releaseVersion ? {fromVersion, toVersion: result.releaseVersion} : null)
           }
-          if (isOtaAutoChainActive() && !ota.snapshot().wifiStatusKnown) {
+          if (isOtaAutoChainActive() && !ota.snapshot().wifiStatusKnown && ota.snapshot().hotspotOtaVersion !== 1) {
             checkCompletedRef.current = true
             return
           }
@@ -534,7 +546,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       !runtimeReady ||
       page !== "check" ||
       (checkState !== "checking" && checkState !== "update_available") ||
-      !otaSnapshot.wifiStatusKnown ||
+      (!otaSnapshot.wifiStatusKnown && otaSnapshot.hotspotOtaVersion !== 1) ||
       !isOtaAutoChainActive()
     ) {
       return
@@ -624,7 +636,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       setBatteryBlocked(true)
       return
     }
-    if (!snapshot.wifiStatusKnown) {
+    if (!snapshot.wifiStatusKnown && snapshot.hotspotOtaVersion !== 1) {
       check()
       return
     }
@@ -667,6 +679,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
   const finish = useCallback(async () => {
     if (deviceRevision !== otaDeviceSessionRevision()) return
     if (page === "check") {
+      stopOtaAutoChain()
       onFinishedRef.current?.()
       return
     }
@@ -680,11 +693,21 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       installSnapshot.otaProgress,
       installSnapshot.errorMsg,
     )
-    if (requiresGlassesReboot) stopOtaAutoChain()
+    // Leaving a failed pass ends an approved chain: the check that follows only offers the change again.
+    if (requiresGlassesReboot || installSnapshot.displayState === "failed") stopOtaAutoChain()
     await ota.installSession.finish()
     if (deviceRevision !== otaDeviceSessionRevision()) return
     returnToCheck()
   }, [deviceRevision, installSnapshot, page, returnToCheck])
+
+  const dismiss = useCallback(async () => {
+    if (deviceRevision !== otaDeviceSessionRevision()) return
+    if (page !== "progress" || installSnapshot.displayState !== "failed" || isUpdateRequired) return
+    stopOtaAutoChain()
+    await ota.installSession.finish()
+    if (deviceRevision !== otaDeviceSessionRevision()) return
+    onFinishedRef.current?.()
+  }, [deviceRevision, installSnapshot.displayState, isUpdateRequired, page])
 
   const discard = useCallback(async () => {
     if (deviceRevision !== otaDeviceSessionRevision()) return
@@ -702,7 +725,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
 
   const state = useMemo<MentraLiveOtaState>(() => {
     const hotspotSupported = otaSnapshot.hotspotOtaVersion === 1
-    const canInstall = otaSnapshot.wifiStatusKnown && (otaSnapshot.wifiConnected || hotspotSupported)
+    const canInstall = hotspotSupported || (otaSnapshot.wifiStatusKnown && otaSnapshot.wifiConnected)
     const autoChainActive = isOtaAutoChainActive()
     if (!runtimeReady) {
       return {
@@ -776,7 +799,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
         screen,
         connected: otaSnapshot.connected,
         batteryLevel: otaSnapshot.batteryLevel,
-        transport: otaSnapshot.wifiConnected ? "wifi" : hotspotSupported ? "hotspot" : null,
+        transport: hotspotSupported ? "hotspot" : otaSnapshot.wifiConnected ? "wifi" : null,
         updateRequired: isUpdateRequired,
         versionChange: isVersionChange,
         versionChangeConverged: false,
@@ -837,7 +860,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
     // phone-side copy outranks it. Only a failed ota_status carries a current code.
     const glassesCode = installSnapshot.otaStatus?.status === "failed" ? installSnapshot.otaStatus.error || null : null
     // Precedence mirrors the legacy screen: the BES restart instruction, then a phone-side
-    // watchdog/preflight message (English-only, no copy key), then the glasses code mapped to
+    // watchdog/preflight message (translated when a copy key is available), then the glasses code mapped to
     // copy (unknown codes get the generic glasses-error copy rather than the raw code).
     let displayedError: string
     let copyKey: string | null
@@ -846,7 +869,7 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       copyKey = OTA_ERROR_BES_RESTART_REQUIRED_COPY_KEY
     } else if (installSnapshot.errorMsg) {
       displayedError = installSnapshot.errorMsg
-      copyKey = null
+      copyKey = installSnapshot.errorCopyKey ?? null
     } else {
       displayedError = getOtaErrorMessage(glassesCode)
       copyKey = otaErrorCopyKey(glassesCode)
@@ -894,9 +917,10 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
       canInstall: false,
       canRetry: screen === "failed" && !requiresGlassesReboot,
       canFinish: screen === "complete" || (screen === "failed" && requiresGlassesReboot),
-      canDismiss: false,
+      // Upgrades are required; an optional one (a downgrade, or for developers) can be left after a failure.
+      canDismiss: screen === "failed" && !requiresGlassesReboot && !isUpdateRequired,
       canDiscard: screen === "disconnected",
-      canOpenWifiSetup: screen === "failed" && showChangeWifi,
+      canOpenWifiSetup: screen === "failed" && !hotspotSupported && showChangeWifi,
       continueDisabled: installSnapshot.continueButtonDisabled,
       completedUpdate: false,
       releaseTransition: releaseTransitionFromRange(otaAutoChainReleaseRange()),
@@ -922,8 +946,19 @@ export function useMentraLiveOta(options: UseMentraLiveOtaOptions = {}): MentraL
     deviceRevision,
   ])
 
+  // The failure screen shows copy, never the glasses' raw code; keep the code in the app log so
+  // reports can tell which glasses-side failure the person saw.
+  const failedGlassesCode = state.screen === "failed" ? (state.error?.glassesCode ?? null) : null
+  const failedCopyKey = state.screen === "failed" ? (state.error?.copyKey ?? null) : null
+  useEffect(() => {
+    if (!failedGlassesCode) return
+    console.warn(
+      `[OTA_PROGRESS] failure screen hides glasses code ${failedGlassesCode} (copy ${failedCopyKey ?? "none"})`,
+    )
+  }, [failedGlassesCode, failedCopyKey])
+
   return useMemo(
-    () => ({state, check, retryCheck: check, install, retryInstall, finish, discard, openWifiSetup}),
-    [check, discard, finish, install, openWifiSetup, retryInstall, state],
+    () => ({state, check, retryCheck: check, install, retryInstall, finish, dismiss, discard, openWifiSetup}),
+    [check, discard, dismiss, finish, install, openWifiSetup, retryInstall, state],
   )
 }

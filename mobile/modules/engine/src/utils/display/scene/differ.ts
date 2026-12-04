@@ -24,6 +24,9 @@ export interface DiffableElement {
   type: SceneElementType
   box: SceneBox
   text?: string
+  spokenChars?: number
+  upcoming?: string
+  secondary?: string
   data?: string
   style?: FrameElement["style"]
   contentHash: string
@@ -52,6 +55,9 @@ function classify(prev: FrameElement, next: DiffableElement): SceneChange {
 function buildFrameElement(el: DiffableElement, id: string, change: SceneChange): FrameElement {
   const out: FrameElement = {id, type: el.type, box: el.box, contentHash: el.contentHash, change}
   if (el.text !== undefined) out.text = el.text
+  if (el.spokenChars !== undefined) out.spokenChars = el.spokenChars
+  if (el.upcoming !== undefined) out.upcoming = el.upcoming
+  if (el.secondary !== undefined) out.secondary = el.secondary
   if (el.data !== undefined) out.data = el.data
   if (el.style !== undefined) out.style = el.style
   return out

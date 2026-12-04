@@ -45,7 +45,7 @@ import type {
 } from "@mentra/miniapp/background"
 
 import {CaptionsFormatter} from "../../core/CaptionsFormatter"
-import {engineFor, toLocalLanguageTag} from "../../shared/languages"
+import {toLocalLanguageTag} from "../../shared/languages"
 import type {Channels} from "../../shared/channels"
 import {
   CAPTION_TIMEOUT_OPTIONS_SECONDS,
@@ -56,6 +56,7 @@ import {
   type CaptionsSnapshot,
   type DisplayPreview,
   type SpeechStatus,
+  type OfflineModelStatus,
   type Transcript,
 } from "../../shared/types"
 
@@ -95,16 +96,10 @@ const STORAGE_KEYS = {
 const TRANSCRIPT_TIMING_TELEMETRY = (globalThis as {__DEV__?: boolean}).__DEV__ === true
 
 /**
- * On-device-only subscription options. `engine` is Contract A: "auto" lets
- * the host route Apple-capable locales to Apple Speech (zh-TW/zh-HK and
- * locales Sherpa lacks) and the rest to the downloadable Sherpa model. The
- * current SDK predates the field — it is forwarded verbatim in the options
- * object so it takes effect the moment the host learns it; until then every
- * subscription is served by Sherpa, which is exactly what `engineFor`
- * reports for "auto".
+ * Easy2See opts into on-device Apple Speech explicitly. Ordinary SDK users
+ * retain the upstream processing defaults.
  */
-type LocalTranscriptionOptions = TranscriptionOptions & {engine?: "auto" | "sherpa" | "apple"}
-const LOCAL_TRANSCRIPTION_OPTIONS: LocalTranscriptionOptions = {forceLocal: true, engine: "auto"}
+const LOCAL_TRANSCRIPTION_OPTIONS: TranscriptionOptions = {processing: "localOnly", engine: "apple"}
 
 /**
  * How long to wait for the FIRST transcript after (re)subscribing before
@@ -147,6 +142,7 @@ export class CaptionsController {
   private currentDisplayText = ""
   private activeInterim: {text: string; speakerId?: string; speakerChanged: boolean} | null = null
   private cloudStatus: CloudClientStatus = {status: "disconnected", audioTransport: "none"}
+  private offlineModelStatus: OfflineModelStatus | null = null
 
   /** Non-null while the no-transcript hint is showing (phone + glasses). */
   private speechStatus: SpeechStatus | null = null
@@ -181,6 +177,7 @@ export class CaptionsController {
     this.applySettingsToDisplay()
     this.subscribeTranscription()
     this.subscribeCloudStatus()
+    this.subscribeOfflineModelStatus()
 
     this.registerUiHandlers()
     console.log(`LocalCaptions: started (lang=${this.settings.language})`)
@@ -293,6 +290,7 @@ export class CaptionsController {
       cloudStatus: {...this.cloudStatus},
       displayCapabilities: this.getDisplayCapabilities(),
       speechStatus: this.speechStatus,
+      offlineModelStatus: this.offlineModelStatus ? {...this.offlineModelStatus} : null,
     }
     this.ui.send("captions:snapshot", snapshot)
   }
@@ -466,9 +464,7 @@ export class CaptionsController {
 
     const language = this.settings.language
     const hints = this.settings.languageHints
-    // Always on-device: forceLocal keeps every transcript on the phone and
-    // engine:"auto" lets the host route Apple-capable locales to Apple
-    // Speech (Contract A). There is no cloud fallback to opt out of.
+    // Every subscription, including the auto fallback, stays on-device.
     const options = LOCAL_TRANSCRIPTION_OPTIONS
 
     try {
@@ -535,14 +531,7 @@ export class CaptionsController {
   }
 
   private showSpeechUnavailable(): void {
-    // The hint names the remedy for the engine this language routes to.
-    // Sherpa languages need the downloadable model; Apple-routed languages
-    // need the system speech assets / permission. "auto" is Sherpa-served
-    // today, so it gets the Sherpa remedy.
-    const hint =
-      engineFor(this.settings.language) === "sherpa"
-        ? "No speech model — Settings › Speech"
-        : "On-device speech unavailable — check Settings › Speech Recognition"
+    const hint = "On-device speech unavailable — check Settings › Speech Recognition"
     this.speechStatus = {hint}
     this.ui?.send("captions:speech-status", this.speechStatus)
     this.showTextWall(hint)
@@ -564,6 +553,28 @@ export class CaptionsController {
       )
     } catch (err) {
       console.log("LocalCaptions: cloud status subscribe failed", err)
+    }
+  }
+
+  /**
+   * Follows the phone's on-device speech model, so offline captions can say
+   * why no text arrives (say, no on-device model for the caption language)
+   * instead of staying blank.
+   */
+  private subscribeOfflineModelStatus(): void {
+    try {
+      this.unsubs.push(
+        this.session.transcription.onModelStatus((status) => {
+          const previous = this.offlineModelStatus
+          this.offlineModelStatus = {...status}
+          if (status.state === "unavailable" && previous?.reason !== status.reason) {
+            console.log(`LocalCaptions: offline captions unavailable: ${status.reason ?? "unknown reason"}`)
+          }
+          this.ui.send("captions:offline-model-status", {...status})
+        }),
+      )
+    } catch (err) {
+      console.log("LocalCaptions: offline model status subscribe failed", err)
     }
   }
 

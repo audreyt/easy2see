@@ -22,6 +22,9 @@ class PackageTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.invalid')
         self.git('config', 'user.name', 'Installer tests')
+        # No background gc or maintenance writing into .git while cleanup removes it.
+        self.git('config', 'gc.auto', '0')
+        self.git('config', 'maintenance.auto', 'false')
         for name in package.FILES:
             path = self.repo / PREFIX / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,13 +65,19 @@ class PackageTests(unittest.TestCase):
         with patch.object(package, 'REPO', self.repo):
             return package.build(self.publication, self.sbom, self.output)
 
+    def test_minimum_app_version_never_exceeds_the_app_built_with_the_image(self):
+        with patch.object(package, 'CLIENT_MIN_VERSION', '3.3.0'):
+            self.assertEqual(self.build()['clientMinVersion'], '3.3.0')
+        with patch.object(package, 'CLIENT_MIN_VERSION', '3.4.0'), self.assertRaisesRegex(ValueError, 'no newer than'):
+            self.build()
+
     def test_archive_uses_committed_bytes_and_separates_image_and_installer_revisions(self):
         script = self.repo / PREFIX / 'setup.sh'
         script.write_text('new installer revision\n')
         installer = self.commit()
         script.write_text('uncommitted change must not be shipped\n')
         release = self.build()
-        self.assertEqual(release['clientMinVersion'], '3.3.0')
+        self.assertEqual(release['clientMinVersion'], package.CLIENT_MIN_VERSION)
         self.assertEqual(release['imageSourceCommit'], self.source)
         self.assertEqual(release['installerSourceCommit'], installer)
         with tarfile.open(self.output) as archive:
@@ -79,6 +88,47 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(release['files']['setup.sh'], package.sha(data))
         self.assertEqual(self.output.with_name('release.tar.gz.sha256').read_text().split()[0],
                          package.sha(self.output.read_bytes()))
+
+    def test_monorepo_layout_packages_the_same_files_from_the_given_image_commit(self):
+        # The Mentra monorepo holds MentraOS under public/mentraos, and its image record carries a public MentraOS
+        # commit, so the release passes the monorepo commit the image was built from.
+        expected = self.build()
+        monorepo = self.repo / 'public/mentraos'
+        monorepo.mkdir(parents=True)
+        for name in ('cloud-v2', 'mobile'):
+            (self.repo / name).rename(monorepo / name)
+        self.git('add', '-A', '.')
+        self.git('commit', '-qm', 'Move MentraOS under public/mentraos')
+        commit = self.git('rev-parse', 'HEAD')
+        self.publication.write_text(json.dumps(dict(self.record, sourceCommit='c' * 40)))
+        with patch.object(package, 'REPO', monorepo):
+            release = package.build(self.publication, self.sbom, self.output, commit)
+        self.assertEqual(release['imageSourceCommit'], commit)
+        self.assertEqual(release['installerSourceCommit'], commit)
+        self.assertEqual(release['managedMiniapps'], expected['managedMiniapps'])
+        self.assertEqual({k: v for k, v in release['files'].items() if k != 'runtime-image-publication.json'},
+                         {k: v for k, v in expected['files'].items() if k != 'runtime-image-publication.json'})
+
+    def test_fleet_images_are_recorded_only_as_a_digest_pinned_pair(self):
+        images = {'portalImage': 'ghcr.io/mentra-community/mentra-portal@sha256:' + 'b' * 64,
+                  'fleetImage': 'ghcr.io/mentra-community/mentra-fleet@sha256:' + 'c' * 64}
+        self.publication.write_text(json.dumps(self.record))
+        with patch.object(package, 'REPO', self.repo):
+            self.assertNotIn('portalImage', package.build(self.publication, self.sbom, self.output))
+            release = package.build(self.publication, self.sbom, self.output, fleet_images=images)
+            self.assertEqual({k: release[k] for k in images}, images)
+            for wrong in ({'portalImage': images['portalImage']},
+                          dict(images, fleetImage='ghcr.io/mentra-community/mentra-fleet:latest')):
+                with self.assertRaises(ValueError):
+                    package.build(self.publication, self.sbom, self.output, fleet_images=wrong)
+
+    def test_install_guide_names_the_operator_key_flow(self):
+        self.build()
+        with tarfile.open(self.output) as archive:
+            guide = archive.extractfile('mentra-private-cloud/INSTALL.txt').read().decode()
+        self.assertIn('operator key (mak_)', guide)
+        self.assertIn('operator@private-cloud.local', guide)
+        self.assertNotIn('api-key@', guide)
 
     def test_same_committed_release_packages_identical_bytes_on_rerun(self):
         self.build()

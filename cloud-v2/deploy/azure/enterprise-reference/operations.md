@@ -2,9 +2,10 @@
 
 ## Reports and durable attachments
 
-Core stores report records in the deployment's Cosmos DB (MongoDB API).
-Core's report-asset schema creates the `createdAt` index required by Cosmos
-for the ordered attachment lookup.
+Core stores report records in the deployment's MongoDB database (see
+[The database](./customer-setup.md#the-database)).
+Core's report-asset schema creates the `createdAt` index for the ordered
+attachment lookup.
 The Azure setup also creates an Azure Files share and mounts it at
 `/mnt/core-attachments` in Core. `CLOUD_STORAGE_PROVIDER=local` refers to this
 durable mount, not the container's temporary filesystem. Logs and screenshots
@@ -13,20 +14,37 @@ key held by the Container Apps environment, uses encrypted SMB, and has
 seven-day share-delete retention. It uses the storage service's authenticated
 public endpoint, matching this reference deployment's non-VNet topology.
 
-Report access uses Core's existing admin authorization, and setup creates the
-administrator key itself. After Core is deployed, setup's **Administrator key**
-step runs `installer/admin-key.ts` inside the Core revision (`az containerapp
-exec`). That script creates the deployment's administration org and an org API
-key through `DeveloperOrgService` and `DeveloperApiKeyService`. It keeps the
-credential in an encrypted journal in Core's database (encrypted with the
-deployment's signing key), so a retried run returns the same key. Setup stores
-the `msk_local_...` value in Key Vault as `mentra-admin-key`, tagged with its
-`keyId`, adds the key's synthetic email `api-key@<keyId>.local` to
-`coreAdminEmails` (supplied to Core as `CLOUD_CORE_ADMIN_EMAILS`, so later
-rollouts keep it), and checks that the key can list reports. The API-key row
-holds only the key's hash, and no app can read the Key Vault secret. An API key
-alone does not grant admin access: its email must be allowlisted. Admin keys
-permit the existing admin routes, including report listing and triage.
+Report access uses Core's organization capabilities. An Organization Admin is a
+verified identity email listed in `coreAdminEmails` (supplied to Core as
+`CLOUD_CORE_ADMIN_EMAILS`). An operator key (`mak_...`) created by an
+Organization Admin reaches the admin routes its scopes allow, including report
+listing and triage, while its creator's email stays on that list.
+
+Setup creates the administrator key itself. After Core is deployed, setup's
+**Administrator key** step adds the installer identity,
+`operator@private-cloud.local`, to `coreAdminEmails` (so later rollouts keep
+it), waits for the Core revision that carries it, and runs
+`installer/admin-key.ts` inside that revision (`az containerapp exec`). The
+script mints the key through Core's credential service, with the incident,
+support-profile and testing scopes. Core stores only the key's hash and keeps an
+encrypted copy in its database (encrypted with the deployment's signing key), so
+a retried run returns the same key. Setup stores the `mak_local_...` value in Key
+Vault as `mentra-admin-key`, tagged with its `keyId`, and checks that the key can
+list reports. No app can read the Key Vault secret. Keep
+`operator@private-cloud.local` in `coreAdminEmails`: removing it disables the
+key. The `.local` address cannot be a verified Entra domain, so no employee
+sign-in can claim it.
+
+A deployment whose administrator key is an `msk_local_...` key from an earlier
+installer keeps that key. Core turns it into an operator key at startup, with
+the same token and scopes, created by its address `api-key@<keyId>.local`: it
+works while that address stays in `coreAdminEmails`, and setup keeps both the
+address and the key. Only when the saved key no longer works does setup mint a
+`mak_local_...` key and store it in Key Vault in its place. A deployment made
+with `scripts/deploy.sh` mints its key the same way: add
+`operator@private-cloud.local` to `coreAdminEmails`, deploy, and run
+`installer/admin-key.ts` with the deployment's owner ID inside the Core
+container.
 
 Setup's summary prints the read command and a report request:
 
@@ -41,10 +59,11 @@ Rotate the administrator key with Mentra support. Do not store a new
 `mentra-admin-key` value by hand: setup identifies the key by its `keyId` tag and
 Core's journal, so a hand-made value breaks later setup runs.
 
-Enterprise Dev CI uses the `ENTERPRISE_DEV_CORE_ADMIN_EMAILS` repository variable
-and `ENTERPRISE_DEV_ADMIN_TOKEN` secret. The secret is used only to verify the
-existing authenticated admin report route; the application validates the key
-against its database. The deployment helper performs the same check when
+The Acme demo stacks' CI deployments read each stack's `mentra-admin-key` from
+its Key Vault, only to verify the existing authenticated admin report route; the
+application validates the key against its database. Each stack's
+`coreAdminEmails` (in `.github/workflows/private-deployment.yml`) keeps the
+key's creator allowlisted. The deployment helper performs the same check when
 `MENTRA_ADMIN_TOKEN` is set. Preserve signing keys and the refresh-token pepper
 when updating an existing deployment.
 
@@ -58,10 +77,10 @@ export MENTRA_ADMIN_TOKEN="$(az keyvault secret show --vault-name <key-vault> --
 ./scripts/fetch-incident-logs.sh rep_01...
 ```
 
-`--list` also works with this admin credential. For Enterprise Dev, operators
-who keep the key as `MENTRA_ADMIN_TOKEN_ENTERPRISEDEV` can pass
-`MENTRA_ADMIN_TOKEN="$MENTRA_ADMIN_TOKEN_ENTERPRISEDEV"` to the script along
-with the Enterprise Core URL.
+`--list` also works with this admin credential. For the Acme demo stacks, read
+the key from `kv-mentra-enterprise-ref` (demo.acmeworkspace.com) or
+`kv-mentra-ent-demo-dev` (demo-dev.acmeworkspace.com) as above, with that
+stack's Core URL.
 
 This setup needs no separate report-only credential. Admin credentials never
 belong in the mobile manifest.
@@ -89,6 +108,32 @@ fields, defaults, validation rules, and how phones adopt manifest changes.
 Use the release identity and Mentra Cloud digest from one coordinated Mentra
 release bill of materials. Do not combine a Runtime from one release with a
 Mentra App selected from another without explicit compatibility qualification.
+
+## Fleet secrets
+
+With Fleet on, Core and MFM share two secrets in Key Vault, each stored once
+raw and once the way its other reader takes it:
+
+| Secret | Read by | Holds |
+| --- | --- | --- |
+| `fleet-forwarding-secret` | Core (`CLOUD_CORE_FLEET_SECRET`) | the secret Core signs forwarded requests with |
+| `fleet-forwarding-secrets` | MFM (`MFM_CORE_FORWARDING_SECRETS`) | a JSON array of those secrets, newest first |
+| `fleet-service-secret` | MFM (`MFM_CORE_SERVICE_SECRET`) | the secret MFM calls Core with |
+| `core-service-secrets` | Core (`CLOUD_CORE_SERVICE_SECRETS`) | `{"fleet": [...]}`, those secrets newest first |
+| `fleet-mongo-url` | MFM (`MONGO_URL`) | MFM's own database |
+
+`scripts/ensure-vault-secrets.sh --fleet` creates the four shared ones together
+and refuses a vault that holds only some of them. To rotate the forwarding
+secret, put a new one first in `fleet-forwarding-secrets` and restart MFM's two
+apps, then set `fleet-forwarding-secret` to it and restart Core, then drop the
+old one from `fleet-forwarding-secrets`. To rotate the service secret, add a new
+one first under `fleet` in `core-service-secrets` and restart Core, then set
+`fleet-service-secret` to it and restart MFM, then drop the old one. Container
+Apps reads a changed secret at the next restart, or within about 30 minutes.
+
+An operator key minted before Fleet lacks `organization.fleet.administer`;
+running setup again (the Administrator key step) replaces it with one that holds
+every current scope and revokes the old one.
 
 ## Import an immutable Mentra Cloud image
 
@@ -151,10 +196,13 @@ Record and approve these values before deployment:
   setup derives the data location from the region);
 - workspace hostname (a subdomain) and DNS ownership;
 - Entra tenant, Core API client id, and Mobile application client id;
+- the email domains your Entra directory issues and the Organization Admins
+  who sign in to the admin portal;
 - the Android/iOS Mentra App distribution channels and matching redirect URIs;
 - employee/group assignment, administrator consent, MFA, and Conditional Access;
-- persistent Mongo, refresh pepper, access/Runtime signing key, miniapp signing
-  key, backup, and rotation ownership;
+- the MongoDB database and its backups (MongoDB Atlas's Cloud Backup, or yours
+  for a replica set you run), and the refresh pepper, access/Runtime signing
+  key, miniapp signing key and rotation ownership;
 - approved SYSTEM miniapps and glasses models;
 - customer-managed userland miniapp package, version, URL, and SHA-256 pins;
 - privacy, terms, documentation, support, logo, and wallpaper assets;
@@ -168,9 +216,10 @@ allowlist, version policy, and telemetry. The reference logo and same-origin
 legal files are image assets; replace them in a customer-derived image or place
 equivalent routes behind the customer workspace ingress.
 
-Signing keys, the refresh pepper, the administrator key and the optional Graph
-client secret live in the deployment's purge-protected Key Vault. Setup creates
-the keys there once; nothing secret is stored in the setup folder. Deleted
+Signing keys, the refresh pepper, the admin portal client secret, the
+administrator key and the optional Graph client secret live in the deployment's
+purge-protected Key Vault. Setup creates the keys there once; nothing secret is
+stored in the setup folder. Deleted
 secrets stay recoverable for 90 days and cannot be purged.
 
 - Replacing a signing key or the refresh pepper is a deliberate rotation that
@@ -178,6 +227,26 @@ secrets stay recoverable for 90 days and cannot be purged.
 - The administrator key is rotated with Mentra support (see
   [reports](#reports-and-durable-attachments)); never store a new
   `mentra-admin-key` value by hand.
+- The admin portal client secret, `entra-browser-client-secret`, is a client
+  secret of the Core API app, used when `adminPortalSignIn` is on. Setup creates
+  it when Key Vault has none and then turns that setting on. It
+  expires after 2 years, and the setup summary prints the date. Before then,
+  add a new one to the Core app and store it as a new version, without printing
+  it:
+
+  ```bash
+  az ad app credential reset --id <core-api-client-id> --append --display-name "Mentra admin portal" \
+    --years 2 --query password --output tsv | tr -d '\r\n' |
+    az keyvault secret set --vault-name <key-vault> --name entra-browser-client-secret \
+      --file /dev/stdin --encoding utf-8 --output none
+  ```
+
+  Container Apps picks up the new version within about 30 minutes. Then
+  restart Core's revision (`az containerapp revision restart --name <core-app>
+  --resource-group <rg> --revision <latest revision>`), check that admin portal
+  sign-in works, and delete the old client secret from the Core app in Entra
+  (**Certificates & secrets**). Never delete the Key Vault secret itself: purge
+  protection keeps its name reserved for 90 days.
 - The Graph client secret that setup creates expires after 2 years; setup
   prints the date. Add a new client secret to the meetings app in Entra and run
   `setup.sh configure-teams`, which asks for it (hidden), or pipe it in with
@@ -214,11 +283,12 @@ It then removes the prior version owned by that deployment. Removing the entry
 from the manifest removes that deployment-owned install. Unrelated local and
 SYSTEM installs are never adopted or deleted.
 
-In v1, the Mentra App resolves the remote manifest when the workspace is
-selected and then uses that validated snapshot on later boots. To apply a
-changed managed list, the employee uses the workspace-change flow and selects
-the same workspace again. Automatic background manifest refresh is a later
-delivery feature; Runtime minimum-version policy remains live and independent.
+The Mentra App resolves the remote manifest when the workspace is selected and
+re-reads it each time the app opens and every 15 minutes while it runs, so a
+changed managed list installs then.
+An open miniapp asks the employee before it updates, and a removed one goes when
+it closes.
+Runtime minimum-version policy remains live and independent.
 
 The reference Mentra Cloud image does not contain customer miniapp ZIPs. Put them in
 `cloud-v2/deploy/azure/enterprise-reference/miniapps/` when producing the
@@ -242,9 +312,9 @@ running the current release until the operator confirms. Setup:
    (or `--previous-package PATH`), and refuses a package older than it and a
    deployment that has not finished setup;
 2. shows Azure's `what-if` preview of the change;
-3. prints how data is protected: signing keys stay in Key Vault; Azure backs up
-   Cosmos DB every 4 hours (restored through an Azure support request), so export
-   the database with your own tools for a restore point you control; and
+3. prints how data is protected: signing keys stay in Key Vault; back up the
+   MongoDB database first (on Atlas, an on-demand snapshot; on a replica set you
+   run, your own backup); and
    the report share is snapshotted with
    `az storage share-rm snapshot --resource-group <rg> --name core-attachments --storage-account <account>`;
 4. asks **Have you backed up the database and report files, and are you ready

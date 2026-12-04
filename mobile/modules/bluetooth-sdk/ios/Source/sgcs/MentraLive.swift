@@ -130,6 +130,38 @@ class BlePhotoUploadService {
         }
     }
 
+    /**
+     * Process image data and keep it on the phone as a JPEG file in `directory`.
+     * Nothing is uploaded; the caller owns the file from then on.
+     * - Parameters:
+     *   - imageData: Raw image data (AVIF or JPEG)
+     *   - requestId: Original request ID for tracking
+     *   - directory: Where the file goes; created when missing
+     */
+    static func processAndSavePhoto(
+        imageData: Data,
+        requestId: String,
+        directory: URL,
+        onSaved: @escaping (String, URL, Int) -> Void,
+        onError: @escaping (String, String) -> Void
+    ) {
+        Task {
+            do {
+                let jpegData = try convertToJpegPreservingExif(imageData: imageData)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let file = directory.appendingPathComponent("photo_\(UUID().uuidString).jpg")
+                try jpegData.write(to: file, options: .atomic)
+                Bridge.log(
+                    "\(TAG): Saved BLE photo on the phone for requestId: \(requestId) (\(jpegData.count) bytes)"
+                )
+                onSaved(requestId, file, jpegData.count)
+            } catch {
+                Bridge.log("\(TAG): Error saving BLE photo for requestId: \(requestId), error: \(error)")
+                onError(requestId, error.localizedDescription)
+            }
+        }
+    }
+
     private static func convertToJpegPreservingExif(imageData: Data) throws -> Data {
         logIncomingImageDiagnostics(imageData: imageData)
         if isJpeg(imageData) {
@@ -678,7 +710,12 @@ enum K900ProtocolUtils {
 }
 
 private struct BlePhotoTransfer {
-    var isThumbnail = false
+    /// A deferred photo's preview, of this size.
+    var preview = false
+    var previewWidth: Int?
+    var previewHeight: Int?
+    /// The photo stays on the phone as a file instead of being uploaded.
+    var localFile = false
     let bleImgId: String
     let requestId: String
     let webhookUrl: String
@@ -696,25 +733,47 @@ private struct BlePhotoTransfer {
     }
 }
 
-private enum BleIncidentLogRelayKind {
+enum BleIncidentLogRelayKind {
     case firmware
     case logcat
 }
 
-private final class BleIncidentLogRelayEntry {
+/// BES bytes kept on the phone until the MTK log for the same report has been uploaded.
+private final class HeldBesLog {
+    let relay: BleIncidentLogRelayEntry
+    let fileName: String
+    let data: Data
+    let savedAt: TimeInterval
+    var uploadStarted = false
+    var flush: DispatchWorkItem?
+
+    init(relay: BleIncidentLogRelayEntry, fileName: String, data: Data, savedAt: TimeInterval) {
+        self.relay = relay
+        self.fileName = fileName
+        self.data = data
+        self.savedAt = savedAt
+    }
+}
+
+final class BleIncidentLogRelayEntry {
     let fileBaseKey: String
     let incidentId: String
     let apiBaseUrl: String
     let kind: BleIncidentLogRelayKind
+    let reservedAt: TimeInterval
+    let tokenOwner: String?
     var session: MentraLiveFileTransferSession?
 
     init(
-        fileBaseKey: String, incidentId: String, apiBaseUrl: String, kind: BleIncidentLogRelayKind
+        fileBaseKey: String, incidentId: String, apiBaseUrl: String, kind: BleIncidentLogRelayKind,
+        reservedAt: TimeInterval, tokenOwner: String?
     ) {
         self.fileBaseKey = fileBaseKey
         self.incidentId = incidentId
         self.apiBaseUrl = apiBaseUrl
         self.kind = kind
+        self.reservedAt = reservedAt
+        self.tokenOwner = tokenOwner
     }
 }
 
@@ -728,28 +787,34 @@ extension MentraLive: CBCentralManagerDelegate {
             guard let self else { return }
             switch state {
             case .poweredOn:
-                Bridge.log("LIVE: Bluetooth powered on")
-                // If we have a saved device, try to reconnect
-                if let savedDeviceName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME),
-                   !savedDeviceName.isEmpty
+                self.pairFlow("central", "state=powered_on")
+                if self.pairingStore.watchesSavedGlasses {
+                    self.armPairingPauseTimer()
+                    self.startPairingWatchScan(reason: "powered_on")
+                } else if !self.automaticConnectBlocked(),
+                          let savedDeviceName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME),
+                          !savedDeviceName.isEmpty
                 {
-                    self.startScan()
+                    self.attachKnownOrScan(savedDeviceName)
                 }
 
             case .poweredOff:
-                Bridge.log("LIVE: Bluetooth is powered off")
+                self.pairFlow("central", "state=powered_off")
+                // Powering off ends any scan, the watch scan included, so powered_on can restart it.
+                self.isScanning = false
+                self.pairingWatchScanActive = false
                 self.updateConnectionState(ConnTypes.DISCONNECTED)
 
             case .unauthorized:
-                Bridge.log("LIVE: Bluetooth is unauthorized")
+                self.pairFlow("central", "state=unauthorized")
                 self.updateConnectionState(ConnTypes.DISCONNECTED)
 
             case .unsupported:
-                Bridge.log("LIVE: Bluetooth is unsupported")
+                self.pairFlow("central", "state=unsupported")
                 self.updateConnectionState(ConnTypes.DISCONNECTED)
 
             default:
-                Bridge.log("LIVE: Bluetooth state: \(state.rawValue)")
+                self.pairFlow("central", "state=\(state.rawValue)")
             }
         }
     }
@@ -759,68 +824,97 @@ extension MentraLive: CBCentralManagerDelegate {
         advertisementData: [String: Any] = [:],
         rssi: NSNumber? = nil
     ) {
-        guard let name = peripheral.name else { return }
+        // The first iOS advertisement often has the name only in the packet, not on
+        // CBPeripheral. Dropping that packet hides glasses that are already in pairing mode.
+        guard let name = discoveredAdvertisementName(peripheral, advertisementData: advertisementData) else {
+            if manualDiscoveryActive, loggedUnnamedDiscoveries.insert(peripheral.identifier).inserted {
+                pairFlow("discover", "unnamed id=\(peripheral.identifier.uuidString)")
+            }
+            return
+        }
 
         // Check for compatible device names
         if name == "Xy_A" || name.hasPrefix("XyBLE_") || name.hasPrefix("MENTRA_LIVE_BLE")
             || name.hasPrefix("MENTRA_LIVE_BT") || name.lowercased().hasPrefix("mentra_live")
         {
             let savedDeviceName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME)
-            let isReconnectTarget = savedDeviceName != nil && savedDeviceName == name
+            let isReconnectTarget = savedDeviceName.map {
+                ConnectedDeviceMatcher.sameSavedName(.mentraLive, saved: $0, advertised: name)
+            } ?? false
+            let discoveredAtMs = Self.monotonicNowMs()
+            if advertisesPairingFlag(advertisementData) {
+                Self.secureTrailerMemory.recordSecureTrailer(peripheral.identifier, nowMs: discoveredAtMs)
+            }
             if !isReconnectTarget && advertisesPairingFlag(advertisementData)
                 && !isPairingDiscoverable(advertisementData)
             {
-                // Keep nearby secure units visible with pairing-mode guidance, while RN blocks
-                // the connection until a pairable advertisement arrives.
-                Bridge.log(
-                    "LIVE: Nearby \(name) is secure firmware not in pairing mode — exposing as non-pairable"
-                )
-                discoveredPeripherals[name] = peripheral
-                cacheAdvPairing(
-                    name,
-                    pairingMode: false,
-                    pairingCode: nil,
-                    securePairingCapable: true
-                )
+                // Only glasses that can pair now are listed; a closed window drops them.
+                unlistNotPairable(name)
+                return
+            }
+
+            let glassType = name == "Xy_A" ? "Standard" : "Mentra Live"
+            let trailer = parseSecurePairingTrailer(advertisementData)
+            // A packet without the trailer from a peripheral that just showed it is a partial
+            // advertisement, not legacy firmware. Do not publish it: the scan list would show a
+            // secure unit that is not in pairing mode as pairable, with no caption.
+            let partialAdvertisement = Self.secureTrailerMemory.isPartialAdvertisement(
+                peripheral.identifier,
+                secureCapable: trailer.secureCapable,
+                nowMs: discoveredAtMs
+            )
+            Bridge.log(
+                trailer.secureCapable
+                    ? "Found compatible \(glassType) glasses device: \(name) (pairingMode=\(trailer.pairingMode))"
+                    : partialAdvertisement
+                        ? "Found compatible \(glassType) glasses device: \(name) (partial advertisement, secure trailer seen recently)"
+                        : "Found compatible \(glassType) glasses device: \(name) (legacy firmware, pairable)"
+            )
+
+            // Store the peripheral
+            discoveredPeripherals[name] = peripheral
+            rememberPeripheral(peripheral, name: name)
+
+            if trailer.secureCapable && !trailer.pairingMode {
+                unlistNotPairable(name)
+            } else if !partialAdvertisement, cacheAdvPairing(
+                name,
+                // Field firmware has no pairing flag. Treat it as pairable so the
+                // new Mentra App can still find old glasses.
+                pairingMode: true,
+                pairingCode: trailer.pairingCode,
+                securePairingCapable: trailer.secureCapable
+            ) {
                 emitDiscoveredDeviceFromCache(
                     name,
                     identifier: peripheral.identifier.uuidString,
                     rssi: rssi?.intValue
                 )
-                return
             }
 
-            let glassType = name == "Xy_A" ? "Standard" : "K900"
-            let trailer = parseSecurePairingTrailer(advertisementData)
-            Bridge.log(
-                trailer.secureCapable
-                    ? "Found compatible \(glassType) glasses device: \(name) (pairingMode=\(trailer.pairingMode))"
-                    : "Found compatible \(glassType) glasses device: \(name) (legacy firmware, pairable)"
+            let isSavedGlasses = savedDeviceName.map {
+                ConnectedDeviceMatcher.sameSavedName(.mentraLive, saved: $0, advertised: name)
+            } ?? false
+            if isSavedGlasses, trailer.secureCapable {
+                observeSavedGlassesAdvertisement(trailer)
+            }
+            if isSavedGlasses, automaticConnectBlocked() {
+                // Paused for a pairing window or rejected: observe only. The watch scan keeps
+                // reading the advertisement so a cleared pairing flag can end the pause.
+                if !pairingWatchScanActive {
+                    pairFlow(
+                        "discover",
+                        "name=\(name) id=\(peripheral.identifier.uuidString) action=wait state=\(pairingStore.describe())"
+                    )
+                }
+                return
+            }
+            let willConnect = isSavedGlasses
+            pairFlow(
+                "discover",
+                "name=\(name) id=\(peripheral.identifier.uuidString) saved=\(savedDeviceName ?? "-") pairingMode=\(trailer.pairingMode) secure=\(trailer.secureCapable) connect=\(willConnect)"
             )
-
-            // Store the peripheral
-            discoveredPeripherals[name] = peripheral
-
-            cacheAdvPairing(
-                name,
-                // Field firmware has no pairing flag. Treat it as pairable so the
-                // new Mentra App can still find old glasses.
-                pairingMode: trailer.secureCapable ? trailer.pairingMode : true,
-                pairingCode: trailer.pairingCode,
-                securePairingCapable: trailer.secureCapable
-            )
-            emitDiscoveredDeviceFromCache(
-                name,
-                identifier: peripheral.identifier.uuidString,
-                rssi: rssi?.intValue
-            )
-
-            // Check if this is the device we want to connect to
-            if let savedDeviceName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME),
-               savedDeviceName == name
-            {
-                Bridge.log("Found our remembered device by name, connecting: \(name)")
-                // stopScan()
+            if willConnect {
                 centralManager?.stopScan()
                 isScanning = false
                 connectToDevice(peripheral)
@@ -842,7 +936,7 @@ extension MentraLive: CBCentralManagerDelegate {
             guard let self else { return }
             let matchesActiveAttempt = self.connectingPeripheral === peripheral
             guard MentraLiveConnectionAttemptPolicy.shouldAcceptDidConnect(
-                pairingYieldActive: self.pairingYieldActive,
+                pairingYieldActive: self.automaticConnectBlocked(),
                 matchesActiveAttempt: matchesActiveAttempt
             ) else {
                 Bridge.log(
@@ -859,9 +953,16 @@ extension MentraLive: CBCentralManagerDelegate {
                 self.centralManager?.cancelPeripheralConnection(peripheral)
                 return
             }
-            Bridge.log("Connected to GATT server, discovering services...")
+            self.pairFlow(
+                "gatt_connect",
+                "id=\(peripheral.identifier.uuidString) name=\(peripheral.name ?? "-")"
+            )
+            Self.clearStaleIosBondPrompt()
 
             self.stopConnectionTimeout()
+            // A refusal retry from before this link must not re-arm over it.
+            self.reconnectionWorkItem?.cancel()
+            self.reconnectionWorkItem = nil
             self.clearPendingReconnectTracking()
             self.isConnecting = false
             self.connectingPeripheral = nil
@@ -885,9 +986,6 @@ extension MentraLive: CBCentralManagerDelegate {
 
             // Discover services
             peripheral.discoverServices([SERVICE_UUID])
-
-            // Reset reconnect attempts
-            self.reconnectAttempts = 0
         }
     }
 
@@ -913,17 +1011,25 @@ extension MentraLive: CBCentralManagerDelegate {
             let isCurrent =
                 self.connectedPeripheral === peripheral || self.connectingPeripheral === peripheral
             if !isCurrent {
-                Bridge.log("LIVE: Ignoring stale disconnect for \(peripheral.identifier)")
+                self.pairFlow("gatt_disconnect", "ignored id=\(peripheral.identifier.uuidString)")
                 return
             }
             self.connectingPeripheral = nil
             self.clearPendingReconnectTracking()
+            let nsError = error as NSError?
+            self.pairFlow(
+                "gatt_disconnect",
+                "id=\(peripheral.identifier.uuidString) name=\(peripheral.name ?? "-") domain=\(nsError?.domain ?? "-") code=\(nsError?.code ?? 0)"
+            )
+            Bridge.log(
+                "PAIRFLOW: ble_disconnect id=\(peripheral.identifier.uuidString) domain=\(nsError?.domain ?? "none") code=\(nsError?.code ?? 0) killed=\(self.isKilled) explicitPairing=\(self.isExplicitPairingAttempt())"
+            )
             Bridge.log("LIVE: Disconnected from GATT server")
 
             self.isConnecting = false
 
             self.connectedPeripheral = nil
-            self.fullyBooted = false
+            self.clearPhysicalReadiness()
             self.connected = false
             self.glassesSessionId = nil // Fresh BLE session starts with no sid known
             self.streamControlVersion = 0
@@ -939,18 +1045,26 @@ extension MentraLive: CBCentralManagerDelegate {
             self.closeL2capFileChannel()
 
             // Clean up characteristics
+            let droppedBeforeService = self.rxCharacteristic == nil
             self.txCharacteristic = nil
             self.rxCharacteristic = nil
+            let waitingForOwnerCommit = self.awaitingSecurePairingConfirmation
+            self.resetSecurePairingSession()
 
-            if self.pairingYieldAwaitingReclaim, Self.isPairingAuthFailure(error) {
-                self.clearSavedGlassesAfterOwnerLoss(reason: "ios_auth_fail")
+            if self.stopAfterConnectFailure(error, droppedBeforeService: droppedBeforeService) {
                 return
             }
 
-            // Prefer a pending direct reconnect: it is the only path iOS completes while the
-            // app is suspended. Fall back to the scan backoff when it does not apply.
-            if !self.isKilled, !self.reconnectDirectly(to: peripheral) {
-                self.handleReconnection()
+            // The system pairing sheet was dismissed, or the bond never finished.
+            // Reconnecting would leave the loading screen up with no failure.
+            if waitingForOwnerCommit && self.isExplicitPairingAttempt() {
+                Bridge.log("LIVE: secure pairing link dropped before owner commit")
+                Bridge.sendPairFailureEvent("errors:pairingCouldNotStart")
+                return
+            }
+
+            if !self.isKilled {
+                self.handleReconnection(peripheral)
             }
         }
     }
@@ -962,11 +1076,15 @@ extension MentraLive: CBCentralManagerDelegate {
             let isCurrent =
                 self.connectedPeripheral === peripheral || self.connectingPeripheral === peripheral
             if !isCurrent {
-                Bridge.log("LIVE: Ignoring stale connect failure for \(peripheral.identifier)")
+                self.pairFlow("gatt_connect_fail", "ignored id=\(peripheral.identifier.uuidString)")
                 return
             }
             self.connectingPeripheral = nil
-            Bridge.log("LIVE: Failed to connect to peripheral: \(errorDescription)")
+            let nsError = error as NSError?
+            self.pairFlow(
+                "gatt_connect_fail",
+                "id=\(peripheral.identifier.uuidString) name=\(peripheral.name ?? "-") domain=\(nsError?.domain ?? "-") code=\(nsError?.code ?? 0) \(errorDescription)"
+            )
 
             self.stopConnectionTimeout()
             self.clearPendingReconnectTracking()
@@ -975,13 +1093,12 @@ extension MentraLive: CBCentralManagerDelegate {
             self.connectedPeripheral = nil
             self.updateConnectionState(ConnTypes.DISCONNECTED)
 
-            if self.pairingYieldAwaitingReclaim, Self.isPairingAuthFailure(error) {
-                self.clearSavedGlassesAfterOwnerLoss(reason: "ios_auth_fail")
+            if self.stopAfterConnectFailure(error) {
                 return
             }
 
             if !self.isKilled {
-                self.handleReconnection()
+                self.handleReconnection(peripheral)
             }
         }
     }
@@ -1078,7 +1195,10 @@ extension MentraLive: CBPeripheralDelegate {
 
             // Check if we have both characteristics
             if self.txCharacteristic != nil, let rx = self.rxCharacteristic {
-                Bridge.log("LIVE: ✅ Both TX and RX characteristics found - BLE connection ready")
+                self.pairFlow(
+                    "gatt_ready",
+                    "id=\(peripheral.identifier.uuidString) name=\(peripheral.name ?? "-") mtu=\(max(23, min(peripheral.maximumWriteValueLength(for: .withResponse) + 3, peripheral.maximumWriteValueLength(for: .withoutResponse) + 3)))"
+                )
                 Bridge.log("LIVE: 🔄 Waiting for glasses SOC to become ready...")
 
                 // Don't set connected=true here - wait for SOC to be ready (fullyBooted=true)
@@ -1152,13 +1272,14 @@ extension MentraLive: CBPeripheralDelegate {
     }
 
     nonisolated func peripheral(
-        _: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?
+        _ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?
     ) {
+        guard let token = notificationIngress.capture(peripheral) else { return }
         let uuid = characteristic.uuid
         let data = characteristic.value
         let errorDescription = error?.localizedDescription
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.connectedPeripheral === peripheral, self.notificationIngress.current(token) else { return }
             // Bridge.log("LIVE: DEBUG: didUpdateValueFor CALLED - characteristic: \(uuid), dataSize: \(data?.count ?? 0)")
             // Log raw hex for debugging glasses_ready issue
             if let data {
@@ -1195,7 +1316,7 @@ extension MentraLive: CBPeripheralDelegate {
             }
 
             // Handle regular data (JSON messages, file transfers, etc.)
-            self.processReceivedData(data)
+            self.receiveBleNotification(data, token: token)
         }
     }
 
@@ -1221,16 +1342,25 @@ extension MentraLive: CBPeripheralDelegate {
         let uuid = characteristic.uuid
         let isNotifying = characteristic.isNotifying
         let errorDescription = error?.localizedDescription
+        let notifyError = error
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if let errorDescription {
                 Bridge.log("LIVE: Error updating notification state: \(errorDescription)")
+                // Insufficient authentication/encryption on the RX subscribe is the glasses
+                // refusing this phone's keys.
+                if uuid == self.RX_CHAR_UUID, Self.isPairingAuthFailure(notifyError),
+                   self.recordAuthRejection(reason: "ios_notify_auth_\((notifyError as NSError?)?.code ?? 0)")
+                {
+                    return
+                }
             } else {
                 Bridge.log("Notification state updated for \(uuid): \(isNotifying ? "ON" : "OFF")")
 
                 if uuid == self.RX_CHAR_UUID, isNotifying {
                     Bridge.log("LIVE: 🔔 Ready to receive data via notifications")
                     self.enableAncsRelayIfAuthorized()
+                    self.sendPairingSessionMessages(reason: "gatt_ready")
                 }
             }
         }
@@ -1263,12 +1393,25 @@ enum MentraLiveConnectionState {
 }
 
 enum MentraLiveConnectionOptions {
-    static func coreBluetoothOptions(requiresAncs: Bool) -> [String: Any]? {
+    /// `enableTransportBridging` asks iOS to bring up the Classic profiles (A2DP/HFP)
+    /// after the BLE link is up (CBConnectPeripheralOptionEnableTransportBridgingKey,
+    /// iOS 13+). The product default is on; this helper still omits the key unless
+    /// the caller passes true.
+    static func coreBluetoothOptions(
+        requiresAncs: Bool,
+        enableTransportBridging: Bool = false
+    ) -> [String: Any]? {
         #if os(macOS)
             return nil
         #else
-            guard requiresAncs else { return nil }
-            return [CBConnectPeripheralOptionRequiresANCS: true]
+            var options = [String: Any]()
+            if requiresAncs {
+                options[CBConnectPeripheralOptionRequiresANCS] = true
+            }
+            if enableTransportBridging {
+                options[CBConnectPeripheralOptionEnableTransportBridgingKey] = true
+            }
+            return options.isEmpty ? nil : options
         #endif
     }
 }
@@ -1277,6 +1420,29 @@ enum MentraLiveConnectionOptions {
 typealias JSONObject = [String: Any]
 
 // MARK: - Main Manager Class
+
+/// Captures CoreBluetooth callback provenance before its MainActor hop.
+final class MentraLiveNotificationIngress: @unchecked Sendable {
+    struct Token: Equatable, Sendable { let source: ObjectIdentifier; let epoch: UInt64 }
+    private let lock = NSLock()
+    private var epoch: UInt64 = 0
+    private var source: ObjectIdentifier?
+    func begin(_ peer: AnyObject?) -> Token? {
+        lock.lock(); defer { lock.unlock() }
+        epoch &+= 1
+        source = peer.map(ObjectIdentifier.init)
+        return source.map { Token(source: $0, epoch: epoch) }
+    }
+    func capture(_ peer: AnyObject) -> Token? {
+        lock.lock(); defer { lock.unlock() }
+        guard source == ObjectIdentifier(peer) else { return nil }
+        return Token(source: ObjectIdentifier(peer), epoch: epoch)
+    }
+    func current(_ token: Token) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return source == token.source && epoch == token.epoch
+    }
+}
 
 @MainActor
 class MentraLive: NSObject, SGCManager {
@@ -1304,16 +1470,23 @@ class MentraLive: NSObject, SGCManager {
         let pairingMode: Bool
         let pairingCode: String?
         let secureCapable: Bool
+        let pairingGeneration: Int?
+        let ownerChanged: Bool
     }
 
     private func parseSecurePairingTrailer(_ advertisementData: [String: Any]) -> SecurePairingTrailer {
         guard let advertisement = pairingAdvertisement(advertisementData) else {
-            return SecurePairingTrailer(pairingMode: false, pairingCode: nil, secureCapable: false)
+            return SecurePairingTrailer(
+                pairingMode: false, pairingCode: nil, secureCapable: false, pairingGeneration: nil,
+                ownerChanged: false
+            )
         }
         return SecurePairingTrailer(
             pairingMode: advertisement.pairingMode,
             pairingCode: advertisement.pairingCode,
-            secureCapable: true
+            secureCapable: true,
+            pairingGeneration: advertisement.pairingGeneration,
+            ownerChanged: advertisement.ownerChanged
         )
     }
 
@@ -1321,11 +1494,26 @@ class MentraLive: NSObject, SGCManager {
         pairingAdvertisement(advertisementData) != nil
     }
 
+    private nonisolated let notificationIngress = MentraLiveNotificationIngress()
+    private var receivingNotification: MentraLiveNotificationIngress.Token?
+    private var wifiAdbPeerIdentity: (mac: String, token: MentraLiveNotificationIngress.Token)?
+    private final class WifiAdbAdmission {
+        let identity: (mac: String, token: MentraLiveNotificationIngress.Token)
+        let wireEpoch: Int
+        var queued = 0
+        var refused = false
+        init(identity: (mac: String, token: MentraLiveNotificationIngress.Token), wireEpoch: Int) {
+            self.identity = identity; self.wireEpoch = wireEpoch
+        }
+    }
+    private var wifiAdbAdmission: WifiAdbAdmission?
     var connectionState: String = ConnTypes.DISCONNECTED
 
     /// Mirrors Android `updateConnectionState` — RN home reads `glasses.connectionState` for reconnecting UI.
     private func updateConnectionState(_ state: String) {
         if state == ConnTypes.DISCONNECTED {
+            versionInfoRequestSession = nil
+            endBleNotificationSession()
             // Device identity is session-bound. Clear it on disconnect so a previous pair's
             // identifiers cannot be associated with the next connection. Connect must NOT clear
             // them: DeviceManager.disconnect already wipes them before any new connection, and
@@ -1336,8 +1524,13 @@ class MentraLive: NSObject, SGCManager {
             DeviceStore.shared.apply("glasses", "bluetoothMacAddress", "")
             DeviceStore.shared.apply("glasses", "wifiMacAddress", "")
             DeviceStore.shared.apply("glasses", "hotspotOtaVersion", 0)
+            DeviceStore.shared.remove("glasses", "deferredPhotosVersion")
         }
         connectionState = state
+        pairFlow(
+            "conn_state",
+            "state=\(state) gatt=\(txCharacteristic != nil) connecting=\(isConnecting) killed=\(isKilled) scanning=\(isScanning) id=\(connectedPeripheral?.identifier.uuidString ?? connectingPeripheral?.identifier.uuidString ?? "-") name=\(connectedPeripheral?.name ?? connectingPeripheral?.name ?? "-")"
+        )
         DeviceStore.shared.apply("glasses", "connectionState", state)
         // Drop OTA caches when fully disconnected — avoids leaking session/step state from
         // a previous pairing into the next one (would otherwise surface as wrong overall_percent
@@ -1345,6 +1538,7 @@ class MentraLive: NSObject, SGCManager {
         if state == ConnTypes.DISCONNECTED {
             resetPendingAckState(reason: "BLE session ended")
             resetWireNegotiationState()
+            resetReadinessExchange()
             resetAncsRelayState()
             // Queued writes are session-bound: transmitting them into the NEXT session
             // (e.g. a stale handshake whose reply activates v2 before the new session
@@ -1354,6 +1548,7 @@ class MentraLive: NSObject, SGCManager {
             DeviceStore.shared.apply("glasses", "signalStrength", -1)
             DeviceStore.shared.apply("glasses", "signalStrengthUpdatedAt", 0)
             resetOtaCache()
+            endAudioSetupSession()
         }
     }
 
@@ -1386,11 +1581,17 @@ class MentraLive: NSObject, SGCManager {
     func dbg1() {}
     func dbg2() {}
 
+    /// Clear the saved device name so the pairing filter is not bypassed on rescan.
+    static func clearSavedPeripheral() {
+        secureTrailerMemory.clear()
+        UserDefaults.standard.removeObject(forKey: prefsDeviceName)
+        UserDefaults.standard.removeObject(forKey: prefsPeripheralIds)
+    }
+
     func forget() {
         Bridge.log("LIVE: Forgetting Mentra Live glasses")
-
-        // Clear saved device name so the pairing filter is not bypassed on rescan
-        UserDefaults.standard.removeObject(forKey: PREFS_DEVICE_NAME)
+        Self.clearSavedPeripheral()
+        pairFlow("forget", "cleared_saved_peripheral")
 
         // Stop scanning first
         if isScanning {
@@ -1413,6 +1614,9 @@ class MentraLive: NSObject, SGCManager {
 
     var type = "Mentra Live"
     var hasMic = true
+    var publishesAudioSetup: Bool {
+        true
+    }
 
     func setMicEnabled(_ enabled: Bool) {
         Bridge.log("LIVE: 🎤 Microphone state change requested: \(enabled)")
@@ -1476,7 +1680,37 @@ class MentraLive: NSObject, SGCManager {
     private var fileWriteCharacteristic: CBCharacteristic?
     private var activeFileTransfers = [String: MentraLiveFileTransferSession]()
     private var blePhotoTransfers = [String: BlePhotoTransfer]()
-    private var bleIncidentLogRelays = [String: BleIncidentLogRelayEntry]()
+    private var lastBleImgNumber = 0
+    private let bleImgIdLock = NSLock()
+
+    /// A Bluetooth image ID no other transfer of this process has: the clock's milliseconds, or one
+    /// past the last ID when two requests fall in the same millisecond (a burst, concurrent fetches).
+    private func nextBleImgId() -> String {
+        bleImgIdLock.lock()
+        defer { bleImgIdLock.unlock() }
+        lastBleImgNumber = max(Int(Date().timeIntervalSince1970 * 1000), lastBleImgNumber + 1)
+        return "I" + String(format: "%09d", lastBleImgNumber % 100_000_000)
+    }
+    private(set) var bleIncidentLogRelays = [String: BleIncidentLogRelayEntry]()
+    /// BES bytes kept on the phone until the MTK log for the same report has been uploaded.
+    private var heldBesLogs = [String: HeldBesLog]()
+    /// The BES file arrives first. Hold it this long so the MTK log can be uploaded before it.
+    var besHoldSeconds: TimeInterval = 30
+    /// A link lost mid-transfer leaves the MTK file incomplete with no terminal event, so stop
+    /// waiting after the glasses' own 120 s limit on that transfer.
+    var besMtkWaitMaxSeconds: TimeInterval = 150
+    /// The glasses delete a BES incident once they receive transfer_complete, so the phone owns
+    /// the only copy afterward. Retry the Cloud POST on this cadence until it is confirmed,
+    /// surviving a connectivity outage or process death.
+    var besRetrySeconds: TimeInterval = 60
+    /// Files with a resume attempt or retry pending, so a reconnect doesn't start a second one.
+    private var resumingBesFiles = Set<String>()
+    /// Durable store for held BES logs whose Cloud upload has not yet been confirmed.
+    private let besHeldDirName = "MentraLive_HeldBes"
+    // Longer than the glasses' bounded relay of one report (BES logs, two file transfers, the
+    // phone POST), so an unreleased name cannot be reused while its report is in flight.
+    static let incidentRelayOwnershipSeconds: TimeInterval = 600
+    var incidentRelayClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private var l2capFileChannel: MentraLiveL2capChannel?
     private var l2capFileChannelId: UUID?
     private var l2capFileChannelOpening = false
@@ -1504,9 +1738,10 @@ class MentraLive: NSObject, SGCManager {
     private var phoneAudioMonitor: PhoneAudioMonitor?
 
     // Timing Constants
-    private let BASE_RECONNECT_DELAY_MS: UInt64 = 1_000_000_000 // 1 second in nanoseconds
-    private let MAX_RECONNECT_DELAY_MS: UInt64 = 30_000_000_000 // 30 seconds
-    private let MAX_RECONNECT_ATTEMPTS = 10
+    /// The one wait in reconnecting, after the glasses refused this phone: the owner-rejection
+    /// streak counts refusals at most once per 2 s and needs them over 45 s, so refusals retried
+    /// at once would loop without ever standing down. Mirrors Android `RECONNECT_RETRY_MS`.
+    private let REFUSED_RETRY_SECONDS: TimeInterval = 5
     private let KEEP_ALIVE_INTERVAL_MS: UInt64 = 5_000_000_000 // 5 seconds
     private let CONNECTION_TIMEOUT_MS: UInt64 = 100_000_000_000 // 100 seconds
     private let HEARTBEAT_INTERVAL_MS: TimeInterval = 30.0 // 30 seconds
@@ -1519,7 +1754,10 @@ class MentraLive: NSObject, SGCManager {
     private let SIGNIFICANT_BLE_TRACE_QUEUE_SIZE = 5
 
     /// Device Settings Keys
-    private let PREFS_DEVICE_NAME = "MentraLiveLastConnectedDeviceName"
+    private static let prefsDeviceName = "MentraLiveLastConnectedDeviceName"
+    private static let prefsPeripheralIds = "MentraLivePeripheralIds"
+    private let PREFS_DEVICE_NAME = MentraLive.prefsDeviceName
+    private let PREFS_PERIPHERAL_IDS = MentraLive.prefsPeripheralIds
 
     // MARK: - Properties
 
@@ -1530,7 +1768,9 @@ class MentraLive: NSObject, SGCManager {
     /// BLE Properties
     private var centralManager: CBCentralManager?
 
-    private var connectedPeripheral: CBPeripheral?
+    private var connectedPeripheral: CBPeripheral? {
+        didSet { _ = beginBleNotificationSession(source: connectedPeripheral) }
+    }
     /// Peripheral for the in-flight connect; used to ignore stale disconnect/fail callbacks.
     private var connectingPeripheral: CBPeripheral?
     private var txCharacteristic: CBCharacteristic?
@@ -1543,14 +1783,52 @@ class MentraLive: NSObject, SGCManager {
     private var manualDiscoveryActive = false
     private var isConnecting = false
     private var isKilled = false
-    /// Glasses opened pairing window — stand down without forgetting identity/bonds.
-    private var pairingYieldActive = false
-    private var pairingYieldAwaitingReclaim = false
-    private var pairingYieldEndWorkItem: DispatchWorkItem?
+    /// Pairing protocol this phone speaks (`phone_hello.pairing_protocol`). The glasses send
+    /// window notices only to phones that announced protocol 4 or later.
+    static let pairingProtocolVersion = 4
+    /// Pause, takeover and rejection state for the saved glasses. Outlives this manager.
+    private let pairingStore = MentraLivePairingStateStore.shared
+    /// Ends the pairing-mode pause at its deadline.
+    private var pairingPauseWorkItem: DispatchWorkItem?
+    /// The running scan is the duplicate-reporting watch scan, not a connect scan.
+    private var pairingWatchScanActive = false
+    private var phoneHelloSentThisSession = false
+    private var pairSelectSentThisSession = false
+    /// `pairing_info` arrived on this BLE session, so the glasses run secure firmware.
+    private var pairingInfoSeenThisSession = false
+    /// `pairing_info.auto_audio` on this BLE session. Old firmware never sends it.
+    private var pairingInfoAutoAudio = false
+    /// Peripherals that advertised the secure-pairing trailer in the last few seconds.
+    /// CoreBluetooth sometimes reports an advertisement without the manufacturer data that
+    /// carries the trailer, so a packet without it right after one with it is partial, not
+    /// legacy firmware. Nothing is persisted: glasses rolled back to legacy firmware must list
+    /// as legacy again.
+    private static var secureTrailerMemory = MentraLiveSecureTrailerMemory()
+    /// Retired persisted name set that hid rolled-back glasses for good. Removed on startup.
+    private static let retiredSecurePairingNamesKey = "mentra_live_secure_pairing_names"
+    /// glasses_ready arrived for a secure pairing target before pairing_info confirmed the bond.
+    private var awaitingSecurePairingConfirmation = false
+    /// pairing_info from secure firmware arrived on this BLE session.
+    private var securePairingConfirmed = false
+    private var securePairingWaitWorkItem: DispatchWorkItem?
+    /// glasses_ready arrived for an explicit pair whose capability is unknown; waiting for
+    /// pairing_info to tell secure from legacy firmware.
+    private var awaitingPairingInfoForUnknownCapability = false
+    private var unknownCapabilityWaitWorkItem: DispatchWorkItem?
+    /// Marks the saved glasses as legacy firmware when a ready session gets no pairing_info.
+    private var secureFirmwareRefreshWorkItem: DispatchWorkItem?
+    /// Internal so tests can shorten the waits.
+    var unknownCapabilityPairingInfoWaitMs = MentraLiveConnectionAttemptPolicy.unknownCapabilityPairingInfoWaitMs
+    var secureFirmwareRefreshMs = MentraLiveConnectionAttemptPolicy.secureFirmwareRefreshMs
+    /// `GlassesStatus.audioSetup` for this driver (see `GlassesAudioSetupPolicy`).
+    private var audioSetup = GlassesAudioSetupTracker()
+    private var audioSetupDeadlineWorkItem: DispatchWorkItem?
+    private var audioSetupStoreListenerId: String?
+    /// Monotonic milliseconds. Internal so tests can drive the audio-setup clock.
+    var audioSetupNowMs: () -> Int = { MentraLive.monotonicNowMs() }
     /// Hold GATT teardown until the unpair write can leave the phone.
     private var unpairFlushPending = false
     private var unpairFlushWorkItem: DispatchWorkItem?
-    private var reconnectAttempts = 0
     private var isNewVersion = false
     private var peerWireProtocolVersion = 0
     private var useBinaryWireProtocol = false
@@ -1558,7 +1836,7 @@ class MentraLive: NSObject, SGCManager {
     private var wireHandshakeAttempts = 0
     /// Session generation in which the LAST outgoing v2 handshake was sent; a reply only
     /// activates v2 when it answers a handshake from the CURRENT epoch (see PendingMessage
-    /// .generation for the queue-side guard).
+    /// .wireEpoch for the queue-side guard).
     private var wireHandshakeSentGeneration = -1
     /// Bumped on every BLE session reset; scheduled handshake-retry callbacks capture it
     /// and no-op if the session changed, so a timer from a dead session can't poke a new one.
@@ -1603,6 +1881,13 @@ class MentraLive: NSObject, SGCManager {
     // the physical connection — so a first-seen sid after an upgrade OTA cannot be
     // mistaken for a fresh pairing just because a not-ready heartbeat slipped in first.
     private var readinessCompletedThisBleSession = false
+    /// Readiness exchange the phone is waiting on. Every phone_ready carries it until the
+    /// matching glasses_ready arrives, so retries and the copies the BES buffers while the
+    /// glasses boot are one exchange: the glasses reset their transport once for it and answer
+    /// later copies without resetting. Both exchange fields are scoped to the BLE session.
+    private var pendingReadyId: String?
+    /// `sid` of the glasses process whose glasses_ready this BLE session last handled.
+    private var readyGlassesSessionId: String?
     private var globalMessageId = 0
     private var lastReceivedMessageId = 0
     private var bleWriteTraceSequence = 0
@@ -1615,6 +1900,16 @@ class MentraLive: NSObject, SGCManager {
     private var connected: Bool {
         get { DeviceStore.shared.get("glasses", "connected") as? Bool ?? false }
         set { DeviceStore.shared.apply("glasses", "connected", newValue) }
+    }
+
+    private func clearPhysicalReadiness() {
+        let readinessWasPending = connected && !fullyBooted
+        fullyBooted = false
+        if readinessWasPending {
+            // Logical ASG readiness already emitted false without disconnecting.
+            // The real disconnect must still perform the cleanup apply deduplicates.
+            DeviceManager.shared.handleDeviceDisconnected()
+        }
     }
 
     // Queue Management
@@ -1656,6 +1951,10 @@ class MentraLive: NSObject, SGCManager {
     private var pendingReconnectSettleWorkItem: DispatchWorkItem?
     private var reconnectionWorkItem: DispatchWorkItem?
     private var requiresAncs = true
+    /// Experimental iOS transport bridging (Classic profiles after BLE connect). Off by default.
+    /// Static so it can be set from `ConnectOptions` without threading a parameter
+    /// through `DeviceManager`; it applies to every connect issued after it is set.
+    static var enableTransportBridging = true
 
     // MARK: - Initialization
 
@@ -1675,6 +1974,10 @@ class MentraLive: NSObject, SGCManager {
         } else {
             Bridge.log("LIVE: 🎵 Phone audio monitor disabled (BLOCK_AUDIO_DUPLEX=false)")
         }
+
+        UserDefaults.standard.removeObject(forKey: Self.retiredSecurePairingNamesKey)
+        restorePairingState()
+        observeAudioSetupInputs()
     }
 
     deinit {
@@ -1695,12 +1998,15 @@ class MentraLive: NSObject, SGCManager {
     // MARK: - React Native Interface
 
     private var discoveredPeripherals = [String: CBPeripheral]() // name -> peripheral
+    /// Advertisements that arrived with no name. Logged once so a pairing scan that
+    /// sees the glasses but cannot list them is visible in the phone log.
+    private var loggedUnnamedDiscoveries = Set<UUID>()
     /// Last advertisement pairing trailer for a discovered name. Re-emits (already-
     /// connected / scan replay) must not drop these flags: omitting them makes a
     /// secure idle unit look like pairable legacy firmware.
     private var discoveredAdvPairing = [String: CachedAdvPairing]()
 
-    private struct CachedAdvPairing {
+    private struct CachedAdvPairing: Equatable {
         let pairingMode: Bool
         let pairingCode: String?
         let securePairingCapable: Bool
@@ -1729,27 +2035,82 @@ class MentraLive: NSObject, SGCManager {
         }
     }
 
-    func isPairingYieldActive() -> Bool {
-        pairingYieldActive
+    /// Automatic connects wait: the saved glasses are in a pairing window or no longer accept
+    /// this phone. An explicit pair is never blocked.
+    private func automaticConnectBlocked() -> Bool {
+        !pairingStore.allowsAutomaticReconnect && !isExplicitPairingAttempt()
     }
 
-    private func enterPairingYield(windowMs: Int) {
-        cancelPendingReconnect(reason: "pairing_yield")
-        pairingYieldActive = true
-        pairingYieldAwaitingReclaim = false
-        pairingYieldEndWorkItem?.cancel()
-        if isScanning {
-            stopScan()
+    private func applyPairingTransition(_ transition: MentraLivePairingTransition) {
+        switch transition.effect {
+        case .none:
+            break
+        case .pause:
+            enterPairingPause()
+        case .resume:
+            resumeAfterPairingPause()
+        case .reject:
+            stopAfterPairingRejected()
         }
-        // Publish disconnect immediately for Phone A UI. didDisconnectPeripheral may lag
-        // or race with cancelPeripheralConnection; do not wait on it for stand-down.
+    }
+
+    /// The glasses opened a pairing window. Leave the link, keep the saved glasses and the bonds,
+    /// and make no automatic connection until the window ends. Probing GATT during the window
+    /// races the new phone for the single BLE slot. The watch scan only reads the advertisement.
+    private func enterPairingPause() {
+        leaveGlassesLink(reason: "pairing_mode")
+        // The automatic connect that ran into the window is over: Home must offer Connect
+        // glasses, not keep the connect spinner until the watch scan's first stop.
+        DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "searching", false)
+        armPairingPauseTimer()
+        startPairingWatchScan(reason: "pairing_pause")
+    }
+
+    /// The window is over. Reconnect through a scan so the post-window advertisement
+    /// (`OWNER_CHANGED`) is read before any GATT connect.
+    private func resumeAfterPairingPause() {
+        cancelPairingPauseTimer()
+        if isScanning, !manualDiscoveryActive {
+            centralManager?.stopScan()
+            isScanning = false
+        }
+        guard !isKilled, connectedPeripheral == nil else { return }
+        Bridge.log("LIVE: Pairing pause ended — resuming reconnect to saved glasses")
+        handleReconnection()
+    }
+
+    /// The glasses no longer accept this phone. Stop reconnecting, keep the saved glasses so the
+    /// app can offer Pair again or forget. The manager stays alive; every automatic path checks
+    /// the pairing state.
+    private func stopAfterPairingRejected() {
+        cancelPairingPauseTimer()
+        if isExplicitPairingAttempt() { return }
+        leaveGlassesLink(reason: "pairing_rejected")
+        // No connect attempts, but keep reading the saved glasses' advertisement: their pairing
+        // window is when Home can offer to take them back.
+        startPairingWatchScan(reason: "pairing_rejected")
+    }
+
+    /// Drop the BLE link and every session flag without destroying the manager.
+    private func leaveGlassesLink(reason: String) {
+        cancelPendingReconnect(reason: reason)
+        cancelSecurePairingWait()
+        if isScanning, !manualDiscoveryActive {
+            centralManager?.stopScan()
+            isScanning = false
+        }
+        // Publish the disconnect immediately. didDisconnectPeripheral may lag or race with
+        // cancelPeripheralConnection, and is ignored once connectedPeripheral is nil.
         isConnecting = false
+        clearPhysicalReadiness()
         connected = false
-        fullyBooted = false
         glassesSessionId = nil
         streamControlVersion = 0
         readinessCompletedThisBleSession = false
         rgbLedAuthorityClaimed = false
+        lastSentMicTuningBody = nil
+        wearTuningQueriedThisLink = false
+        resetSecurePairingSession()
         stopAllTimers()
         closeL2capFileChannel()
         txCharacteristic = nil
@@ -1760,66 +2121,314 @@ class MentraLive: NSObject, SGCManager {
         }
         connectedPeripheral = nil
         connectingPeripheral = nil
-        // Stand down for the whole window. Probing GATT during yield races the new
-        // phone for the single BLE slot and is exactly what entering_pairing_mode forbids.
-
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            Bridge.log("LIVE: Pairing yield ended — resume reconnect if still owned")
-            self.pairingYieldActive = false
-            self.pairingYieldAwaitingReclaim = true
-            self.pairingYieldEndWorkItem = nil
-            if !self.isKilled, self.connectedPeripheral == nil {
-                self.handleReconnection()
-            }
-        }
-        pairingYieldEndWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(windowMs), execute: work)
     }
 
-    /// Pairing/auth failures after yield — CoreBluetooth codes, not localized strings.
-    /// Connection timeouts are not owner-loss.
-    private static func isPairingAuthFailure(_ error: Error?) -> Bool {
+    private func armPairingPauseTimer() {
+        cancelPairingPauseTimer()
+        guard pairingStore.isPaused else { return }
+        let remaining = pairingStore.remainingPauseMs()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pairingPauseWorkItem = nil
+            let transition = self.pairingStore.update("pause_deadline") {
+                $0.onTick(nowMs: MentraLivePairingStateStore.nowMs())
+            }
+            if transition.effect == .none, self.pairingStore.isPaused {
+                self.armPairingPauseTimer()
+                return
+            }
+            self.applyPairingTransition(transition)
+        }
+        pairingPauseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(max(remaining, 0)), execute: work)
+    }
+
+    private func cancelPairingPauseTimer() {
+        pairingPauseWorkItem?.cancel()
+        pairingPauseWorkItem = nil
+    }
+
+    /// Duplicate-reporting scan that only observes the saved glasses' advertisement, so a
+    /// cleared pairing flag is seen while the phone waits.
+    private func startPairingWatchScan(reason: String) {
+        if centralManager == nil {
+            centralManager = CBCentralManager(
+                delegate: self, queue: bluetoothQueue,
+                options: ["CBCentralManagerOptionShowPowerAlertKey": 0]
+            )
+            return
+        }
+        guard !isKilled, let central = centralManager, central.state == .poweredOn else { return }
+        if isScanning, pairingWatchScanActive { return }
+        if isScanning {
+            central.stopScan()
+        }
+        isScanning = true
+        pairingWatchScanActive = true
+        central.scanForPeripherals(
+            withServices: nil,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
+        )
+        pairFlow("scan", "start trigger=pairing_watch reason=\(reason) state=\(pairingStore.describe())")
+    }
+
+    private func observeSavedGlassesAdvertisement(_ trailer: SecurePairingTrailer) {
+        let wasArmed = pairingStore.verificationArmed
+        let transition = pairingStore.update("advert") {
+            $0.onAdvertisement(
+                pairingMode: trailer.pairingMode,
+                ownerChanged: trailer.ownerChanged,
+                generation: trailer.pairingGeneration,
+                nowMs: MentraLivePairingStateStore.nowMs(),
+                explicitAttempt: isExplicitPairingAttempt()
+            )
+        }
+        if !wasArmed, pairingStore.verificationArmed {
+            pairFlow("takeover_check", "owner_changed window=\(trailer.pairingGeneration ?? -1) action=verify_once")
+        }
+        applyPairingTransition(transition)
+    }
+
+    /// `phone_hello` on every secure session (the glasses send window notices only to protocol
+    /// 4 phones) and `pair_select` once on an explicit attempt, as soon as GATT is ready. Both
+    /// callers run on a live link: the RX subscribe and a received `pairing_info`.
+    private func sendPairingSessionMessages(reason: String) {
+        let secureTarget = isSecurePairingTarget()
+        // A trailer this scan just saw is a hint to speak the protocol at all; pair_select below
+        // follows only the selected target.
+        let recentSecureTrailer = connectedPeripheral.map {
+            Self.secureTrailerMemory.hasRecentSecureTrailer($0.identifier, nowMs: Self.monotonicNowMs())
+        } ?? false
+        guard secureTarget || isSavedGlassesSecureFirmware() || pairingInfoSeenThisSession || recentSecureTrailer
+        else { return }
+        if !phoneHelloSentThisSession {
+            phoneHelloSentThisSession = true
+            pairFlow("phone_hello", "protocol=\(Self.pairingProtocolVersion) trigger=\(reason)")
+            sendJson(["type": "phone_hello", "pairing_protocol": Self.pairingProtocolVersion], requireAck: false)
+        }
+        if !pairSelectSentThisSession,
+           MentraLiveConnectionAttemptPolicy.shouldSendPairSelect(
+               explicitPairing: isExplicitPairingAttempt(),
+               securePairingTarget: secureTarget
+           )
+        {
+            pairSelectSentThisSession = true
+            pairFlow("pair_select", "trigger=\(reason)")
+            sendJson(["type": "pair_select"], requireAck: false)
+        }
+    }
+
+    private func resetSecurePairingSession() {
+        securePairingConfirmed = false
+        awaitingSecurePairingConfirmation = false
+        cancelSecurePairingWait()
+        cancelUnknownCapabilityWait()
+        cancelSecureFirmwareRefresh()
+        phoneHelloSentThisSession = false
+        pairSelectSentThisSession = false
+        pairingInfoSeenThisSession = false
+        pairingInfoAutoAudio = false
+    }
+
+    /// Owner-loss destroy marks the manager dead. A later connect must build a new one.
+    /// A live manager already holds the peripheral found during the pairing scan.
+    var isManagerKilled: Bool {
+        isKilled
+    }
+
+    /// Pairing/auth failures: CBError 14 or insufficient authentication/encryption.
+    /// Connection timeouts and the glasses' 0x14 refusal are not.
+    nonisolated static func isPairingAuthFailure(_ error: Error?) -> Bool {
         guard let error = error as NSError? else { return false }
         if error.domain == CBATTErrorDomain {
             return error.code == CBATTError.insufficientAuthentication.rawValue
                 || error.code == CBATTError.insufficientEncryption.rawValue
         }
         if error.domain == CBErrorDomain {
-            return error.code == CBError.peerRemovedPairingInformation.rawValue
+            return Self.isPeerRemovedPairingInformation(error)
         }
         return false
     }
 
-    private func clearSavedGlassesAfterOwnerLoss(reason: String) {
-        Bridge.log("LIVE: Owner loss (\(reason)) — clearing saved glasses")
-        pairingYieldAwaitingReclaim = false
-        pairingYieldActive = false
-        pairingYieldEndWorkItem?.cancel()
-        pairingYieldEndWorkItem = nil
-        forget()
-        Task { @MainActor in
-            DeviceStore.shared.apply("bluetooth", "default_wearable", "")
-            DeviceStore.shared.apply("bluetooth", "device_name", "")
-            DeviceStore.shared.apply("bluetooth", "device_address", "")
+    /// The glasses ended a connected link with an error before this session found their Mentra
+    /// service. A connect that never completed (`didFailToConnect`) is not this.
+    /// Glasses refuse a former owner with HCI 0x05 right after encryption (Android counts that
+    /// status), but CoreBluetooth reports no HCI reason: a refused link that reached the app is
+    /// a disconnect a few milliseconds after `didConnect`, and the others never reach it. An owner's
+    /// link finds the service first. A supervision timeout is the radio, not the glasses.
+    nonisolated static func isRefusedBeforeService(_ error: Error?, droppedBeforeService: Bool) -> Bool {
+        guard droppedBeforeService, let error = error as NSError?, error.domain == CBErrorDomain else { return false }
+        return error.code != CBError.connectionTimeout.rawValue
+    }
+
+    nonisolated static func isPeerRemovedPairingInformation(_ error: Error?) -> Bool {
+        guard let error = error as NSError?, error.domain == CBErrorDomain else { return false }
+        return error.code == CBError.peerRemovedPairingInformation.rawValue
+    }
+
+    static let staleIosBondPromptedAtKey = "mentra_live_stale_ios_bond_prompted_at"
+
+    /// A new pairing attempt should be allowed to show the prompt again if it still fails.
+    static func clearStaleIosBondPrompt() {
+        UserDefaults.standard.removeObject(forKey: staleIosBondPromptedAtKey)
+    }
+
+    /// What a connect or link failure means for the next attempt.
+    private enum ConnectFailureOutcome {
+        /// Not a pairing failure: retry as usual.
+        case retry
+        /// An auth failure that did not settle anything yet: retry after `REFUSED_RETRY_SECONDS`,
+        /// because a pending direct connect would repeat the failure without delay.
+        case backoff
+        /// Stop: the user must act, or the glasses rejected this phone.
+        case stop
+    }
+
+    private func classifyConnectFailure(_ error: Error?, droppedBeforeService: Bool) -> ConnectFailureOutcome {
+        // iOS keeps keys the glasses no longer have. On an explicit attempt only the user can
+        // fix that, in Settings > Bluetooth.
+        if Self.isPeerRemovedPairingInformation(error), isExplicitPairingAttempt() {
+            promptToForgetStaleIosBond()
+            return .stop
         }
-        Bridge.saveSetting("default_wearable", "")
-        Bridge.saveSetting("device_name", "")
-        Bridge.saveSetting("device_address", "")
-        Bridge.sendTypedMessage("owner_replaced", body: ["reason": reason])
+        if Self.isPairingAuthFailure(error) {
+            let code = (error as NSError?)?.code ?? 0
+            return recordAuthRejection(reason: "ios_auth_\(code)") ? .stop : .backoff
+        }
+        // Not a failure a direct reconnect repeats at once: CoreBluetooth retries the refused
+        // links it hides, so the next one comes when the glasses next let this phone in.
+        if Self.isRefusedBeforeService(error, droppedBeforeService: droppedBeforeService) {
+            let code = (error as NSError?)?.code ?? 0
+            return recordAuthRejection(reason: "ios_refused_before_service_\(code)") ? .stop : .retry
+        }
+        pairingStore.update("connect_failed") { $0.onConnectAttemptFailed() }
+        return .retry
+    }
+
+    /// Internal so native tests can feed CoreBluetooth errors.
+    /// - Returns: true when the caller must not reconnect.
+    /// `droppedBeforeService`: a connected link ended before its Mentra service was found.
+    func stopAfterConnectFailure(_ error: Error?, droppedBeforeService: Bool = false) -> Bool {
+        switch classifyConnectFailure(error, droppedBeforeService: droppedBeforeService) {
+        case .retry:
+            return false
+        case .backoff:
+            if !isKilled { retryAfterRefusal() }
+            return true
+        case .stop:
+            return true
+        }
+    }
+
+    /// Error 14 on an explicit attempt: show the forget-in-Settings screen once per attempt.
+    private func promptToForgetStaleIosBond() {
+        cancelPendingReconnect(reason: "stale_ios_bond")
+        let now = Date().timeIntervalSince1970
+        let promptedAt = UserDefaults.standard.double(forKey: Self.staleIosBondPromptedAtKey)
+        guard MentraLiveConnectionAttemptPolicy.shouldPromptToForgetStaleIosBond(
+            peerRemovedPairingInformation: true,
+            promptedAt: promptedAt,
+            now: now
+        ) else {
+            pairFlow("stale_ios_bond", "prompt=suppressed")
+            return
+        }
+        UserDefaults.standard.set(now, forKey: Self.staleIosBondPromptedAtKey)
+        pairFlow("stale_ios_bond", "prompt=forget_bluetooth code=\(MentraLiveConnectionAttemptPolicy.iosForgetPairingCode)")
+        Bridge.sendPairFailureEvent(
+            "errors:pairingCouldNotStart",
+            code: MentraLiveConnectionAttemptPolicy.iosForgetPairingCode
+        )
+    }
+
+    /// The saved glasses run secure-pairing firmware, learned from their last `pairing_info`.
+    /// Legacy firmware never rejects a non-owner on purpose, so its failures are not owner loss.
+    private func isSavedGlassesSecureFirmware() -> Bool {
+        DeviceStore.shared.get("bluetooth", "mentra_live_secure_firmware") as? Bool == true
+    }
+
+    /// Remember what the connected glasses reported so later rejections can be read correctly.
+    private func rememberSecureFirmware(_ secure: Bool) {
+        guard isSavedGlassesSecureFirmware() != secure else { return }
+        Task { @MainActor in
+            DeviceStore.shared.apply("bluetooth", "mentra_live_secure_firmware", secure)
+        }
+        Bridge.saveSetting("mentra_live_secure_firmware", secure)
+    }
+
+    /// The glasses keep a former owner's keys for a reclaim in pairing mode (pairing-spec V9), so
+    /// the app keeps this phone's pairing on Unpair instead of sending the person to Settings.
+    private func rememberFormerOwnerKeys(_ kept: Bool) {
+        guard (DeviceStore.shared.get("bluetooth", "mentra_live_former_owner_keys") as? Bool == true) != kept
+        else { return }
+        Task { @MainActor in
+            DeviceStore.shared.apply("bluetooth", "mentra_live_former_owner_keys", kept)
+        }
+        Bridge.saveSetting("mentra_live_former_owner_keys", kept)
+    }
+
+    /// One authentication-type failure. The state machine decides whether it settles a takeover
+    /// (the one verification after `OWNER_CHANGED`) or completes the 3-strike streak.
+    /// - Returns: true when this phone is now `pairing_rejected`.
+    @discardableResult
+    private func recordAuthRejection(reason: String) -> Bool {
+        let explicitAttempt = isExplicitPairingAttempt()
+        let secureFirmware = isSavedGlassesSecureFirmware()
+        let transition = pairingStore.update(reason) {
+            $0.onAuthRejection(
+                secureFirmware: secureFirmware,
+                explicitAttempt: explicitAttempt,
+                nowMs: MentraLivePairingStateStore.nowMs()
+            )
+        }
+        Bridge.log("LIVE: Auth rejection (\(reason)) — \(transition.note)")
+        applyPairingTransition(transition)
+        return transition.effect == .reject
+    }
+
+    /// A restarted app keeps the pause until its deadline and keeps a rejection.
+    private func restorePairingState() {
+        let savedName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME) ?? ""
+        guard let transition = pairingStore.ensureRestored(savedDeviceId: savedName) else {
+            if pairingStore.watchesSavedGlasses {
+                armPairingPauseTimer()
+                startPairingWatchScan(reason: "manager_init")
+            }
+            return
+        }
+        if transition.effect == .pause || transition.effect == .reject {
+            armPairingPauseTimer()
+            startPairingWatchScan(reason: "restored_\(transition.effect)")
+        }
     }
 
     func connectById(_ deviceName: String) {
-        if pairingYieldActive {
-            Bridge.log("LIVE: connectById blocked — pairing yield active")
+        // A destroyed manager stays inert; DeviceManager builds a new one for the next connect.
+        if isKilled {
+            pairFlow("connect_by_id", "blocked reason=manager_killed name=\(deviceName)")
             return
         }
-        Bridge.log("connectById: \(deviceName)")
+        if !isExplicitPairingAttempt() {
+            pairingStore.update("connect_by_id") { $0.bindDevice(deviceName) }
+        }
+        if automaticConnectBlocked() {
+            // Paused for a pairing window or rejected. Keep the saved glasses; a pause watches
+            // the advertisement and resumes on its own, a rejection waits for Pair again.
+            UserDefaults.standard.set(deviceName, forKey: PREFS_DEVICE_NAME)
+            pairFlow("connect_by_id", "deferred state=\(pairingStore.describe()) name=\(deviceName)")
+            if pairingStore.isPaused {
+                armPairingPauseTimer()
+                startPairingWatchScan(reason: "connect_by_id")
+            }
+            return
+        }
+        pairFlow("connect_by_id", "name=\(deviceName)")
         cancelPendingReconnect(reason: "connect_by_id")
+        reconnectionWorkItem?.cancel()
+        reconnectionWorkItem = nil
         // Save the device name for future reconnection
         UserDefaults.standard.set(deviceName, forKey: PREFS_DEVICE_NAME)
 
-        // Start scanning to find this specific device
         if centralManager == nil {
             centralManager = CBCentralManager(
                 delegate: self, queue: bluetoothQueue,
@@ -1827,37 +2436,111 @@ class MentraLive: NSObject, SGCManager {
             )
         }
 
-        // Check for already-connected peripherals first
-        let connectedPeripherals = centralManager!.retrieveConnectedPeripherals(withServices: [
-            SERVICE_UUID,
-        ])
-        for peripheral in connectedPeripherals {
-            Bridge.log("Found already-connected peripheral: \(peripheral.name ?? "Unknown")")
-            if let name = peripheral.name,
-               name == "Xy_A" || name.hasPrefix("XyBLE_") || name.hasPrefix("MENTRA_LIVE_BLE")
-               || name.hasPrefix("MENTRA_LIVE_BT") || name.lowercased().hasPrefix("mentra_live")
-            {
-                Bridge.log("Found already-connected peripheral: \(name)")
-                discoveredPeripherals[name] = peripheral
-                emitDiscoveredDeviceFromCache(name)
+        attachKnownOrScan(deviceName)
+    }
 
-                // Check if this is the device we want
-                if let savedDeviceName = UserDefaults.standard.string(
-                    forKey: PREFS_DEVICE_NAME
-                ),
-                    savedDeviceName == name
-                {
-                    Bridge.log(
-                        "Found our remembered device already connected, connecting: \(name)"
-                    )
-                    connectToDevice(peripheral)
-                    return
-                }
-            }
+    /// Connect the peripheral this phone already found. After the BLE bond the
+    /// glasses stop general advertising, so a new name scan never sees them.
+    private func attachKnownOrScan(_ deviceName: String) {
+        if isConnecting {
+            pairFlow("attach", "decision=already_connecting name=\(deviceName)")
+            return
+        }
+        if txCharacteristic != nil, connectedPeripheral?.name == deviceName {
+            pairFlow(
+                "attach",
+                "decision=live_gatt id=\(connectedPeripheral?.identifier.uuidString ?? "-") name=\(deviceName)"
+            )
+            return
         }
 
-        // Will connect when found during scan
-        startScan()
+        let poweredOn = centralManager?.state == .poweredOn
+        let cached = discoveredPeripherals[deviceName]
+        let savedId = savedPeripheralId(for: deviceName)
+        let systemMatch = poweredOn ? systemConnectedPeripheral(deviceName: deviceName, savedId: savedId) : nil
+        let route = MentraLiveKnownConnectRoute.decide(
+            bluetoothPoweredOn: poweredOn,
+            hasCachedPeripheral: cached != nil,
+            hasSavedIdentifier: savedId != nil,
+            systemConnectedMatch: systemMatch != nil
+        )
+        pairFlow(
+            "attach",
+            "decision=\(route.rawValue) name=\(deviceName) cached=\(cached != nil) savedId=\(savedId?.uuidString ?? "-") system=\(systemMatch?.identifier.uuidString ?? "-") central=\(centralManager?.state.rawValue ?? -1)"
+        )
+
+        switch route {
+        case .waitForPower:
+            return
+        case .cachedPeripheral:
+            if let cached {
+                connectToDevice(cached)
+            }
+        case .savedIdentifier:
+            if let savedId,
+               let peripheral = centralManager?.retrievePeripherals(withIdentifiers: [savedId]).first
+            {
+                rememberPeripheral(peripheral, name: deviceName)
+                discoveredPeripherals[deviceName] = peripheral
+                connectToDevice(peripheral)
+            } else {
+                pairFlow("attach", "decision=saved_identifier_missing id=\(savedId?.uuidString ?? "-") fallback=scan")
+                startScan(reason: "saved_identifier_missing")
+            }
+        case .alreadyConnected:
+            if let systemMatch {
+                let matchedName = systemMatch.name ?? deviceName
+                discoveredPeripherals[matchedName] = systemMatch
+                rememberPeripheral(systemMatch, name: deviceName)
+                connectToDevice(systemMatch)
+            }
+        case .scan:
+            if isScanning {
+                pairFlow("attach", "decision=already_scanning name=\(deviceName)")
+                return
+            }
+            startScan(reason: "no_known_peripheral")
+        }
+    }
+
+    private func savedPeripheralId(for name: String) -> UUID? {
+        let map = UserDefaults.standard.dictionary(forKey: PREFS_PERIPHERAL_IDS) as? [String: String]
+        guard let raw = map?[name] else {
+            return nil
+        }
+        return UUID(uuidString: raw)
+    }
+
+    private func rememberPeripheral(_ peripheral: CBPeripheral, name: String) {
+        var map = UserDefaults.standard.dictionary(forKey: PREFS_PERIPHERAL_IDS) as? [String: String] ?? [:]
+        map[name] = peripheral.identifier.uuidString
+        UserDefaults.standard.set(map, forKey: PREFS_PERIPHERAL_IDS)
+    }
+
+    private func systemConnectedPeripheral(deviceName: String, savedId: UUID?) -> CBPeripheral? {
+        let connected = centralManager?.retrieveConnectedPeripherals(withServices: [SERVICE_UUID]) ?? []
+        pairFlow("system_connected", "count=\(connected.count)")
+        for peripheral in connected {
+            let name = peripheral.name ?? "-"
+            let matches = MentraLivePendingPairingTarget.matches(
+                connectedName: peripheral.name ?? "",
+                connectedIdentifier: peripheral.identifier.uuidString,
+                pendingName: deviceName,
+                pendingIdentifier: savedId?.uuidString ?? ""
+            )
+            pairFlow(
+                "system_connected",
+                "name=\(name) id=\(peripheral.identifier.uuidString) match=\(matches)"
+            )
+            if matches {
+                return peripheral
+            }
+        }
+        return nil
+    }
+
+    private func pairFlow(_ event: String, _ detail: String) {
+        Bridge.log("PAIRFLOW: \(event) \(detail)")
     }
 
     func getConnectedBluetoothName() -> String? {
@@ -1869,7 +2552,10 @@ class MentraLive: NSObject, SGCManager {
             Bridge.log("LIVE: disconnect deferred — waiting for unpair write")
             return
         }
-        Bridge.log("LIVE: disconnect() -Disconnecting from Mentra Live glasses")
+        pairFlow(
+            "disconnect",
+            "name=\(connectedPeripheral?.name ?? "-") id=\(connectedPeripheral?.identifier.uuidString ?? "-") scanning=\(isScanning) connecting=\(isConnecting)"
+        )
 
         // if rgbLedAuthorityClaimed {
         //     sendRgbLedControlAuthority(false)
@@ -1949,9 +2635,32 @@ class MentraLive: NSObject, SGCManager {
         }
     }
 
-    func requestPhoto(_ request: PhotoRequest) {
+    func uploadPhoto(_ request: PhotoRequest) {
+        sendTakePhoto(request, localFile: false, deferred: false)
+    }
+
+    /// A photo kept on the phone. On glasses with deferred photos (`deferred`) the glasses keep it
+    /// and send only its preview, then the full photo on `fetchPhoto`; on older glasses it comes
+    /// whole now, as a file.
+    func capturePhoto(_ request: PhotoRequest, deferred: Bool) {
+        sendTakePhoto(request, localFile: !deferred, deferred: deferred)
+    }
+
+    /// Ask the glasses for a deferred photo's full size, or (`preview`) its preview again.
+    func fetchPhoto(_ request: PhotoRequest, preview: Bool) {
+        var json: [String: Any] = [
+            "type": "fetch_photo",
+            "requestId": request.requestId,
+            "size": request.size.rawValue,
+            "compress": request.compress.rawValue,
+        ]
+        if preview { json["preview"] = true }
+        sendJson(json, wakeUp: true)
+    }
+
+    private func sendTakePhoto(_ request: PhotoRequest, localFile: Bool, deferred: Bool) {
         Bridge.log(
-            "LIVE: PHOTO PIPELINE [5/6] requestPhoto() entry requestId=\(request.requestId) mode=\(request.mode.rawValue) save=\(request.save) sound=\(request.sound) iso=\(request.iso.map { String($0) } ?? "auto") aeDivisor=\(request.aeExposureDivisor.map { String($0) } ?? "nil")"
+            "LIVE: PHOTO PIPELINE [5/6] uploadPhoto() entry requestId=\(request.requestId) mode=\(request.mode.rawValue) save=\(request.save) sound=\(request.sound) iso=\(request.iso.map { String($0) } ?? "auto") aeDivisor=\(request.aeExposureDivisor.map { String($0) } ?? "nil")"
         )
 
         var json: [String: Any] = [
@@ -1959,14 +2668,30 @@ class MentraLive: NSObject, SGCManager {
             "requestId": request.requestId,
         ]
 
-        // Always generate BLE ID for potential fallback
-        let bleImgId =
-            "I" + String(format: "%09d", Int(Date().timeIntervalSince1970 * 1000) % 100_000_000)
-        json["bleImgId"] = bleImgId
-        json["transferMethod"] = request.transferMethod
-        if request.presendThumbnail { json["presend_thumbnail"] = true }
+        // The glasses keep a deferred photo and name the files they send (preview, then full photo).
+        let bleImgId = deferred ? "" : nextBleImgId()
+        if !deferred {
+            json["bleImgId"] = bleImgId
+            json["transferMethod"] = localFile ? "ble" : request.transferMethod
+        }
 
-        if let webhookUrl = request.webhookUrl, !webhookUrl.isEmpty {
+        if deferred {
+            // The glasses' files name their request.
+            json["deferred"] = true
+            if request.preview { json["preview"] = true }
+            if request.queue { json["queue"] = true }
+        } else if localFile {
+            var transfer = BlePhotoTransfer(
+                bleImgId: bleImgId, requestId: request.requestId, webhookUrl: ""
+            )
+            transfer.localFile = true
+            blePhotoTransfers[bleImgId] = transfer
+            // A local photo has no upload target, but the glasses expect one: without it they
+            // route a save-to-gallery request to their gallery and transfer nothing, and reject
+            // a thumbnail request. So it names a stand-in, which the BLE transfer method never
+            // contacts.
+            json["webhookUrl"] = MentraLive.localPhotoTarget
+        } else if let webhookUrl = request.webhookUrl, !webhookUrl.isEmpty {
             json["webhookUrl"] = webhookUrl
 
             var transfer = BlePhotoTransfer(
@@ -1982,7 +2707,7 @@ class MentraLive: NSObject, SGCManager {
         }
 
         // Add authToken to JSON if provided
-        if let authToken = request.authToken, !authToken.isEmpty {
+        if !localFile, !deferred, let authToken = request.authToken, !authToken.isEmpty {
             json["authToken"] = authToken
         }
 
@@ -2006,10 +2731,21 @@ class MentraLive: NSObject, SGCManager {
         request.appendScanFields(to: &json)
 
         Bridge.log(
-            "LIVE: PHOTO PIPELINE [5b/6] take_photo JSON ready bleImgId=\(bleImgId) transferMethod=\(request.transferMethod)"
+            "LIVE: PHOTO PIPELINE [5b/6] take_photo JSON ready bleImgId=\(bleImgId) transferMethod=\(deferred ? "deferred" : localFile ? "ble (local file)" : request.transferMethod)"
         )
         Bridge.log("LIVE: PHOTO PIPELINE [6/6] Dispatching take_photo to sendJson()")
 
+        sendJson(json, wakeUp: true)
+    }
+
+    /// Delete deferred photos on the glasses: these, or all of them when `requestIds` is nil.
+    func releasePhotos(requestIds: [String]?) {
+        var json: [String: Any] = ["type": "release_photos"]
+        if let requestIds {
+            json["requestIds"] = requestIds
+        } else {
+            json["all"] = true
+        }
         sendJson(json, wakeUp: true)
     }
 
@@ -2080,11 +2816,6 @@ class MentraLive: NSObject, SGCManager {
         sendJson(json, wakeUp: true)
     }
 
-    func sendStreamKeepAlive(_ message: [String: Any]) {
-        Bridge.log("Sending stream keep alive")
-        sendJson(message)
-    }
-
     @objc func startRecordVideo() {
         let json: [String: Any] = ["type": "start_record_video"]
         sendJson(json, wakeUp: true)
@@ -2108,23 +2839,25 @@ class MentraLive: NSObject, SGCManager {
     // MARK: - Command Queue
 
     class PendingMessage {
-        init(data: Data, id: String, retries: Int, trace: BleWriteTrace? = nil, generation: Int = 0) {
+        init(data: Data, id: String, retries: Int, trace: BleWriteTrace? = nil, wireEpoch: Int? = nil) {
             self.data = data
             self.id = id
             self.retries = retries
             self.trace = trace
-            self.generation = generation
+            self.wireEpoch = wireEpoch
         }
 
         let data: Data
         let retries: Int
         let id: String
         let trace: BleWriteTrace?
-        /// Wire-session generation at enqueue time; the drain loop drops entries from a
-        /// previous session so a stale write (worst case: an old handshake whose reply
-        /// would activate v2 pre-negotiation) can never cross a session boundary. This is
-        /// the deterministic guard if a consumer already dequeued a previous-session write.
-        let generation: Int
+        /// The wire epoch this write belongs to, or nil for a write the glasses accept in
+        /// any epoch. Only the v2 handshake is bound: sent into a later epoch, it would
+        /// switch the glasses to v2 out of step with the phone. Commands are not: the
+        /// glasses decode legacy and v2 frames whatever was negotiated, so a command queued
+        /// before a glasses_ready reset must still reach them, or whoever waits on its
+        /// answer waits forever. A BLE disconnect clears the whole queue.
+        let wireEpoch: Int?
     }
 
     struct OutgoingBleCommandTraceInfo {
@@ -2183,29 +2916,46 @@ class MentraLive: NSObject, SGCManager {
             return commands.removeFirst()
         }
 
+        var count: Int { commands.count }
+
+        /// Discards every write bound to an earlier wire epoch in one pass and dequeues the
+        /// first remaining one, so stale writes never cost a drain tick each.
+        func dequeue(currentEpoch: Int) -> (command: PendingMessage?, staleIds: [String]) {
+            let isStale = { (command: PendingMessage) in command.wireEpoch.map { $0 != currentEpoch } ?? false }
+            let staleIds = commands.filter(isStale).map(\.id)
+            commands.removeAll(where: isStale)
+            return (commands.isEmpty ? nil : commands.removeFirst(), staleIds)
+        }
+
         func removeAll() {
             commands.removeAll()
         }
     }
+
+    var pendingBleCommandCount: Int { commandQueue.count }
 
     private func setupCommandQueue() {
         Task.detached { [weak self] in
             guard let self else { return }
             while true {
                 let pendingIsNil = await MainActor.run { self.pending == nil }
-                if pendingIsNil {
-                    if let command = await self.commandQueue.dequeue() {
-                        let currentGeneration = await MainActor.run { self.wireSessionGeneration }
-                        if command.generation != currentGeneration {
-                            Bridge.log("LIVE: Dropping stale queued write from a previous session epoch (id: \(command.id))")
-                        } else {
-                            await self.processSendQueue(command)
-                        }
-                    }
+                if pendingIsNil, let command = await self.dequeueCurrentGenerationWrite() {
+                    await self.processSendQueue(command)
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000) // 100ms
             }
         }
+    }
+
+    private func dequeueCurrentGenerationWrite() -> PendingMessage? {
+        let next = commandQueue.dequeue(currentEpoch: wireSessionGeneration)
+        if !next.staleIds.isEmpty {
+            Bridge.log(
+                "LIVE: Dropping \(next.staleIds.count) queued handshake write(s) from a previous wire epoch " +
+                    "(ids: \(next.staleIds.joined(separator: ", ")))"
+            )
+        }
+        return next.command
     }
 
     private func processSendQueue(_ message: PendingMessage) async {
@@ -2215,6 +2965,11 @@ class MentraLive: NSObject, SGCManager {
             logBleWriteTrace("write_dropped", message.trace, extra: [
                 "errorMessage": "missing peripheral or TX characteristic",
             ])
+            reportDeliveryFailed(
+                commandType: message.trace?.commandType ?? "unknown",
+                messageId: message.trace?.messageId,
+                reason: "not_written"
+            )
             return
         }
 
@@ -2277,7 +3032,7 @@ class MentraLive: NSObject, SGCManager {
                 id: pendingMessage.id,
                 retries: pendingMessage.retries + 1,
                 trace: pendingMessage.trace,
-                generation: pendingMessage.generation
+                wireEpoch: pendingMessage.wireEpoch
             )
 
             // Push to front of queue for immediate retry
@@ -2291,32 +3046,36 @@ class MentraLive: NSObject, SGCManager {
                 "🔄 Retrying message mId: \(pendingMessage.id) (attempt \(retryMessage.retries)/3)"
             )
         } else {
-            Bridge.log("❌ Message failed after 3 retries - mId: \(pendingMessage.id)")
-            // Optionally emit an event or callback for failed message
+            reportDeliveryFailed(
+                commandType: pendingMessage.trace?.commandType ?? "unknown",
+                messageId: Int64(pendingMessage.id),
+                reason: "no_ack"
+            )
         }
     }
 
     // MARK: - BLE Scanning
 
-    private func startScan() {
-        if pairingYieldActive {
-            Bridge.log("LIVE: startScan blocked — pairing yield active")
-            return
-        }
-
+    private func startScan(reason: String = "scan") {
         guard centralManager!.state == .poweredOn else {
-            Bridge.log("Attempting to scan but bluetooth is not powered on.")
+            pairFlow("scan", "blocked reason=bluetooth_off trigger=\(reason) central=\(centralManager?.state.rawValue ?? -1)")
             return
         }
 
-        Bridge.log("Starting BLE scan for Mentra Live glasses")
+        pairFlow("scan", "start trigger=\(reason) target=\(UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME) ?? "-")")
         discoveredAdvPairing.removeAll()
+        loggedUnnamedDiscoveries.removeAll()
         isScanning = true
+        pairingWatchScanActive = false
 
         startReadinessCheckLoop()
 
+        // The choose-glasses scan has to hear a later advertisement when the glasses
+        // enter pairing mode. iOS reports each peripheral once unless duplicates are
+        // allowed, so the glasses would stay off the list. Reconnect scans stay
+        // duplicate-free so a saved glasses advertisement cannot start another connect.
         let scanOptions: [String: Any] = [
-            CBCentralManagerScanOptionAllowDuplicatesKey: false,
+            CBCentralManagerScanOptionAllowDuplicatesKey: manualDiscoveryActive,
         ]
 
         // let knownPeripherals = centralManager?.retrieveConnectedPeripherals(withServices: [SERVICE_UUID])
@@ -2350,18 +3109,24 @@ class MentraLive: NSObject, SGCManager {
         centralManager?.stopScan()
         isScanning = false
         DeviceStore.shared.apply(ObservableStore.bluetoothCategory, "searching", false)
-        Bridge.log("LIVE: BLE scan stopped")
+        pairFlow("scan", "stop")
     }
 
     // MARK: - Connection Management
 
     private func connectToDevice(_ peripheral: CBPeripheral) {
-        if pairingYieldActive {
-            Bridge.log("LIVE: connectToDevice blocked — pairing yield active")
+        if automaticConnectBlocked() {
+            pairFlow(
+                "connect_device",
+                "blocked state=\(pairingStore.describe()) id=\(peripheral.identifier.uuidString)"
+            )
             isConnecting = false
             return
         }
-        Bridge.log("LIVE: Connecting to device: \(peripheral.identifier.uuidString)")
+        pairFlow(
+            "connect_device",
+            "id=\(peripheral.identifier.uuidString) name=\(peripheral.name ?? "-") state=\(peripheral.state.rawValue)"
+        )
 
         // A timed attempt supersedes any pending reconnect: withdraw one aimed at other
         // glasses, and drop tracking for this one so its settle timer cannot touch this attempt.
@@ -2386,13 +3151,14 @@ class MentraLive: NSObject, SGCManager {
     /// it sets no timeout: CoreBluetooth keeps the request open until the glasses advertise
     /// again (for example after a BES firmware reset), completes it in the background and wakes
     /// the app. Discovery, connect-by-id, pairing yield and `destroy()` cancel it through
-    /// `cancelPendingReconnect`. Returns false when the policy does not apply, so the caller can
-    /// fall back to scanning.
+    /// `cancelPendingReconnect`. Returns false when the policy does not apply, and
+    /// `handleReconnection` scans instead.
     private func reconnectDirectly(to peripheral: CBPeripheral) -> Bool {
         guard let centralManager,
               MentraLiveConnectionAttemptPolicy.shouldReconnectDirectly(
                   isKilled: isKilled,
-                  pairingYieldActive: pairingYieldActive,
+                  // A window just ended: scan first so its advertisement is read.
+                  pairingYieldActive: automaticConnectBlocked() || pairingStore.awaitingTakeoverCheck,
                   bluetoothPoweredOn: centralManager.state == .poweredOn,
                   peripheralName: peripheral.name,
                   savedDeviceName: UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME)
@@ -2423,17 +3189,21 @@ class MentraLive: NSObject, SGCManager {
             // The default requirement lets the system complete that authorization flow
             // before the glasses subscribe; apps that do not relay notifications can opt out.
             Bridge.log("LIVE: ANCS connection requirement \(requiresAncs ? "enabled" : "disabled")")
+            Bridge.log("LIVE: Transport bridging \(Self.enableTransportBridging ? "enabled" : "disabled")")
             centralManager?.connect(
                 peripheral,
-                options: MentraLiveConnectionOptions.coreBluetoothOptions(requiresAncs: requiresAncs)
+                options: MentraLiveConnectionOptions.coreBluetoothOptions(
+                    requiresAncs: requiresAncs,
+                    enableTransportBridging: Self.enableTransportBridging
+                )
             )
         #endif
     }
 
     /// A pending connect never times out, so the glasses may simply never return (battery
-    /// dead, left behind). After the old scan backoff's span, report DISCONNECTED like that
-    /// backoff did, but keep the request armed: iOS still completes it whenever the glasses
-    /// advertise, and `didConnect` accepts it through `connectingPeripheral`.
+    /// dead, left behind). After `pendingReconnectSettleMs`, report DISCONNECTED, but keep the
+    /// request armed: iOS still completes it whenever the glasses advertise, and `didConnect`
+    /// accepts it through `connectingPeripheral`.
     private func schedulePendingReconnectSettle(attempt: Int) {
         pendingReconnectSettleWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -2507,81 +3277,74 @@ class MentraLive: NSObject, SGCManager {
         #endif
     }
 
-    private func handleReconnection() {
+    /// Get the saved glasses back without a gap. A known peripheral gets a pending connect,
+    /// which CoreBluetooth keeps open with no timeout and completes the moment the glasses
+    /// advertise, even with the app suspended. Without one (never connected on this phone, or a
+    /// pairing window just ended and its advertisement must be read first), a scan runs until
+    /// it finds them. No timer and no attempt count: whenever the glasses come back, something
+    /// is listening.
+    private func handleReconnection(_ peripheral: CBPeripheral? = nil) {
+        reconnectionWorkItem?.cancel()
+        reconnectionWorkItem = nil
         if isKilled {
             Bridge.log("LIVE: Reconnection aborted - device has been killed")
             return
         }
 
-        if pairingYieldActive {
-            Bridge.log("LIVE: Reconnection aborted - pairing yield active")
+        if automaticConnectBlocked() {
+            Bridge.log("LIVE: Reconnection aborted - pairing state \(pairingStore.describe())")
+            if pairingStore.isPaused {
+                startPairingWatchScan(reason: "reconnect_while_paused")
+            }
             return
         }
 
-        // Check if we've exceeded max attempts
-        if reconnectAttempts >= MAX_RECONNECT_ATTEMPTS {
-            Bridge.log("LIVE: Maximum reconnection attempts reached (\(MAX_RECONNECT_ATTEMPTS))")
-            reconnectAttempts = 0
+        // Without a peripheral (a refusal retry, a timeout, a pairing pause's end), something newer
+        // may already be connecting or connected: leave it. Disconnect and failure callbacks pass
+        // the peripheral they cleared.
+        if !MentraLiveConnectionAttemptPolicy.shouldStartReconnect(
+            forDroppedPeripheral: peripheral != nil,
+            isConnecting: isConnecting,
+            hasLinkedPeripheral: connectedPeripheral != nil
+        ) {
+            Bridge.log("LIVE: Reconnection - an attempt is already pending or connected")
+            return
+        }
+
+        if let target = peripheral ?? savedGlassesPeripheral(), reconnectDirectly(to: target) {
+            return
+        }
+
+        guard let savedName = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME), !savedName.isEmpty else {
+            Bridge.log("LIVE: Reconnection - no saved glasses")
             updateConnectionState(ConnTypes.DISCONNECTED)
-            connected = false
-            fullyBooted = false
-            glassesSessionId = nil
-            streamControlVersion = 0
-            readinessCompletedThisBleSession = false
-            readinessCompletedThisBleSession = false // Fresh BLE session starts with no sid known
-            readinessCompletedThisBleSession = false
             return
         }
-
-        // Calculate delay with exponential backoff
-        let delayNanoseconds = min(
-            BASE_RECONNECT_DELAY_MS * UInt64(1 << reconnectAttempts), MAX_RECONNECT_DELAY_MS
-        )
-        reconnectAttempts += 1
-
-        // RN keys off connectionState for reconnecting affordance during backoff (matches Android).
+        // The scan connects when it finds the saved name (see handleDiscoveredPeripheral).
+        Bridge.log("LIVE: Reconnection - scanning until \(savedName) advertises")
         updateConnectionState(ConnTypes.CONNECTING)
-
-        Bridge.log(
-            "LIVE: Scheduling reconnection attempt \(reconnectAttempts) in \(Double(delayNanoseconds) / 1_000_000_000)s (max \(MAX_RECONNECT_ATTEMPTS))"
-        )
-
-        // Schedule reconnection attempt
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-
-            // Use peripheral presence, not connectionState: we stay CONNECTING during backoff until scan/connect.
-            if self.pairingYieldActive {
-                Bridge.log("LIVE: Reconnection aborted - pairing yield active")
-                return
-            }
-            if self.connectedPeripheral == nil, !self.isKilled {
-                // Check for last known device name to start scan
-                if let lastDeviceName = UserDefaults.standard.string(
-                    forKey: self.PREFS_DEVICE_NAME
-                ), !lastDeviceName.isEmpty {
-                    Bridge.log(
-                        "LIVE: Reconnection attempt \(self.reconnectAttempts) - looking for device with name: \(lastDeviceName)"
-                    )
-                    // Start scan to find this device
-                    // The scan will automatically connect if it finds a device with the saved name
-                    self.startScan()
-                } else {
-                    Bridge.log(
-                        "LIVE: Reconnection attempt \(self.reconnectAttempts) - no last device name available"
-                    )
-                    self.updateConnectionState(ConnTypes.DISCONNECTED)
-                }
-            }
+        if !isScanning {
+            startScan(reason: "reconnect")
         }
+    }
 
-        // Store the work item so it can be cancelled if needed
+    /// The saved glasses' peripheral, as this session or an earlier one knew it.
+    private func savedGlassesPeripheral() -> CBPeripheral? {
+        guard let name = UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME), !name.isEmpty else { return nil }
+        if let known = discoveredPeripherals[name] { return known }
+        guard centralManager?.state == .poweredOn, let id = savedPeripheralId(for: name) else { return nil }
+        return centralManager?.retrievePeripherals(withIdentifiers: [id]).first
+    }
+
+    /// The glasses refused this phone: try again after `REFUSED_RETRY_SECONDS`.
+    private func retryAfterRefusal() {
+        Bridge.log("LIVE: Glasses refused this phone - reconnecting again in \(Int(REFUSED_RETRY_SECONDS))s")
+        updateConnectionState(ConnTypes.CONNECTING)
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.handleReconnection()
+        }
         reconnectionWorkItem = workItem
-
-        // Schedule the work item
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + .nanoseconds(Int(delayNanoseconds)), execute: workItem
-        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + REFUSED_RETRY_SECONDS, execute: workItem)
     }
 
     // MARK: - L2CAP file channel
@@ -2601,6 +3364,7 @@ class MentraLive: NSObject, SGCManager {
     private func attachL2capFileChannel(_ channel: CBL2CAPChannel) {
         closeL2capFileChannel()
 
+        guard let peer = connectedPeripheral, let token = notificationIngress.capture(peer) else { return }
         let channelId = UUID()
         l2capFileChannelId = channelId
         let reader = MentraLiveL2capChannel(
@@ -2610,7 +3374,7 @@ class MentraLive: NSObject, SGCManager {
                 // while the existing transfer state remains serialized on the main actor.
                 DispatchQueue.main.async {
                     guard let self, self.l2capFileChannelId == channelId else { return }
-                    self.processReceivedData(frame)
+                    self.receiveBleNotification(frame, token: token)
                 }
             },
             onClose: { [weak self] in
@@ -2785,29 +3549,40 @@ class MentraLive: NSObject, SGCManager {
         }
 
         switch type {
+        case "hotspot_keepalive":
+            // Sent every few seconds while the glasses hotspot is up. Receiving it is the whole
+            // point: each BLE notification lets iOS run this app a little longer, so a gallery or
+            // OTA download over the hotspot keeps going while backgrounded or locked.
+            return
         case "glasses_ready":
-            // A queued glasses_ready from the connection we just cancelled for yield
-            // must not close the pairing window. Only accept readiness on a live GATT.
-            if pairingYieldActive && connectedPeripheral == nil {
-                Bridge.log("LIVE: Ignoring stale glasses_ready during pairing yield")
+            // A queued glasses_ready from the connection just left for a pairing window
+            // must not count as a session. Only accept readiness on a live GATT.
+            if pairingStore.isPaused && connectedPeripheral == nil {
+                Bridge.log("LIVE: Ignoring stale glasses_ready during pairing pause")
                 return
             }
+            let sid = (json["sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let readyId = (json["readyId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if let readyId, isRepeatedGlassesReady(readyId: readyId, sid: sid) {
+                Bridge.log("LIVE: Ignoring repeated glasses_ready for readiness exchange \(readyId) - the glasses did not reset for it")
+                return
+            }
+            if readyId != nil, readyId == pendingReadyId {
+                pendingReadyId = nil
+            }
+            readyGlassesSessionId = sid
             // glasses_ready is a REMOTE wire-session reset: the glasses ran
             // onTransportReset() before sending it, so their side is back on legacy
             // framing regardless of what this side negotiated earlier. Start a fresh
             // wire epoch (clears v2-active state that would otherwise gate the
             // handshake off), then negotiate from the caps this message advertises.
-            pairingYieldAwaitingReclaim = false
-            pairingYieldActive = false
-            pairingYieldEndWorkItem?.cancel()
-            pairingYieldEndWorkItem = nil
             resetWireNegotiationState()
             parsePeerWireCaps(json)
             maybeSendWireHandshake()
             // Record the session id BEFORE marking ready: an unsolicited glasses_ready
             // already runs this full remote-reset flow, so recording (not re-triggering)
             // is correct here; version_info detection covers the restart case.
-            glassesSessionId = (json["sid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            glassesSessionId = sid
             streamControlVersion = json["streamControlVersion"] as? Int ?? 0
             Bridge.sendTypedMessage(
                 "wifi_protocol_session_ready",
@@ -2827,6 +3602,12 @@ class MentraLive: NSObject, SGCManager {
             // comes exclusively from the PMU charg bit in the sr_hrt heartbeat.
             let level = json["percent"] as? Int ?? json["level"] as? Int ?? batteryLevel
             updateBatteryStatus(level: level, isCharging: charging)
+
+        case "glasses_heat":
+            // Sent on every change: "hot" stops and refuses camera work until the glasses cool.
+            let heat = (json["state"] as? String).flatMap(GlassesHeat.init(rawValue:)) ?? .ok
+            Bridge.log("LIVE: Glasses heat \(heat.rawValue) (SoC \(json["cpuC"] as? Double ?? -1) °C)")
+            DeviceStore.shared.apply("glasses", "heat", heat.rawValue)
 
         case "voice_activity_detection_status":
             let enabled = json["voiceActivityDetectionEnabled"] as? Bool
@@ -2886,7 +3667,8 @@ class MentraLive: NSObject, SGCManager {
             let ssid = json["hotspot_ssid"] as? String ?? ""
             let password = json["hotspot_password"] as? String ?? ""
             let ip = json["hotspot_gateway_ip"] as? String ?? ""
-            updateHotspotStatus(enabled: enabled, ssid: ssid, password: password, ip: ip)
+            let frequency = json["hotspot_frequency"] as? Int ?? 0
+            updateHotspotStatus(enabled: enabled, ssid: ssid, password: password, ip: ip, frequency: frequency)
 
         case "hotspot_error":
             let errorMessage = json["error_message"] as? String ?? "Unknown hotspot error"
@@ -2996,32 +3778,142 @@ class MentraLive: NSObject, SGCManager {
             Bridge.log("LIVE: Received pong response - connection healthy")
 
         case "entering_pairing_mode":
-            let windowMs = max(5000, min(180_000, json["window_ms"] as? Int ?? 120_000))
-            Bridge.log("LIVE: Glasses entering pairing mode — yield \(windowMs)ms (no forget)")
-            enterPairingYield(windowMs: windowMs)
-            let body: [String: Any] = [
-                "window_ms": windowMs,
-                "reason": json["reason"] as? String ?? "user_gesture",
+            let windowMs = json["window_ms"] as? Int
+            let windowId = json["window_id"] as? Int
+            let ownerRetained = json["owner_retained"] as? Bool ?? false
+            let enterReason = json["reason"] as? String ?? "user_gesture"
+            Bridge.log(
+                "PAIRFLOW: entering_pairing_mode reason=\(enterReason) window_ms=\(windowMs ?? -1) window_id=\(windowId ?? -1) owner_retained=\(ownerRetained)"
+            )
+            var enterBody: [String: Any] = [
+                "window_ms": windowMs ?? MentraLiveConnectionAttemptPolicy.defaultPairingWindowMs,
+                "reason": enterReason,
+                "owner_retained": ownerRetained,
             ]
-            Bridge.sendTypedMessage("entering_pairing_mode", body: body)
+            if let windowId { enterBody["window_id"] = windowId }
+            Bridge.sendTypedMessage("entering_pairing_mode", body: enterBody)
+            let explicitAttempt = isExplicitPairingAttempt()
+            let deviceId = connectedPeripheral?.name ?? UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME) ?? ""
+            let enterTransition = pairingStore.update("entering_pairing_mode") {
+                $0.onEnteringPairingMode(
+                    windowMs: windowMs,
+                    windowId: windowId,
+                    ownerRetained: ownerRetained,
+                    explicitAttempt: explicitAttempt,
+                    deviceId: deviceId,
+                    nowMs: MentraLivePairingStateStore.nowMs()
+                )
+            }
+            applyPairingTransition(enterTransition)
+
+        case "pairing_mode_ended":
+            let endedReason = json["reason"] as? String
+            let endedWindowId = json["window_id"] as? Int
+            Bridge.log("PAIRFLOW: pairing_mode_ended reason=\(endedReason ?? "-") window_id=\(endedWindowId ?? -1)")
+            var endedBody: [String: Any] = ["reason": endedReason ?? ""]
+            if let endedWindowId { endedBody["window_id"] = endedWindowId }
+            Bridge.sendTypedMessage("pairing_mode_ended", body: endedBody)
+            let endedTransition = pairingStore.update("pairing_mode_ended") {
+                $0.onPairingModeEnded(reason: endedReason, windowId: endedWindowId)
+            }
+            applyPairingTransition(endedTransition)
 
         case "pairing_info":
+            Bridge.log(
+                "PAIRFLOW: pairing_info secure=\(json["secure_pairing_capable"] as? Bool ?? false) classic_ready=\(json["classic_bond_ready"] as? Bool ?? false) had_previous=\(json["had_previous_bond"] as? Bool ?? false) transfer=\(json["ownership_transfer"] as? Bool ?? false) owner_committed=\(json["owner_committed"] as? Bool ?? false) auto_audio=\(json["auto_audio"] as? Bool ?? false) code=<redacted>"
+            )
+            let ownerCommitted = json["owner_committed"] as? Bool == true
+            // Legacy firmware that omits this field is not secure-capable.
+            let securePairingCapable = json["secure_pairing_capable"] as? Bool ?? false
+            // Read before any readiness below: the audio wait of a pairing depends on it.
+            pairingInfoAutoAudio = json["auto_audio"] as? Bool ?? false
+            rememberSecureFirmware(securePairingCapable)
+            rememberFormerOwnerKeys(json["former_owner_keys"] as? Bool ?? false)
+            if MentraLiveConnectionAttemptPolicy.pairingInfoShowsOpenWindow(
+                explicitPairing: isExplicitPairingAttempt(),
+                securePairingCapable: securePairingCapable,
+                ownershipTransfer: json["ownership_transfer"] as? Bool ?? false,
+                ownerCommitted: ownerCommitted
+            ) {
+                // A reconnect that joined an open window (it was not connected when the window
+                // opened, so no entering_pairing_mode reached it): pause as for that notice. The
+                // glasses keep this phone's keys, so this is never owner loss.
+                let deviceId = connectedPeripheral?.name ?? UserDefaults.standard.string(forKey: PREFS_DEVICE_NAME) ?? ""
+                let windowTransition = pairingStore.update("pairing_info_window_open") {
+                    $0.onEnteringPairingMode(
+                        windowMs: nil,
+                        windowId: nil,
+                        ownerRetained: true,
+                        explicitAttempt: false,
+                        deviceId: deviceId,
+                        nowMs: MentraLivePairingStateStore.nowMs()
+                    )
+                }
+                Bridge.log("PAIRFLOW: pairing_info shows an open window on an automatic link effect=\(windowTransition.effect)")
+                applyPairingTransition(windowTransition)
+                return
+            }
+            if securePairingCapable {
+                pairingInfoSeenThisSession = true
+                cancelSecureFirmwareRefresh()
+                sendPairingSessionMessages(reason: "pairing_info")
+            }
+            // Readiness parked on an unknown capability: this pairing_info decides the rule.
+            var legacyReadiness = false
+            if awaitingPairingInfoForUnknownCapability {
+                cancelUnknownCapabilityWait()
+                if securePairingCapable {
+                    pairFlow("readiness", "capability=unknown pairing_info=secure action=await_owner_commit")
+                    awaitingSecurePairingConfirmation = true
+                    if !ownerCommitted { armSecurePairingWait() }
+                } else {
+                    pairFlow("readiness", "capability=unknown pairing_info=legacy action=ready")
+                    legacyReadiness = true
+                }
+            }
+            // Only owner_committed proves the bond. secure_pairing_capable is a capability flag
+            // readable on the unencrypted window session.
+            if MentraLiveConnectionAttemptPolicy.pairingInfoConfirmsOwner(ownerCommitted: ownerCommitted) {
+                securePairingConfirmed = true
+                cancelSecurePairingWait()
+                if awaitingSecurePairingConfirmation {
+                    Bridge.log("LIVE: pairing_info owner_committed — reporting ready")
+                    markFullyBooted()
+                }
+            }
+            if legacyReadiness { markFullyBooted() }
             Bridge.sendPairingInfo(
                 hadPreviousBond: json["had_previous_bond"] as? Bool ?? false,
                 pairingCode: json["pairing_code"] as? String,
                 classicBondReady: json["classic_bond_ready"] as? Bool ?? false,
-                // Legacy firmware that omits this field is not secure-capable.
-                securePairingCapable: json["secure_pairing_capable"] as? Bool ?? false,
-                protocolVersion: json["protocol_version"] as? Int ?? 1
+                securePairingCapable: securePairingCapable,
+                protocolVersion: json["protocol_version"] as? Int ?? 1,
+                ownershipTransfer: json["ownership_transfer"] as? Bool ?? false,
+                ownerCommitted: ownerCommitted,
+                autoAudio: json["auto_audio"] as? Bool
             )
+
+        case "classic_link":
+            // The glasses' own view of the phone's A2DP and HFP links to them. Preferred over
+            // the phone's audio route, which another Bluetooth audio device can hold.
+            let a2dp = json["a2dp"] as? Bool ?? false
+            let hfp = json["hfp"] as? Bool ?? false
+            pairFlow("classic_link", "a2dp=\(a2dp) hfp=\(hfp)")
+            audioSetup.classicLink(a2dp: a2dp, hfp: hfp)
+            refreshAudioSetup(trigger: "classic_link")
+            #if !os(macOS)
+                if !AudioSessionMonitor.glassesReportClassicLink {
+                    // From now on the phone signals come from passive route observation, never
+                    // from the category probe. Re-read them that way.
+                    AudioSessionMonitor.glassesReportClassicLink = true
+                    DeviceManager.shared.checkCurrentAudioDevice()
+                }
+            #endif
 
         case "imu_response", "imu_stream_response", "imu_gesture_response",
              "imu_gesture_subscribed", "imu_ack", "imu_error":
             // Handle IMU-related responses
             handleImuResponse(json)
-
-        case "keep_alive_ack":
-            emitKeepAliveAck(json)
 
         case "ble_photo_ready":
             processBlePhotoReady(json)
@@ -3054,6 +3946,11 @@ class MentraLive: NSObject, SGCManager {
             // Glasses acknowledged receipt of ota_start — phone can cancel its retry timer
             Bridge.log("LIVE: 📱 Received ota_start_ack from glasses")
             Bridge.sendOtaStartAck()
+
+        case "bes_crash_detected", "bes_crash_reported_ack":
+            let ok = json["ok"].map { "\($0)" } ?? "-"
+            Bridge.log("LIVE: \(type) incidentKey=\(json["incidentKey"] as? String ?? "") state=\(json["state"] as? String ?? "-") ok=\(ok)")
+            Bridge.sendTypedMessage(type, body: json)
 
         case "ota_status":
             // Short keys (sid/ts/cs/st/sq/sp/op/err) are used by new firmware to keep BLE payload small.
@@ -3137,6 +4034,12 @@ class MentraLive: NSObject, SGCManager {
             // Flexible version_info parsing - handle any version_info* message
             if type.hasPrefix("version_info") {
                 Bridge.log("LIVE: Received \(type)")
+                versionInfoRequestSession = nil
+
+                // A new process can report its build before glasses_ready resets the
+                // wire epoch. Publish its pending readiness before those version fields
+                // can complete OTA and trigger the next request.
+                handleGlassesSessionId(json)
 
                 // Extract all fields from JSON (except "type")
                 var fields: [String: Any] = [:]
@@ -3181,14 +4084,12 @@ class MentraLive: NSObject, SGCManager {
                 if let systemTimeMs = fields["system_time_ms"] as? NSNumber {
                     DeviceStore.shared.apply("glasses", "systemTimeMs", systemTimeMs.int64Value)
                 }
-                if let hotspotOtaVersion = fields["hotspot_ota_version"] as? NSNumber {
-                    DeviceStore.shared.apply(
-                        "glasses",
-                        "hotspotOtaVersion",
-                        hotspotOtaVersion.intValue
-                    )
+                if let capabilities = GlassesAppCapabilities(fields: fields) {
+                    DeviceStore.shared.apply("glasses", "deferredPhotosVersion", capabilities.deferredPhotos)
+                    DeviceStore.shared.apply("glasses", "hotspotOtaVersion", capabilities.hotspotOta)
                 }
                 if let bluetoothMacAddress = nonEmptyStringValue(fields, "bt_mac_address") {
+                    recordWifiAdbPeerIdentity(bluetoothMacAddress)
                     DeviceStore.shared.apply("glasses", "bluetoothMacAddress", bluetoothMacAddress)
                 }
                 if let wifiMacAddress = nonEmptyStringValue(fields, "wifi_mac_address") {
@@ -3210,7 +4111,6 @@ class MentraLive: NSObject, SGCManager {
                 // running them per chunk is safe.
                 parsePeerWireCaps(json)
                 maybeSendWireHandshake()
-                handleGlassesSessionId(json)
 
                 Bridge.sendVersionInfo(fields, responseChunk: type)
             } else {
@@ -3327,6 +4227,11 @@ class MentraLive: NSObject, SGCManager {
                 processAncsRelay(body)
             }
 
+        case "sr_tpdef":
+            if let body = k900ParseBody(json["B"]), body["setting"] as? String == "touch_gesture_default" {
+                emitSettingsAck(body)
+            }
+
         case "sr_hrt":
             if let bodyObj = json["B"] as? [String: Any] {
                 let readyResponse = bodyObj["ready"] as? Int ?? 0
@@ -3369,12 +4274,7 @@ class MentraLive: NSObject, SGCManager {
                     // This prevents re-initialization on every heartbeat after initial connection
                     // The ready flag is reset on disconnect/reconnect, so this won't prevent proper reconnection
                     if !fullyBooted {
-                        let readyMsg: [String: Any] = [
-                            "type": "phone_ready",
-                            "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
-                        ]
-                        // Send it through our data channel
-                        sendJson(readyMsg, wakeUp: true)
+                        sendPhoneReady(reason: "SOC ready")
                     }
                 }
             }
@@ -3671,6 +4571,66 @@ class MentraLive: NSObject, SGCManager {
         sendJson(json, wakeUp: true)
     }
 
+    @discardableResult func beginBleNotificationSession(source: AnyObject?) -> MentraLiveNotificationIngress.Token? {
+        wifiAdbPeerIdentity = nil
+        incomingChunkReassembler.clear()
+        resetWireNegotiationState()
+        commandQueue.removeAll()
+        return notificationIngress.begin(source)
+    }
+
+    func endBleNotificationSession() {
+        wifiAdbPeerIdentity = nil
+        incomingChunkReassembler.clear()
+        resetWireNegotiationState()
+        commandQueue.removeAll()
+        _ = notificationIngress.begin(nil)
+    }
+
+    func receiveBleNotification(_ data: Data, token: MentraLiveNotificationIngress.Token) {
+        guard notificationIngress.current(token) else { return }
+        let previous = receivingNotification
+        receivingNotification = token
+        defer { receivingNotification = previous }
+        processReceivedData(data)
+    }
+
+    private func recordWifiAdbPeerIdentity(_ mac: String) {
+        guard let token = receivingNotification, notificationIngress.current(token) else { return }
+        wifiAdbPeerIdentity = (mac, token)
+    }
+
+    private func currentWifiAdbAdmission(_ admission: WifiAdbAdmission) -> Bool {
+        notificationIngress.current(admission.identity.token) && wireSessionGeneration == admission.wireEpoch &&
+            wifiAdbPeerIdentity?.mac == admission.identity.mac && wifiAdbLinkReady
+    }
+
+    var wifiAdbLinkReady: Bool {
+        connectionState == ConnTypes.CONNECTED && connectedPeripheral?.state == .connected && txCharacteristic != nil
+    }
+
+    func enqueueWifiAdbState(_ enabled: Bool) -> Bool {
+        // Match Wi-Fi forget: public log delegates must not reenter between validation and enqueue.
+        sendJson(["type": "set_wifi_adb_state", "enabled": enabled], wakeUp: true, requireAck: true, bridgeLogging: false)
+    }
+
+    /// MainActor performs identity validation and queue insertion without suspension.
+    func sendWifiAdbState(_ enabled: Bool, expectedBluetoothMac: String) throws {
+        guard expectedBluetoothMac.range(of: "^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", options: .regularExpression) != nil,
+              let identity = wifiAdbPeerIdentity,
+              identity.mac.caseInsensitiveCompare(expectedBluetoothMac) == .orderedSame,
+              notificationIngress.current(identity.token), wifiAdbLinkReady else {
+            throw BluetoothSdkError(code: "device_identity_changed", message: "The selected glasses identity or connection changed.")
+        }
+        let admission = WifiAdbAdmission(identity: identity, wireEpoch: wireSessionGeneration)
+        wifiAdbAdmission = admission
+        defer { wifiAdbAdmission = nil }
+        guard enqueueWifiAdbState(enabled), !admission.refused, admission.queued > 0,
+              currentWifiAdbAdmission(admission) else {
+            throw BluetoothSdkError(code: "command_send_failed", message: "Could not queue Wi-Fi debugging for the selected glasses.")
+        }
+    }
+
     func sendWifiAdbState(_ enabled: Bool) {
         Bridge.log("LIVE: 🔧 Sending Wi-Fi ADB state: \(enabled)")
 
@@ -3722,21 +4682,27 @@ class MentraLive: NSObject, SGCManager {
         guard !coreToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw BluetoothSdkError(code: "core_token_unavailable", message: "Cannot request incident logs without the current Core access token.")
         }
+        // Logs only ever go to the signed-in Core: there is no default to fall back to.
         var base = (apiBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if base.isEmpty {
-            base = "https://api.mentra.glass"
+        guard !base.isEmpty else {
+            throw BluetoothSdkError(code: "core_url_unavailable", message: "Cannot request incident logs without the signed-in Core's URL.")
         }
         while base.hasSuffix("/") {
             base = String(base.dropLast())
         }
         let bKey = MentraLive.incidentBleFileBase(incidentId: incidentId, prefix: "B")
         let lKey = MentraLive.incidentBleFileBase(incidentId: incidentId, prefix: "L")
-        bleIncidentLogRelays[bKey] = BleIncidentLogRelayEntry(
-            fileBaseKey: bKey, incidentId: incidentId, apiBaseUrl: base, kind: .firmware
+        let now = incidentRelayClock()
+        let tokenOwner = MentraLive.coreTokenOwner(coreToken)
+        let bRelay = BleIncidentLogRelayEntry(
+            fileBaseKey: bKey, incidentId: incidentId, apiBaseUrl: base, kind: .firmware, reservedAt: now,
+            tokenOwner: tokenOwner
         )
-        bleIncidentLogRelays[lKey] = BleIncidentLogRelayEntry(
-            fileBaseKey: lKey, incidentId: incidentId, apiBaseUrl: base, kind: .logcat
+        let lRelay = BleIncidentLogRelayEntry(
+            fileBaseKey: lKey, incidentId: incidentId, apiBaseUrl: base, kind: .logcat, reservedAt: now,
+            tokenOwner: tokenOwner
         )
+        try reserveIncidentRelays([bRelay, lRelay], now: now)
 
         let auth: [String: Any] = [
             "type": "auth_token", "coreToken": coreToken,
@@ -3744,14 +4710,57 @@ class MentraLive: NSObject, SGCManager {
         ]
         // MainActor queue insertion preserves auth-before-upload order, including all fragments.
         guard sendJson(auth, wakeUp: true, requireAck: true, bridgeLogging: true),
-              sendJson(["type": "upload_incident_logs", "incidentId": incidentId, "apiBaseUrl": base],
+              sendJson(["type": "upload_incident_logs", "incidentId": incidentId],
                        wakeUp: true, requireAck: true, bridgeLogging: true)
         else {
-            bleIncidentLogRelays.removeValue(forKey: bKey)
-            bleIncidentLogRelays.removeValue(forKey: lKey)
+            releaseIncidentRelay(bRelay)
+            releaseIncidentRelay(lRelay)
             throw BluetoothSdkError(code: "incident_dispatch_failed", message: "Could not queue the glasses incident-log request.")
         }
         Bridge.log("LIVE: Queued incidentId to glasses for log upload: \(incidentId) (BLE relay \(bKey), \(lKey))")
+    }
+
+    /// The 16-character relay file names keep only 15 characters of the report id, so two reports
+    /// can share them. A received file goes to the report registered under its name; refuse a
+    /// second report until the owner's Cloud POST is confirmed or its ownership expires.
+    private func reserveIncidentRelays(_ relays: [BleIncidentLogRelayEntry], now: TimeInterval) throws {
+        for relay in relays {
+            if let owner = bleIncidentLogRelays[relay.fileBaseKey],
+               owner.incidentId != relay.incidentId,
+               now - owner.reservedAt < MentraLive.incidentRelayOwnershipSeconds
+            {
+                throw BluetoothSdkError(
+                    code: "incident_relay_busy",
+                    message: "BLE relay \(relay.fileBaseKey) is still owned by report \(owner.incidentId)."
+                )
+            }
+        }
+        for relay in relays {
+            bleIncidentLogRelays[relay.fileBaseKey] = relay
+        }
+    }
+
+    private func releaseIncidentRelay(_ relay: BleIncidentLogRelayEntry) {
+        if bleIncidentLogRelays[relay.fileBaseKey] === relay {
+            bleIncidentLogRelays.removeValue(forKey: relay.fileBaseKey)
+        }
+    }
+
+    func sendBesCrashReported(incidentKey: String, reportId: String) throws {
+        guard incidentLogTransportReady else {
+            throw BluetoothSdkError(code: "glasses_not_connected", message: "Cannot report the BES crash because the glasses BLE link is not ready.")
+        }
+        guard sendJson(["type": "bes_crash_reported", "incidentKey": incidentKey, "reportId": reportId],
+                       wakeUp: true, requireAck: true, bridgeLogging: true)
+        else {
+            throw BluetoothSdkError(code: "bes_crash_dispatch_failed", message: "Could not queue bes_crash_reported to the glasses.")
+        }
+        Bridge.log("LIVE: Queued bes_crash_reported incidentKey=\(incidentKey) reportId=\(reportId)")
+    }
+
+    static func isIncidentRelayFileName(_ fileName: String) -> Bool {
+        guard fileName.count == 16, let first = fileName.first, first == "B" || first == "L" else { return false }
+        return fileName.dropFirst().allSatisfy { ("a" ... "z").contains($0) || ("0" ... "9").contains($0) || $0 == "_" }
     }
 
     private static func incidentBleFileBase(incidentId: String, prefix: Character) -> String {
@@ -3836,6 +4845,25 @@ class MentraLive: NSObject, SGCManager {
         sendJson(json, wakeUp: true)
     }
 
+    func sendTouchGestureDefaultBehaviorEnabled(requestId: String, gesture: TouchGesture, enabled: Bool) throws {
+        guard connectedPeripheral != nil, txCharacteristic != nil else {
+            throw BluetoothSdkError(code: "not_connected", message: "Mentra Live glasses are not connected.")
+        }
+        try sendTouchGestureDefaultCommand(requestId: requestId, gesture: gesture, enabled: enabled)
+    }
+
+    /// Kept separate from readiness admission so tests can replay the real K900 wire exchange.
+    func sendTouchGestureDefaultCommand(requestId: String, gesture: TouchGesture, enabled: Bool) throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "request_id": requestId, "gesture": gesture.rawValue, "enabled": enabled,
+        ])
+        guard let bodyString = String(data: body, encoding: .utf8),
+              sendRawK900Command(["C": "cs_tpdef", "V": 1, "B": bodyString])
+        else {
+            throw BluetoothSdkError(code: "command_send_failed", message: "Could not encode the touch gesture setting.")
+        }
+    }
+
     func sendGalleryServerEnabled(requestId: String, enabled: Bool) {
         sendJson([
             "type": "set_gallery_server_enabled",
@@ -3845,7 +4873,7 @@ class MentraLive: NSObject, SGCManager {
     }
 
     func sendGalleryMode() {
-        let active = DeviceStore.shared.get("bluetooth", "gallery_mode") as! Bool
+        let active = DeviceStore.shared.get("bluetooth", "gallery_mode") as? Bool ?? true
         sendGalleryMode(requestId: nil, active: active)
     }
 
@@ -3906,13 +4934,33 @@ class MentraLive: NSObject, SGCManager {
 
     // MARK: - Message Handlers
 
+    /// A glasses_ready that echoes a readyId answers a phone_ready exchange. The answer to the
+    /// exchange the phone is waiting on, and any answer from a glasses process other than the
+    /// one this link last handled (an asg restart resets for every exchange it first sees),
+    /// followed a transport reset. Any other answer repeats an exchange that process already
+    /// reset for, or one superseded by the pending exchange, whose answer is still to come.
+    private func isRepeatedGlassesReady(readyId: String, sid: String?) -> Bool {
+        readyId != pendingReadyId && sid == readyGlassesSessionId
+    }
+
+    private func resetReadinessExchange() {
+        pendingReadyId = nil
+        readyGlassesSessionId = nil
+    }
+
     private func handleGlassesReady() {
+        pairFlow(
+            "glasses_ready",
+            "id=\(connectedPeripheral?.identifier.uuidString ?? "-") name=\(connectedPeripheral?.name ?? "-") gatt=\(txCharacteristic != nil)"
+        )
         Bridge.log("LIVE: 🎉 Received glasses_ready message - SOC is booted and ready!")
 
         stopReadinessCheckLoop()
         advertiseFilePayloadCapabilityToBes()
         openL2capFileChannel()
         sendBleMtuConfig()
+        // Deferred photos still waited for are asked again: a restart loses what was queued.
+        Bridge.sendTypedMessage("glasses_ready", body: [:])
 
         // Invalidate any version fields from a prior link session so the next version_info
         // cannot leave a stale build number in RN (ASG is source of truth for PackageInfo).
@@ -3935,9 +4983,14 @@ class MentraLive: NSObject, SGCManager {
         // Perform SOC-dependent initialization
         requestBatteryStatus()
         requestWifiStatus()
-        requestVersionInfo()
+        versionInfoRequestSession = UUID()
+        requestVersionInfoUntilAnswered(session: versionInfoRequestSession!, attempt: 0)
         sendCoreTokenToAsgClient()
         sendStoredUserEmailToAsgClient()
+
+        // Finish any BES log upload that was acknowledged to the glasses but not yet confirmed
+        // by Cloud before a previous process ended.
+        resumePersistedBesUploads()
 
         // Send user settings to glasses
         sendUserSettings()
@@ -3964,9 +5017,140 @@ class MentraLive: NSObject, SGCManager {
             }
         }
 
+        // handleDeviceReady promotes the pairing target to the default device. Secure glasses
+        // own a phone only after a BLE bond and announce it with pairing_info; GATT works
+        // unencrypted inside the open window, so readiness alone is not a pairing.
+        let readiness = MentraLiveConnectionAttemptPolicy.readinessAtGlassesReady(
+            explicitPairing: isExplicitPairingAttempt(),
+            selectedCapability: selectedTargetSecureCapability(),
+            securePairingInfoThisSession: pairingInfoSeenThisSession,
+            securePairingConfirmed: securePairingConfirmed
+        )
+        switch readiness {
+        case .ready:
+            markFullyBooted()
+        case .awaitOwnerCommit:
+            Bridge.log("LIVE: glasses_ready before owner commit — waiting for pairing_info")
+            awaitingSecurePairingConfirmation = true
+            armSecurePairingWait()
+        case .awaitPairingInfo:
+            pairFlow("readiness", "capability=unknown action=await_pairing_info waitMs=\(unknownCapabilityPairingInfoWaitMs)")
+            armUnknownCapabilityWait()
+        }
+    }
+
+    private func markFullyBooted() {
+        // A session that reached ready means the glasses still admit this phone. Read the
+        // attempt kind first: setting fullyBooted runs handleDeviceReady, which clears pending.
+        let explicitAttempt = isExplicitPairingAttempt()
+        pairingStore.update("session_ready") { $0.onSessionReady(explicitAttempt: explicitAttempt) }
+        awaitingSecurePairingConfirmation = false
+        cancelSecurePairingWait()
+        cancelUnknownCapabilityWait()
+        armSecureFirmwareRefresh()
+        if !fullyBooted {
+            audioSetup.startPhase(
+                explicitAttempt ? .pairing(autoAudio: pairingInfoAutoAudio) : .reconnect,
+                nowMs: audioSetupNowMs()
+            )
+        }
+        // Publish audioSetup before readiness so the ready update never carries a stale idle.
+        refreshAudioSetup(trigger: "session_ready", sessionReady: true)
         fullyBooted = true
         connected = true
         updateConnectionState(ConnTypes.CONNECTED)
+    }
+
+    /// The selected scan row's capability (`pending_device_secure_pairing_capable`); nil when
+    /// unknown, for example a target re-listed from saved state.
+    private func selectedTargetSecureCapability() -> Bool? {
+        DeviceStore.shared.get("bluetooth", "pending_device_secure_pairing_capable") as? Bool
+    }
+
+    /// Unknown capability: a secure pairing_info within the wait switches to the secure rule,
+    /// none means legacy firmware and the glasses are reported ready.
+    private func armUnknownCapabilityWait() {
+        cancelUnknownCapabilityWait()
+        awaitingPairingInfoForUnknownCapability = true
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.awaitingPairingInfoForUnknownCapability else { return }
+            self.unknownCapabilityWaitWorkItem = nil
+            self.awaitingPairingInfoForUnknownCapability = false
+            self.pairFlow("readiness", "capability=unknown pairing_info=none action=ready_legacy")
+            self.markFullyBooted()
+        }
+        unknownCapabilityWaitWorkItem = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + .milliseconds(max(unknownCapabilityPairingInfoWaitMs, 0)),
+            execute: work
+        )
+    }
+
+    private func cancelUnknownCapabilityWait() {
+        awaitingPairingInfoForUnknownCapability = false
+        unknownCapabilityWaitWorkItem?.cancel()
+        unknownCapabilityWaitWorkItem = nil
+    }
+
+    /// `mentra_live_secure_firmware` follows the current glasses: a ready session that gets no
+    /// pairing_info runs legacy firmware (for example after a rollback).
+    private func armSecureFirmwareRefresh() {
+        guard secureFirmwareRefreshWorkItem == nil, !pairingInfoSeenThisSession else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.secureFirmwareRefreshWorkItem = nil
+            guard !self.pairingInfoSeenThisSession else { return }
+            self.pairFlow("secure_firmware", "pairing_info=none afterMs=\(self.secureFirmwareRefreshMs) secure=false")
+            self.rememberSecureFirmware(false)
+        }
+        secureFirmwareRefreshWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(max(secureFirmwareRefreshMs, 0)), execute: work)
+    }
+
+    private func cancelSecureFirmwareRefresh() {
+        secureFirmwareRefreshWorkItem?.cancel()
+        secureFirmwareRefreshWorkItem = nil
+    }
+
+    /// Bond confirmation has to arrive on its own. A dismissed pairing sheet, or a bond that
+    /// never finishes, must fail the attempt instead of leaving the loading screen up.
+    private func armSecurePairingWait() {
+        cancelSecurePairingWait()
+        // Every parked secure readiness gets this deadline, so the pair can never hang.
+        guard MentraLiveConnectionAttemptPolicy.shouldRunSecurePairingWait(
+            explicitPairing: isExplicitPairingAttempt(),
+            securePairingTarget: isSecurePairingTarget()
+        ) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.awaitingSecurePairingConfirmation, self.isExplicitPairingAttempt(),
+                  !self.securePairingConfirmed
+            else { return }
+            self.awaitingSecurePairingConfirmation = false
+            Bridge.log("LIVE: secure pairing bond wait expired")
+            Bridge.sendPairFailureEvent("errors:pairingCouldNotStart")
+        }
+        securePairingWaitWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 40, execute: work)
+    }
+
+    private func cancelSecurePairingWait() {
+        securePairingWaitWorkItem?.cancel()
+        securePairingWaitWorkItem = nil
+    }
+
+    private func isSecurePairingTarget() -> Bool {
+        MentraLiveConnectionAttemptPolicy.isSecurePairingTarget(
+            selectedCapability: selectedTargetSecureCapability(),
+            securePairingInfoThisSession: pairingInfoSeenThisSession
+        )
+    }
+
+    /// The user is pairing from the scan screen rather than reconnecting a saved owner.
+    private func isExplicitPairingAttempt() -> Bool {
+        let pendingName = DeviceStore.shared.get("bluetooth", "pending_device_name") as? String ?? ""
+        let pendingAddress = DeviceStore.shared.get("bluetooth", "pending_device_address") as? String ?? ""
+        return manualDiscoveryActive || !pendingName.isEmpty || !pendingAddress.isEmpty
     }
 
     private func handleWifiScanResult(_ json: [String: Any]) {
@@ -4005,6 +5189,7 @@ class MentraLive: NSObject, SGCManager {
         DeviceStore.shared.apply("glasses", "otaVersionUrl", otaVersionUrl)
         DeviceStore.shared.apply("glasses", "firmwareVersion", firmwareVersion)
         if let bluetoothMacAddress {
+            recordWifiAdbPeerIdentity(bluetoothMacAddress)
             DeviceStore.shared.apply("glasses", "bluetoothMacAddress", bluetoothMacAddress)
         }
         if let serialNumber {
@@ -4084,19 +5269,15 @@ class MentraLive: NSObject, SGCManager {
         let bleImgId = json["bleImgId"] as? String ?? ""
         let requestId = json["requestId"] as? String ?? ""
         let compressionDurationMs = json["compressionDurationMs"] as? Int64 ?? 0
-        if json["thumbnail"] as? Bool == true, !bleImgId.isEmpty, !requestId.isEmpty {
-            guard blePhotoTransfers.values.contains(where: {
-                !$0.isThumbnail && $0.requestId == requestId && bleImgId == "T" + $0.bleImgId.dropFirst()
-            }) else {
-                Bridge.log("LIVE: Ignoring thumbnail for an unknown photo request")
-                return
-            }
-            // Preserve any packets already received when the ready message is repeated.
-            if blePhotoTransfers[bleImgId] == nil {
-                var transfer = BlePhotoTransfer(bleImgId: bleImgId, requestId: requestId, webhookUrl: "")
-                transfer.isThumbnail = true
-                blePhotoTransfers[bleImgId] = transfer
-            }
+        if json["deferred"] as? Bool == true, !bleImgId.isEmpty, !requestId.isEmpty, blePhotoTransfers[bleImgId] == nil {
+            // A deferred photo's preview or full photo: the glasses name the file, and a restart or
+            // reconnect since the request doesn't matter. A repeated ready message keeps the packets.
+            var transfer = BlePhotoTransfer(bleImgId: bleImgId, requestId: requestId, webhookUrl: "")
+            transfer.preview = json["preview"] as? Bool == true
+            transfer.localFile = !transfer.preview
+            transfer.previewWidth = (json["width"] as? NSNumber)?.intValue
+            transfer.previewHeight = (json["height"] as? NSNumber)?.intValue
+            blePhotoTransfers[bleImgId] = transfer
         }
 
         Bridge.log(
@@ -4412,6 +5593,15 @@ class MentraLive: NSObject, SGCManager {
                 if sess.isComplete {
                     Bridge.log("LIVE: 📦 File transfer complete: \(packetInfo.fileName)")
 
+                    if Self.isIncidentRelayFileName(packetInfo.fileName) {
+                        // No relay registered (e.g. the app restarted mid-relay): nothing reached
+                        // Cloud, so success would make the glasses mark the incident uploaded.
+                        Bridge.log("LIVE: Incident log relay without a registered report: \(packetInfo.fileName)")
+                        sendTransferCompleteConfirmation(fileName: packetInfo.fileName, success: false)
+                        activeFileTransfers.removeValue(forKey: packetInfo.fileName)
+                        return
+                    }
+
                     if let fileData = sess.assembleFile() {
                         saveReceivedFile(
                             fileName: packetInfo.fileName, fileData: fileData,
@@ -4513,23 +5703,260 @@ class MentraLive: NSObject, SGCManager {
         ]
     }
 
-    private func uploadBleIncidentLogRelay(
+    func uploadBleIncidentLogRelay(
         relay: BleIncidentLogRelayEntry, fileName: String, data: Data
     ) {
-        let token = DeviceStore.shared.get("bluetooth", "core_token") as? String ?? ""
-        guard !token.isEmpty else {
-            sendTransferCompleteConfirmation(fileName: fileName, success: false)
-            if let existing = bleIncidentLogRelays[relay.fileBaseKey] {
-                existing.session = nil
-            }
+        // A different report now owns this name, so saving or confirming here would mark
+        // its file done. Drop the stale completion before it touches Cloud or the glasses.
+        if let owner = bleIncidentLogRelays[relay.fileBaseKey], owner.incidentId != relay.incidentId {
+            Bridge.log("LIVE: Dropping stale incident relay callback for \(relay.fileBaseKey)")
             return
         }
+        if relay.kind == .firmware {
+            saveBesUntilMtkArrives(relay: relay, fileName: fileName, data: data)
+            return
+        }
+        postIncidentLog(relay: relay, fileName: fileName, data: data, attemptsLeft: 0) { success, _ in
+            self.finishMtkUpload(relay: relay, fileName: fileName, success: success)
+        }
+    }
 
-        guard var components = URLComponents(string: relay.apiBaseUrl) else {
+    /// The glasses send the BES file first, then wait for transfer_complete before the MTK file.
+    /// Keep the BES bytes on the phone and accept the transfer immediately so the MTK log can
+    /// arrive and be uploaded first. The BES upload follows that POST.
+    private func saveBesUntilMtkArrives(
+        relay: BleIncidentLogRelayEntry, fileName: String, data: Data
+    ) {
+        let held = HeldBesLog(
+            relay: relay, fileName: fileName, data: data, savedAt: incidentRelayClock()
+        )
+        // The glasses drop their copy once they see this confirmation, so persist the bytes
+        // before acknowledging ownership. A process death or destroy() during the hold/upload
+        // then resumes from disk instead of stranding an already-acknowledged incident. With no
+        // durable copy, the glasses keep theirs and retry.
+        guard persistHeldBes(held) else {
+            relay.session = nil
             sendTransferCompleteConfirmation(fileName: fileName, success: false)
+            return
+        }
+        heldBesLogs[relay.incidentId]?.flush?.cancel()
+        let flush = DispatchWorkItem { [weak self] in
+            self?.flushHeldBesIfMtkMissing(relay.incidentId)
+        }
+        held.flush = flush
+        heldBesLogs[relay.incidentId] = held
+        DispatchQueue.main.asyncAfter(deadline: .now() + besHoldSeconds, execute: flush)
+        sendTransferCompleteConfirmation(fileName: fileName, success: true)
+        Bridge.log("LIVE: Saved BES log until the MTK log is uploaded: \(relay.incidentId)")
+    }
+
+    private func mtkTransferInProgress(_ incidentId: String) -> Bool {
+        for relay in bleIncidentLogRelays.values {
+            if relay.incidentId != incidentId || relay.kind != .logcat { continue }
+            guard let session = relay.session else { return false }
+            return !session.isComplete
+        }
+        return false
+    }
+
+    private func flushHeldBesIfMtkMissing(_ incidentId: String) {
+        guard let held = heldBesLogs[incidentId], !held.uploadStarted else { return }
+        if incidentRelayClock() - held.savedAt < besMtkWaitMaxSeconds, mtkTransferInProgress(incidentId) {
+            let again = DispatchWorkItem { [weak self] in
+                self?.flushHeldBesIfMtkMissing(incidentId)
+            }
+            held.flush = again
+            DispatchQueue.main.asyncAfter(deadline: .now() + besHoldSeconds, execute: again)
+            return
+        }
+        startHeldBesUpload(incidentId)
+    }
+
+    private func finishMtkUpload(
+        relay: BleIncidentLogRelayEntry, fileName: String, success: Bool
+    ) {
+        if !success {
+            // Keep the saved BES bytes. The glasses retry the MTK file; it is uploaded first.
             if let existing = bleIncidentLogRelays[relay.fileBaseKey] {
                 existing.session = nil
             }
+            sendTransferCompleteConfirmation(fileName: fileName, success: false)
+            return
+        }
+        sendTransferCompleteConfirmation(fileName: fileName, success: true)
+        // Release only after the glasses' confirmation is queued, so a report that reuses
+        // this name is ordered behind the owner's completion.
+        releaseIncidentRelay(relay)
+        startHeldBesUpload(relay.incidentId)
+    }
+
+    private func startHeldBesUpload(_ incidentId: String) {
+        guard let held = heldBesLogs[incidentId], !held.uploadStarted else { return }
+        held.uploadStarted = true
+        held.flush?.cancel()
+        held.flush = nil
+        // transfer_complete already told the glasses this file arrived, so they will not resend
+        // it. Retry a failed Cloud POST on the phone.
+        postIncidentLog(
+            relay: held.relay, fileName: held.fileName, data: held.data, attemptsLeft: 1
+        ) { success, status in
+            let rejected = MentraLive.isPermanentIncidentRejection(status)
+            if rejected {
+                Bridge.log("LIVE: Cloud refused the BES log for \(incidentId): HTTP \(status ?? 0)")
+            }
+            if success || rejected {
+                if self.heldBesLogs[incidentId] === held {
+                    self.heldBesLogs.removeValue(forKey: incidentId)
+                }
+                self.releaseIncidentRelay(held.relay)
+                self.deletePersistedBes(incidentId)
+            } else {
+                Bridge.log("LIVE: BES log upload failed after the MTK log for \(incidentId)")
+                // The flush timer is gone and the MTK relay is released, so nothing else will
+                // retry this acknowledged artifact. Keep the durable copy and schedule another
+                // attempt until Cloud confirms it.
+                held.uploadStarted = false
+                let retry = DispatchWorkItem { [weak self] in
+                    self?.startHeldBesUpload(incidentId)
+                }
+                held.flush = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.besRetrySeconds, execute: retry)
+            }
+        }
+    }
+
+    private func besHeldDir() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        let dir = base.appendingPathComponent(besHeldDirName, isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            } catch {
+                Bridge.log("LIVE: Failed to create held BES directory: \(error)")
+                return nil
+            }
+        }
+        return dir
+    }
+
+    private func besHeldFileURL(_ incidentId: String) -> URL? {
+        let safe = incidentId.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" ? $0 : "_" }
+        return besHeldDir()?.appendingPathComponent(String(safe) + ".json")
+    }
+
+    /// Durably store a held BES log so its Cloud POST can survive process death or destroy().
+    private func persistHeldBes(_ held: HeldBesLog) -> Bool {
+        guard let url = besHeldFileURL(held.relay.incidentId) else { return false }
+        let record: [String: Any] = [
+            "incidentId": held.relay.incidentId,
+            "fileBaseKey": held.relay.fileBaseKey,
+            "apiBaseUrl": held.relay.apiBaseUrl,
+            "tokenOwner": held.relay.tokenOwner ?? NSNull(),
+            "fileName": held.fileName,
+            "bytesBase64": held.data.base64EncodedString(),
+        ]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: record)
+            // Write atomically so a reader never observes a partially written record.
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            Bridge.log("LIVE: Failed to persist held BES log for \(held.relay.incidentId): \(error)")
+            return false
+        }
+    }
+
+    private func deletePersistedBes(_ incidentId: String) {
+        guard let url = besHeldFileURL(incidentId) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Re-POST any BES logs that were acknowledged to the glasses but whose Cloud upload never
+    /// confirmed before the previous process ended. The glasses no longer hold these, so the
+    /// phone is the only source; keep retrying until Cloud accepts each one.
+    func resumePersistedBesUploads() {
+        guard !isKilled, let dir = besHeldDir() else { return }
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        let tracked = Set(heldBesLogs.values.compactMap { besHeldFileURL($0.relay.incidentId)?.lastPathComponent })
+        for file in files where file.pathExtension == "json" && !tracked.contains(file.lastPathComponent) {
+            guard resumingBesFiles.insert(file.lastPathComponent).inserted else { continue }
+            resumePersistedBesFile(file)
+        }
+    }
+
+    private func resumePersistedBesFile(_ file: URL) {
+        guard !isKilled else {
+            resumingBesFiles.remove(file.lastPathComponent)
+            return
+        }
+        guard
+            let data = try? Data(contentsOf: file),
+            let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let incidentId = record["incidentId"] as? String, !incidentId.isEmpty,
+            let apiBaseUrl = record["apiBaseUrl"] as? String, !apiBaseUrl.isEmpty,
+            let base64 = record["bytesBase64"] as? String,
+            let bytes = Data(base64Encoded: base64)
+        else {
+            Bridge.log("LIVE: Dropping unreadable persisted BES log: \(file.lastPathComponent)")
+            try? FileManager.default.removeItem(at: file)
+            resumingBesFiles.remove(file.lastPathComponent)
+            return
+        }
+        let fileName = record["fileName"] as? String ?? file.lastPathComponent
+        // A resume is a pure phone→Cloud POST; use an empty relay key so it can never be
+        // mistaken for (or dropped by) a live incident relay's ownership guard.
+        let relay = BleIncidentLogRelayEntry(
+            fileBaseKey: "", incidentId: incidentId, apiBaseUrl: apiBaseUrl, kind: .firmware,
+            reservedAt: incidentRelayClock(), tokenOwner: record["tokenOwner"] as? String
+        )
+        postIncidentLog(relay: relay, fileName: fileName, data: bytes, attemptsLeft: 1) { [weak self] success, status in
+            guard let self else { return }
+            if success || MentraLive.isPermanentIncidentRejection(status) {
+                Bridge.log("LIVE: Resumed BES log upload finished for \(incidentId): HTTP \(status ?? 0)")
+                try? FileManager.default.removeItem(at: file)
+                self.resumingBesFiles.remove(file.lastPathComponent)
+            } else if !self.isKilled {
+                Bridge.log("LIVE: Resumed BES log upload failed for \(incidentId)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.besRetrySeconds) { [weak self] in
+                    self?.resumePersistedBesFile(file)
+                }
+            }
+        }
+    }
+
+    /// Who a Core access token speaks for, or nil if it isn't a readable token.
+    static func coreTokenOwner(_ token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return "\(claims["iss"] as? String ?? "")|\(claims["sub"] as? String ?? "")"
+    }
+
+    /// Cloud will refuse these bytes every time: missing report, invalid, conflicting or oversized body.
+    static func isPermanentIncidentRejection(_ status: Int?) -> Bool {
+        guard let status else { return false }
+        return [400, 404, 409, 410, 413, 422].contains(status)
+    }
+
+    private func postIncidentLog(
+        relay: BleIncidentLogRelayEntry,
+        fileName: String,
+        data: Data,
+        attemptsLeft: Int,
+        completion: @escaping (Bool, Int?) -> Void
+    ) {
+        let token = DeviceStore.shared.get("bluetooth", "core_token") as? String ?? ""
+        // After a sign-out or Core switch, the current token must not reach the report's Core.
+        guard !token.isEmpty,
+              MentraLive.coreTokenOwner(token) == relay.tokenOwner,
+              var components = URLComponents(string: relay.apiBaseUrl)
+        else {
+            DispatchQueue.main.async { completion(false, nil) }
             return
         }
         let basePath = components.path.hasSuffix("/")
@@ -4537,10 +5964,7 @@ class MentraLive: NSObject, SGCManager {
             : components.path
         components.path = basePath + "/api/client/reports/\(relay.incidentId)/artifacts"
         guard let url = components.url else {
-            sendTransferCompleteConfirmation(fileName: fileName, success: false)
-            if let existing = bleIncidentLogRelays[relay.fileBaseKey] {
-                existing.session = nil
-            }
+            DispatchQueue.main.async { completion(false, nil) }
             return
         }
 
@@ -4564,28 +5988,42 @@ class MentraLive: NSObject, SGCManager {
                 statusCode = nil
             }
             DispatchQueue.main.async {
+                if let owner = self.bleIncidentLogRelays[relay.fileBaseKey],
+                   owner.incidentId != relay.incidentId
+                {
+                    Bridge.log("LIVE: Dropping stale incident relay callback for \(relay.fileBaseKey)")
+                    return
+                }
                 if ok {
                     Bridge.log("LIVE: ✅ Incident log BLE relay uploaded (\(relay.kind))")
-                    self.bleIncidentLogRelays.removeValue(forKey: relay.fileBaseKey)
-                } else if let existing = self.bleIncidentLogRelays[relay.fileBaseKey] {
-                    // Keep relay entry for glasses retry after transfer_complete:false.
-                    existing.session = nil
+                    completion(true, statusCode)
+                } else if attemptsLeft > 0, !MentraLive.isPermanentIncidentRejection(statusCode) {
+                    self.postIncidentLog(
+                        relay: relay, fileName: fileName, data: data, attemptsLeft: attemptsLeft - 1,
+                        completion: completion
+                    )
+                } else {
+                    Bridge.log(
+                        "LIVE: ❌ Incident log BLE relay upload failed (\(relay.kind)) status=\(statusCode.map(String.init) ?? "none")"
+                    )
+                    completion(false, statusCode)
                 }
-                self.sendTransferCompleteConfirmation(fileName: fileName, success: ok)
             }
         }.resume()
     }
 
     private func processAndUploadBlePhoto(_ transfer: BlePhotoTransfer, imageData: Data) {
-        if transfer.isThumbnail {
-            Bridge.sendPhotoStatus([
-                "type": "photo_status",
-                "requestId": transfer.requestId,
-                "status": "thumbnail_received",
-                "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
-                "thumbnailUrl": "data:image/jpeg;base64," + imageData.base64EncodedString(),
-                "fileSizeBytes": imageData.count,
-            ])
+        if transfer.preview {
+            let preview = PhotoPreview(
+                url: "data:image/jpeg;base64," + imageData.base64EncodedString(),
+                width: transfer.previewWidth,
+                height: transfer.previewHeight
+            )
+            Bridge.sendTypedMessage("photo_preview", body: preview.values.merging(["requestId": transfer.requestId]) { $1 })
+            return
+        }
+        if transfer.localFile {
+            saveBlePhotoOnPhone(transfer, imageData: imageData)
             return
         }
         Bridge.log("LIVE: Processing BLE photo for upload. RequestId: \(transfer.requestId)")
@@ -4604,6 +6042,38 @@ class MentraLive: NSObject, SGCManager {
                 requestId: requestId,
                 errorCode: "PHONE_UPLOAD_FAILED",
                 errorMessage: "BLE photo upload failed: \(error)"
+            )
+        }
+    }
+
+    /// Stand-in upload target the glasses are given for a local photo. Never contacted.
+    private static let localPhotoTarget = "phone://local-photo"
+
+    /// Keep a BLE photo on the phone as a JPEG file and answer the request with its file URL.
+    private func saveBlePhotoOnPhone(_ transfer: BlePhotoTransfer, imageData: Data) {
+        Bridge.log("LIVE: Saving BLE photo on the phone. RequestId: \(transfer.requestId)")
+        // The caller moves each file out of this cache folder.
+        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("mentra_local_photos", isDirectory: true)
+        BlePhotoUploadService.processAndSavePhoto(
+            imageData: imageData, requestId: transfer.requestId, directory: directory
+        ) { requestId, file, byteCount in
+            Bridge.sendPhotoResponse([
+                "type": "photo_response",
+                "state": "success",
+                "success": true,
+                "requestId": requestId,
+                "uploadUrl": "",
+                "photoUrl": file.absoluteString,
+                "contentType": "image/jpeg",
+                "fileSizeBytes": byteCount,
+                "timestamp": Int(Date().timeIntervalSince1970 * 1000),
+            ])
+        } onError: { requestId, error in
+            Bridge.sendPhotoError(
+                requestId: requestId,
+                errorCode: "PHONE_SAVE_FAILED",
+                errorMessage: "Could not save the photo on the phone: \(error)"
             )
         }
     }
@@ -4687,10 +6157,17 @@ class MentraLive: NSObject, SGCManager {
     }
 
     func queueSend(_ data: Data, id: String, trace: BleWriteTrace?) {
+        enqueueWrite(data, id: id, trace: trace, wireEpoch: nil)
+    }
+
+    private func enqueueWrite(_ data: Data, id: String, trace: BleWriteTrace?, wireEpoch: Int?) {
+        if let admission = wifiAdbAdmission {
+            guard currentWifiAdbAdmission(admission) else { admission.refused = true; return }
+            admission.queued += 1
+        }
         let significantQueueSize = SIGNIFICANT_BLE_TRACE_QUEUE_SIZE
         // Insert synchronously on MainActor so fragments and dependent commands retain call order.
-        let generation = wireSessionGeneration
-        let queueSize = commandQueue.enqueue(PendingMessage(data: data, id: id, retries: 0, trace: trace, generation: generation))
+        let queueSize = commandQueue.enqueue(PendingMessage(data: data, id: id, retries: 0, trace: trace, wireEpoch: wireEpoch))
         if trace != nil, queueSize >= significantQueueSize {
             logBleChunkTrace("queued", trace, extra: [
                 "queueSizeAfterAdd": queueSize,
@@ -4791,7 +6268,8 @@ class MentraLive: NSObject, SGCManager {
             }
         }
 
-        BleTraceLogger.logMap(direction: "phone_to_glasses", layer: layer, type: trace.commandType, payload: payload)
+        BleTraceLogger.logMap(direction: "phone_to_glasses", layer: layer, type: trace.commandType, payload: payload,
+                              forwardToBridge: wifiAdbAdmission == nil)
     }
 
     private func bleTraceWarningReason(stage: String, extra: [String: Any?]) -> String? {
@@ -4917,7 +6395,7 @@ class MentraLive: NSObject, SGCManager {
         Bridge.log("LIVE: Sending BLE wire v2 handshake")
         wireHandshakeQueued = true
         wireHandshakeSentGeneration = wireSessionGeneration
-        queueSend(packed, id: "-1")
+        enqueueWrite(packed, id: "-1", trace: nil, wireEpoch: wireSessionGeneration)
         // The handshake and its reply are fire-and-forget binary frames with no ACK
         // tracking; if either is lost, wireHandshakeQueued would block every future
         // attempt and the session would silently stay on the legacy string wire.
@@ -4994,7 +6472,8 @@ class MentraLive: NSObject, SGCManager {
             wireBytes: data.count,
             packetCount: Int(info.fragCount),
             protocolVersion: BleWireProtocol.protocolV2,
-            direction: "glasses_to_phone"
+            direction: "glasses_to_phone",
+            bridgeLogging: !BleTraceLogger.isQuietJson(jsonString)
         )
         processJsonMessage(jsonString)
     }
@@ -5088,9 +6567,10 @@ class MentraLive: NSObject, SGCManager {
         return true
     }
 
+    /// Sends with wakeup as `GlassesWakeRule` decides for the message.
     func sendJson(
         _ jsonOriginal: [String: Any],
-        wakeUp: Bool = false,
+        wakeUp: Bool = true,
         requireAck: Bool = true
     ) {
         sendJson(jsonOriginal, wakeUp: wakeUp, requireAck: requireAck, bridgeLogging: true)
@@ -5098,10 +6578,11 @@ class MentraLive: NSObject, SGCManager {
 
     @discardableResult private func sendJson(
         _ jsonOriginal: [String: Any],
-        wakeUp: Bool,
+        wakeUp wakeRequested: Bool,
         requireAck: Bool,
         bridgeLogging: Bool
     ) -> Bool {
+        let wakeUp = wakeRequested && GlassesWakeRule.wakes(jsonOriginal)
         do {
             var json = jsonOriginal
             var messageId: Int64 = -1
@@ -5121,7 +6602,8 @@ class MentraLive: NSObject, SGCManager {
                     direction: "phone_to_glasses",
                     layer: "sdk_ble_command",
                     payload: json,
-                    bytes: jsonData.count
+                    bytes: jsonData.count,
+                    forwardToBridge: bridgeLogging
                 )
 
                 if useBinaryWireProtocol, isNewVersion {
@@ -5270,6 +6752,35 @@ class MentraLive: NSObject, SGCManager {
 
     func requestVersionInfo() {
         requestVersionInfo(requestId: nil)
+    }
+
+    /// The glasses_ready that asked for version_info; nil once it is answered or the link drops.
+    private var versionInfoRequestSession: UUID?
+
+    /// Asks for version_info until it arrives. Until then the phone can't know whether the service
+    /// app ACKs messages, so this request has no ACK to retry on: its answer is the ACK.
+    private func requestVersionInfoUntilAnswered(session: UUID, attempt: Int) {
+        // The first request goes out as glasses_ready asks for it, before readiness is published;
+        // follow-ups stop once this session's version_info arrives (which clears the session).
+        if attempt > 0 {
+            guard versionInfoRequestSession == session, connectionState == ConnTypes.CONNECTED else { return }
+        }
+        if attempt > 3 {
+            reportDeliveryFailed(commandType: "request_version", messageId: nil, reason: "no_version_info")
+            return
+        }
+        requestVersionInfo()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.requestVersionInfoUntilAnswered(session: session, attempt: attempt + 1)
+        }
+    }
+
+    /// A message that never reached the glasses: the SDK's delegate hears it, not only the log.
+    private func reportDeliveryFailed(commandType: String, messageId: Int64?, reason: String) {
+        Bridge.log("LIVE: ❌ \(commandType)\(messageId.map { " (mId \($0))" } ?? "") not delivered: \(reason)")
+        var body: [String: Any] = ["commandType": commandType, "reason": reason]
+        if let messageId { body["mId"] = messageId }
+        Bridge.sendTypedMessage("message_delivery_failed", body: body)
     }
 
     func requestVersionInfo(requestId: String?) {
@@ -5552,12 +7063,13 @@ class MentraLive: NSObject, SGCManager {
         emitWifiStatusChange(error: error)
     }
 
-    private func updateHotspotStatus(enabled: Bool, ssid: String, password: String, ip: String) {
+    private func updateHotspotStatus(enabled: Bool, ssid: String, password: String, ip: String, frequency: Int) {
         Bridge.log("LIVE: 🔥 Updating hotspot status - enabled: \(enabled), ssid: \(ssid)")
         DeviceStore.shared.apply("glasses", "hotspotEnabled", enabled)
         DeviceStore.shared.apply("glasses", "hotspotSsid", ssid)
         DeviceStore.shared.apply("glasses", "hotspotPassword", password)
         DeviceStore.shared.apply("glasses", "hotspotGatewayIp", ip) // This is the gateway IP from glasses
+        DeviceStore.shared.apply("glasses", "hotspotFrequency", frequency)
         emitHotspotStatusChange()
     }
 
@@ -5733,11 +7245,14 @@ class MentraLive: NSObject, SGCManager {
     private var readinessCheckDispatchTimer: DispatchSourceTimer?
 
     private func startReadinessCheckLoop() {
-        Bridge.log("LIVE: startReadinessCheckLoop()")
+        pairFlow(
+            "readiness",
+            "start gatt=\(txCharacteristic != nil) id=\(connectedPeripheral?.identifier.uuidString ?? "-") name=\(connectedPeripheral?.name ?? "-")"
+        )
         stopReadinessCheckLoop()
 
         readinessCheckCounter = 0
-        fullyBooted = false
+        clearPhysicalReadiness()
         connected = false
         glassesSessionId = nil
         streamControlVersion = 0
@@ -5753,17 +7268,25 @@ class MentraLive: NSObject, SGCManager {
             guard let self else { return }
 
             self.readinessCheckCounter += 1
+            let gattReady = self.txCharacteristic != nil
+            if self.readinessCheckCounter == 1 || self.readinessCheckCounter % 4 == 0 {
+                self.pairFlow(
+                    "readiness",
+                    "n=\(self.readinessCheckCounter) gatt=\(gattReady) id=\(self.connectedPeripheral?.identifier.uuidString ?? "-")"
+                )
+            }
             Bridge.log(
-                "LIVE: 🔄 Readiness check #\(self.readinessCheckCounter): waiting for glasses SOC to boot"
+                "LIVE: 🔄 Readiness check #\(self.readinessCheckCounter): waiting for glasses SOC to boot gatt=\(gattReady)"
             )
             // requestReadyK900()
 
-            let readyMsg: [String: Any] = [
-                "type": "phone_ready",
-                "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
-            ]
-            // Send it through our data channel
-            sendJson(readyMsg, wakeUp: true)
+            // The timer fires on bluetoothQueue; the pending readiness exchange is main-actor state.
+            // A tick queued just before glasses_ready stopped the loop must not start a new exchange.
+            let check = self.readinessCheckCounter
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.readinessCheckDispatchTimer != nil else { return }
+                self.sendPhoneReady(reason: "readiness check #\(check)")
+            }
         }
 
         readinessCheckDispatchTimer!.resume()
@@ -5785,8 +7308,15 @@ class MentraLive: NSObject, SGCManager {
     }
 
     private func stopReadinessCheckLoop() {
+        let wasRunning = readinessCheckDispatchTimer != nil
         readinessCheckDispatchTimer?.cancel()
         readinessCheckDispatchTimer = nil
+        if wasRunning {
+            pairFlow(
+                "readiness",
+                "stop n=\(readinessCheckCounter) gatt=\(txCharacteristic != nil) id=\(connectedPeripheral?.identifier.uuidString ?? "-")"
+            )
+        }
         Bridge.log("LIVE: 🔄 Stopped glasses SOC readiness check loop")
     }
 
@@ -5798,12 +7328,19 @@ class MentraLive: NSObject, SGCManager {
             guard let self else { return }
 
             if self.isConnecting, self.connectionState != ConnTypes.CONNECTED {
+                self.pairFlow(
+                    "connect_timeout",
+                    "id=\(self.connectedPeripheral?.identifier.uuidString ?? "-") name=\(self.connectedPeripheral?.name ?? "-") state=\(self.connectionState)"
+                )
                 Bridge.log("LIVE: Connection timeout - closing GATT connection")
                 self.isConnecting = false
 
                 if let peripheral = self.connectedPeripheral {
                     self.centralManager?.cancelPeripheralConnection(peripheral)
                 }
+                // Released, so the reconnect below starts afresh and the cancel's late callback is ignored.
+                self.connectedPeripheral = nil
+                self.connectingPeripheral = nil
 
                 self.handleReconnection()
             }
@@ -5832,7 +7369,7 @@ class MentraLive: NSObject, SGCManager {
     /// promotes it to the default device. Re-emit only that explicit pending target; an
     /// established owner's connected glasses have no pending identity and remain hidden.
     private func emitConnectedPendingDeviceForPairingScan() {
-        guard manualDiscoveryActive, !pairingYieldActive, let peripheral = connectedPeripheral,
+        guard manualDiscoveryActive, let peripheral = connectedPeripheral,
               let name = peripheral.name,
               MentraLivePendingPairingTarget.shouldRecover(
                   isConnected: peripheral.state == .connected,
@@ -5858,17 +7395,43 @@ class MentraLive: NSObject, SGCManager {
         )
     }
 
+    private func discoveredAdvertisementName(
+        _ peripheral: CBPeripheral,
+        advertisementData: [String: Any]
+    ) -> String? {
+        if let name = peripheral.name, !name.isEmpty { return name }
+        if let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String, !name.isEmpty {
+            return name
+        }
+        return nil
+    }
+
+    /// Returns true when this advertisement changed the row the scan screen is showing.
+    @discardableResult
     private func cacheAdvPairing(
         _ name: String,
         pairingMode: Bool,
         pairingCode: String?,
         securePairingCapable: Bool
-    ) {
-        discoveredAdvPairing[name] = CachedAdvPairing(
+    ) -> Bool {
+        let next = CachedAdvPairing(
             pairingMode: pairingMode,
             pairingCode: pairingCode,
             securePairingCapable: securePairingCapable
         )
+        if discoveredAdvPairing[name] == next {
+            return false
+        }
+        discoveredAdvPairing[name] = next
+        return true
+    }
+
+    /// Drops glasses that are not in pairing mode from the search results, once per change, so the
+    /// next pairable advertisement lists them again.
+    private func unlistNotPairable(_ name: String) {
+        if cacheAdvPairing(name, pairingMode: false, pairingCode: nil, securePairingCapable: true) {
+            Bridge.removeDiscoveredDevice("Mentra Live", name)
+        }
     }
 
     private func emitDiscoveredDeviceFromCache(
@@ -5931,7 +7494,8 @@ class MentraLive: NSObject, SGCManager {
             enabled: hotspotEnabled,
             ssid: hotspotSsid,
             password: hotspotPassword,
-            localIp: hotspotGatewayIp
+            localIp: hotspotGatewayIp,
+            frequency: hotspotFrequency
         ) else {
             return
         }
@@ -5982,16 +7546,21 @@ class MentraLive: NSObject, SGCManager {
         Bridge.sendVersionInfo(eventBody)
     }
 
-    private func emitKeepAliveAck(_ json: [String: Any]) {
-        Bridge.sendTypedMessage("keep_alive_ack", body: json)
-    }
-
     // MARK: - Cleanup
 
     private func destroy() {
-        Bridge.log("Destroying MentraLiveManager")
+        pairFlow(
+            "destroy",
+            "name=\(connectedPeripheral?.name ?? "-") id=\(connectedPeripheral?.identifier.uuidString ?? "-") scanning=\(isScanning)"
+        )
 
         isKilled = true
+        for held in heldBesLogs.values {
+            held.flush?.cancel()
+        }
+        heldBesLogs.removeAll()
+        // The pairing state outlives the manager; only its timer belongs to this instance.
+        cancelPairingPauseTimer()
         unpairFlushWorkItem?.cancel()
         unpairFlushWorkItem = nil
         unpairFlushPending = false
@@ -6009,6 +7578,7 @@ class MentraLive: NSObject, SGCManager {
         // Stop all timers
         stopAllTimers()
         resetWireNegotiationState()
+        resetReadinessExchange()
         commandQueue.removeAll() // stale writes die with the session
         closeL2capFileChannel()
 
@@ -6018,8 +7588,8 @@ class MentraLive: NSObject, SGCManager {
             centralManager?.cancelPeripheralConnection(peripheral)
         }
 
+        clearPhysicalReadiness()
         DeviceStore.shared.apply("glasses", "connected", false)
-        DeviceStore.shared.apply("glasses", "fullyBooted", false)
         DeviceStore.shared.apply("glasses", "wifiConnected", false)
         DeviceStore.shared.apply("glasses", "wifiSsid", "")
         DeviceStore.shared.apply("glasses", "wifiLocalIp", "")
@@ -6027,6 +7597,7 @@ class MentraLive: NSObject, SGCManager {
         DeviceStore.shared.apply("glasses", "hotspotSsid", "")
         DeviceStore.shared.apply("glasses", "hotspotPassword", "")
         DeviceStore.shared.apply("glasses", "hotspotGatewayIp", "")
+        DeviceStore.shared.apply("glasses", "hotspotFrequency", 0)
 
         connectedPeripheral = nil
         discoveredPeripherals.removeAll()
@@ -6035,6 +7606,92 @@ class MentraLive: NSObject, SGCManager {
         centralManager = nil
 
         updateConnectionState(ConnTypes.DISCONNECTED)
+        resetSecurePairingSession()
+        stopObservingAudioSetupInputs()
+    }
+}
+
+// MARK: - Audio setup
+
+extension MentraLive {
+    nonisolated static func monotonicNowMs() -> Int {
+        Int(ProcessInfo.processInfo.systemUptime * 1000)
+    }
+
+    private static let audioSetupInputKeys: Set<String> = [
+        "fullyBooted", "bluetoothClassicConnected", "bluetoothClassicProfilesConnected", "bluetoothAudioRouted",
+    ]
+
+    /// Readiness (from any writer, including `sr_hrt ready=0`) and the phone's three audio
+    /// signals re-evaluate the state in the same update that changed them.
+    fileprivate func observeAudioSetupInputs() {
+        guard audioSetupStoreListenerId == nil else { return }
+        audioSetup.startPhase(.reconnect, nowMs: audioSetupNowMs())
+        audioSetupStoreListenerId = DeviceStore.shared.store.addListener { [weak self] category, changes in
+            MainActor.assumeIsolated {
+                guard category == "glasses",
+                      changes.keys.contains(where: { MentraLive.audioSetupInputKeys.contains($0) })
+                else { return }
+                self?.refreshAudioSetup(trigger: "status")
+            }
+        }
+        refreshAudioSetup(trigger: "init")
+    }
+
+    fileprivate func stopObservingAudioSetupInputs() {
+        if let id = audioSetupStoreListenerId {
+            DeviceStore.shared.store.removeListener(id)
+            audioSetupStoreListenerId = nil
+        }
+        audioSetupDeadlineWorkItem?.cancel()
+        audioSetupDeadlineWorkItem = nil
+    }
+
+    /// The phone's view: the Classic bond, a connected HFP input or a matching Bluetooth output.
+    private func phoneAudioUp() -> Bool {
+        ["bluetoothClassicConnected", "bluetoothClassicProfilesConnected", "bluetoothAudioRouted"].contains {
+            DeviceStore.shared.get("glasses", $0) as? Bool == true
+        }
+    }
+
+    /// The BLE session ended. Its `classic_link` report no longer applies.
+    fileprivate func endAudioSetupSession() {
+        audioSetup.endSession()
+        #if !os(macOS)
+            AudioSessionMonitor.glassesReportClassicLink = false
+        #endif
+        refreshAudioSetup(trigger: "disconnect")
+    }
+
+    /// Feeds `GlassesAudioSetupPolicy`, arms one timer for its next deadline and publishes on change.
+    /// Only the active driver publishes; a manager being created or torn down stays quiet.
+    fileprivate func refreshAudioSetup(trigger: String, sessionReady: Bool? = nil) {
+        guard (DeviceManager.shared.sgc as AnyObject?) === self else {
+            audioSetupDeadlineWorkItem?.cancel()
+            audioSetupDeadlineWorkItem = nil
+            return
+        }
+        let nowMs = audioSetupNowMs()
+        let decision = audioSetup.evaluate(
+            sessionReady: sessionReady ?? fullyBooted,
+            phoneAudioUp: phoneAudioUp(),
+            nowMs: nowMs
+        )
+        audioSetupDeadlineWorkItem?.cancel()
+        audioSetupDeadlineWorkItem = nil
+        if let deadlineMs = decision.nextDeadlineMs {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.audioSetupDeadlineWorkItem = nil
+                self.refreshAudioSetup(trigger: "deadline")
+            }
+            audioSetupDeadlineWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(max(deadlineMs - nowMs, 0)), execute: work)
+        }
+        guard DeviceStore.shared.publishAudioSetup(decision.state) else { return }
+        Bridge.log(
+            "PAIRFLOW: audio_setup state=\(decision.state.name) phase=\(audioSetup.phase.logName) afterMs=\(nowMs - audioSetup.phaseStartedAtMs) trigger=\(trigger) glassesReport=\(audioSetup.glassesReportsClassicLink ? "a2dp:\(audioSetup.glassesA2dp),hfp:\(audioSetup.glassesHfp)" : "none") phoneAudio=\(phoneAudioUp())"
+        )
     }
 }
 
@@ -6138,10 +7795,16 @@ extension MentraLive {
 
     /// Sends phone_ready to (re)start the glasses-driven readiness flow.
     private func sendPhoneReady(reason: String) {
-        Bridge.log("LIVE: 📱 Sending phone_ready to glasses (\(reason)) - waiting for glasses_ready response")
+        let readyId = pendingReadyId ?? UUID().uuidString
+        pendingReadyId = readyId
+        pairFlow("phone_ready", "reason=\(reason) gatt=\(txCharacteristic != nil) id=\(connectedPeripheral?.identifier.uuidString ?? "-")")
+        Bridge.log(
+            "LIVE: 📱 Sending phone_ready to glasses (\(reason), exchange \(readyId)) - waiting for glasses_ready response"
+        )
         let readyMsg: [String: Any] = [
             "type": "phone_ready",
             "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
+            "readyId": readyId,
         ]
         sendJson(readyMsg, wakeUp: true)
     }
@@ -6156,8 +7819,8 @@ extension MentraLive {
     /// pre-sid build) or differing from the recorded one = restart; same sid = no action.
     /// A restart is a LOGICAL session reset: send phone_ready immediately (bypassing the
     /// sr_hrt heartbeat's stale-readiness suppression); the returning glasses_ready runs
-    /// the full existing remote-wire-reset flow. fullyBooted is deliberately untouched -
-    /// the physical link never dropped, so the connection UI must not flap.
+    /// the full existing remote-wire-reset flow. Keep the physical connection intact,
+    /// but mark readiness pending until that new wire epoch has been established.
     private func handleGlassesSessionId(_ json: [String: Any]) {
         guard let sid = json["sid"] as? String, !sid.isEmpty else { return }
         let previous = glassesSessionId
@@ -6172,6 +7835,9 @@ extension MentraLive {
             "LIVE: 🔁 Glasses session changed (\(previous ?? "<pre-sid build>") -> \(sid)) - " +
                 "asg restarted under a live link, re-running readiness"
         )
+        // Emit the existing connected-but-not-ready status without invoking the
+        // physical-disconnect side effects of DeviceStore.apply(fullyBooted: false).
+        DeviceStore.shared.set("glasses", "fullyBooted", false)
         sendPhoneReady(reason: "glasses session changed")
         Bridge.sendTypedMessage(
             "glasses_session_changed",
@@ -6871,7 +8537,7 @@ extension MentraLive {
         sendButtonVideoRecordingSettings()
 
         // Send button max recording time
-        let maxTime = DeviceStore.shared.get("bluetooth", "button_max_recording_time") as! Int
+        let maxTime = intValue(DeviceStore.shared.get("bluetooth", "button_max_recording_time")) ?? 10
         sendButtonMaxRecordingTime(maxTime)
 
         // Send button photo settings
@@ -7200,7 +8866,7 @@ extension MentraLive {
     }
 
     func sendButtonMaxRecordingTime() {
-        let maxTime = DeviceStore.shared.get("bluetooth", "button_max_recording_time") as? Int ?? 10
+        let maxTime = intValue(DeviceStore.shared.get("bluetooth", "button_max_recording_time")) ?? 10
         sendButtonMaxRecordingTime(requestId: nil, minutes: maxTime)
     }
 
@@ -7231,10 +8897,10 @@ extension MentraLive {
         let zsl = DeviceStore.shared.get("bluetooth", "button_photo_zsl") as? Bool ?? legacyZslMfnr
         let noiseReduction = DeviceStore.shared.get("bluetooth", "button_photo_noise_reduction") as? Bool
         let edgeEnhancement = DeviceStore.shared.get("bluetooth", "button_photo_edge_enhancement") as? Bool
-        let ispDigitalGain = DeviceStore.shared.get("bluetooth", "button_photo_isp_digital_gain") as? Int
+        let ispDigitalGain = intValue(DeviceStore.shared.get("bluetooth", "button_photo_isp_digital_gain"))
         let ispAnalogGain = DeviceStore.shared.get("bluetooth", "button_photo_isp_analog_gain") as? String
-        let aeExposureDivisor = DeviceStore.shared.get("bluetooth", "button_photo_ae_exposure_divisor") as? Int
-        let isoCap = DeviceStore.shared.get("bluetooth", "button_photo_iso_cap") as? Int
+        let aeExposureDivisor = intValue(DeviceStore.shared.get("bluetooth", "button_photo_ae_exposure_divisor"))
+        let isoCap = intValue(DeviceStore.shared.get("bluetooth", "button_photo_iso_cap"))
         let compressStr = DeviceStore.shared.get("bluetooth", "button_photo_compress") as? String
         if let compressStr, PhotoCompression(rawValue: compressStr) == nil {
             Bridge.log("LIVE: Invalid stored photo compression: \(compressStr)")

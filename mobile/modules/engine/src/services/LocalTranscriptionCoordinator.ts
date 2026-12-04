@@ -11,6 +11,7 @@ import {localTranslationProbeThrew, resolveAutoTranscriptionEngine, sherpaLangua
  */
 export interface LocalTranscriptionRequest {
   key: string
+  listenerId?: string
   packageName: string
   /** Full stream key, e.g. "transcription:zh-TW" or "transcription:auto". */
   stream: string
@@ -24,6 +25,7 @@ export interface LocalTranscriptionUnavailable {
   packageName: string
   stream: string
   reason: string
+  listenerId?: string
 }
 
 /**
@@ -76,6 +78,8 @@ class LocalTranscriptionCoordinator {
     null
   /** Sherpa model codes (en/fr/de/es/zh/ko), injected by the runtime from STTModelManager. */
   private sherpaCodes: string[] = []
+  private running: Promise<void> | null = null
+  private revision = 0
 
   private constructor() {}
 
@@ -131,9 +135,11 @@ class LocalTranscriptionCoordinator {
     if (key !== JSON.stringify(this.desiredRequests)) {
       this.desiredRequests = requests
       this.settled = false
+      this.active = false
+      this.revision++
     }
     if (this.settled) return
-    void this.reconcile()
+    void this.run()
   }
 
   /**
@@ -151,7 +157,20 @@ class LocalTranscriptionCoordinator {
       this.probeCache.set(locale, {available: false, reason})
     }
     this.settled = false
-    void this.reconcile()
+    this.revision++
+    void this.run()
+  }
+
+  private run(): Promise<void> {
+    if (this.running) return this.running
+    this.running = (async () => {
+      do {
+        const revision = this.revision
+        await this.reconcile()
+        if (revision === this.revision) return
+      } while (true)
+    })().finally(() => { this.running = null })
+    return this.running
   }
 
   private async reconcile(): Promise<void> {
@@ -235,7 +254,7 @@ class LocalTranscriptionCoordinator {
       }
     }
 
-    const activate = activeLocales.length > 0
+    let activate = activeLocales.length > 0
     const localeKey = JSON.stringify(activeLocales)
     if (this.appliedKey !== localeKey || this.appliedActive !== activate) {
       try {
@@ -250,10 +269,10 @@ class LocalTranscriptionCoordinator {
         this.appliedActive = activate
         if (JSON.stringify(this.desiredRequests) !== key) {
           this.log("local transcription activation superseded: routing changed during native call")
-          void this.reconcile()
           return
         }
       } catch (err) {
+        activate = false
         this.log(`setLocalTranscription failed: ${err}`)
         // An Apple route that fails to activate reports unavailable to its
         // miniapps rather than going silent — the engine map still says
@@ -288,7 +307,10 @@ class LocalTranscriptionCoordinator {
     const signature = `${key}|${JSON.stringify([...engines])}|${JSON.stringify(unavailable)}`
     if (signature === this.lastPublished) return
     this.lastPublished = signature
-    this.onResolution?.(engines, unavailable)
+    this.onResolution?.(engines, unavailable.flatMap((item) => {
+      const requests = this.desiredRequests.filter((req) => req.packageName === item.packageName && req.stream === item.stream && req.engine !== "sherpa")
+      return requests.map((req) => ({...item, ...(req.listenerId ? {listenerId: req.listenerId} : {})}))
+    }))
   }
 
   private log(msg: string): void {

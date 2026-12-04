@@ -26,7 +26,10 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore' if include_expo_adapter
   s.ios.dependency 'SWCompression', '~> 4.8.0'
   s.ios.dependency 'SwiftProtobuf', '~> 1.0'
-  s.ios.dependency 'onnxruntime-objc', '1.18.0'
+  # onnxruntime's C library, which the vendored sherpa-onnx speech models link against. Its CocoaPods source,
+  # download.onnxruntime.ai, can be unreachable: the config plugin points Expo apps at Mentra's copy
+  # (plugin/src/withIos.ts, ONNXRUNTIME_C_PODSPEC), and the README says how for other apps.
+  s.ios.dependency 'onnxruntime-c', '1.18.0'
   s.ios.dependency 'UltraliteSDK'
 
   # Swift/Objective-C compatibility
@@ -38,10 +41,10 @@ Pod::Spec.new do |s|
   }
 
   # iOS frameworks required by Bluetooth SDK
-  ios_frameworks = ['AVFoundation', 'CoreBluetooth', 'UIKit', 'CoreGraphics', 'ImageIO']
-  ios_frameworks << 'Network' if include_expo_adapter
+  # NetworkExtension and CoreLocation preserve upstream hotspot support.
+  ios_frameworks = ['AVFoundation', 'CoreBluetooth', 'UIKit', 'CoreGraphics', 'CoreText', 'ImageIO', 'Network', 'NetworkExtension', 'CoreLocation', 'Security', 'Speech', 'SwiftUI', 'WebKit']
   s.ios.frameworks = ios_frameworks
-  s.osx.frameworks = ['AVFoundation', 'CoreBluetooth', 'CoreAudio', 'AudioToolbox', 'ImageIO', 'JavaScriptCore', 'Network']
+  s.osx.frameworks = ['AVFoundation', 'CoreBluetooth', 'CoreAudio', 'AudioToolbox', 'CoreText', 'ImageIO', 'JavaScriptCore', 'Network', 'CoreLocation']
 
   # System libraries required by MentraOS
   s.ios.libraries = 'bz2', 'z'
@@ -51,7 +54,13 @@ Pod::Spec.new do |s|
   s.ios.vendored_frameworks = 'Packages/SherpaOnnx/sherpa-onnx.xcframework'
 
   s.resource_bundles = {
-    'BluetoothSDKPrivacy' => ['Source/PrivacyInfo.xcprivacy']
+    'BluetoothSDKPrivacy' => ['Source/PrivacyInfo.xcprivacy'],
+    # NIMO firmware the SGC installs when connected glasses report another version.
+    'MentraNimoFirmware' => ['Resources/NimoFirmware/*.bin']
+  }
+  # Phone-side Silero speech activity runs through the iOS-only sherpa-onnx framework.
+  s.ios.resource_bundles = {
+    'MentraSileroVad' => ['Resources/SileroVad/silero_vad.onnx']
   }
 
   native_source_files = [
@@ -70,7 +79,8 @@ Pod::Spec.new do |s|
     "LocalIPv4.swift",
     "LocalOtaServer.swift",
     "BackgroundOtaArtifactDownloader.swift",
-    "MentraOtaServerModule.swift"
+    "MentraOtaServerModule.swift",
+    "MentraLocalNetworkModule.swift"
   ]
   native_source_files.concat(adapter_source_files) if include_expo_adapter
   s.ios.source_files = native_source_files

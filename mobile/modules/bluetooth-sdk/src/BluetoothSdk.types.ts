@@ -56,6 +56,13 @@ export type BatteryStatusEvent = {
   timestamp: number
 }
 
+/**
+ * Whether the glasses are too hot for camera work (Mentra Live's `glasses_heat`). `hot`: the
+ * glasses stopped photos, video and streams and refuse them (`too_hot`, photos `GLASSES_TOO_HOT`)
+ * until they cool. `ok` otherwise, and while disconnected.
+ */
+export type GlassesHeat = "ok" | "hot"
+
 export type GlassesConnectionStatus =
   | {state: "disconnected"}
   | {state: "scanning"}
@@ -83,6 +90,7 @@ export function createDisconnectedGlassesStatus(): Partial<GlassesStatus> {
   return {
     connection: {state: "disconnected"},
     g2MissingArm: null,
+    heat: "ok",
     hotspot: {state: "disabled"},
     voiceActivityDetectionEnabled: DEFAULT_VOICE_ACTIVITY_DETECTION_ENABLED,
     wifi: {state: "disconnected"},
@@ -98,6 +106,28 @@ export type GlassesMediaVolumeGetResult = {
 /** K900 `sr_vol` acknowledgment. */
 export type GlassesMediaVolumeSetResult = {
   statusCode: number
+}
+
+/** On-device keyword spotter state and detections. Describes only the wake-word model. */
+export type WakeWordEvent = {
+  kind: "loading" | "ready" | "detected" | "error"
+  phrase: string
+  /** Unix epoch milliseconds. */
+  timestamp: number
+  message?: string
+}
+
+/**
+ * Phone-side speech activity from the on-device Silero detector
+ * ([setSpeechActivityDetection]). Sent on transitions only. A gap in incoming
+ * microphone audio counts as silence.
+ */
+export type SpeechActivityEvent = {
+  speaking: boolean
+  /** 0 while speaking; on a silence transition, how long the audio has been silent. */
+  silentForMs: number
+  /** Unix epoch milliseconds. */
+  timestamp: number
 }
 
 export type LocalTranscriptionEvent = {
@@ -123,6 +153,15 @@ export type LocalTranscriptionUnavailableEvent = {
  * the translated text in `targetLanguage`; `originalText` is the recognized
  * source-language text when the pipeline surfaces it.
  */
+export type TranslationEngine = "auto" | "tibetan_in" | "local"
+
+export type GeminiApiKeySource = "keychain" | "none"
+
+export type GeminiApiKeyStatus = {
+  configured: boolean
+  source: GeminiApiKeySource
+}
+
 export type LocalTranslationEvent = {
   text: string
   isFinal?: boolean
@@ -130,6 +169,7 @@ export type LocalTranslationEvent = {
   targetLanguage?: string
   originalText?: string
   utteranceId?: string
+  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local"
 }
 
 /**
@@ -231,7 +271,16 @@ export type SavedWifiNetworksEvent = {
   error?: string
 }
 
-export type HotspotStatus = {state: "disabled"} | {state: "enabled"; ssid: string; password: string; localIp: string}
+export type HotspotStatus =
+  | {state: "disabled"}
+  | {
+      state: "enabled"
+      ssid: string
+      password: string
+      localIp: string
+      /** The AP's channel in MHz, when the glasses know it: their station's, which the AP shares. */
+      frequency?: number
+    }
 
 export type EnabledHotspotStatus = Extract<HotspotStatus, {state: "enabled"}>
 
@@ -295,7 +344,9 @@ export type PhotoResponseEvent =
       type: "photo_response"
       state: "success"
       requestId: string
+      /** Where the photo was uploaded. */
       uploadUrl: string
+      /** The upload target's own URL for the photo. */
       photoUrl?: string
       statusUrl?: string
       contentType?: string
@@ -325,7 +376,6 @@ export type PhotoStatusState =
   | "uploaded"
   | "ready_for_transfer"
   | "transferring"
-  | "thumbnail_received"
   | "failed"
 
 export type PhotoResolvedConfig = {
@@ -402,8 +452,6 @@ export type PhotoStatusEvent = {
   captureMetadata?: PhotoCaptureMetadata
   errorCode?: string
   errorMessage?: string
-  /** Present on thumbnail_received: a JPEG data URI, not the final photo. */
-  thumbnailUrl?: string
   fileSizeBytes?: number
 }
 
@@ -441,6 +489,7 @@ export type VideoRecordingStatusState =
   | "service_unavailable"
   | "json_error"
   | "battery_low"
+  | "too_hot"
   | "camera_busy"
   | "storage_unavailable"
   | "integrity_failed"
@@ -621,9 +670,20 @@ export type RgbLedControlResponseEvent =
 
 export type RgbLedControlSuccessResponseEvent = Extract<RgbLedControlResponseEvent, {state: "success"}>
 
+export type TouchGesture =
+  | "single_tap"
+  | "double_tap"
+  | "triple_tap"
+  | "long_press"
+  | "forward_swipe"
+  | "backward_swipe"
+  | "up_swipe"
+  | "down_swipe"
+
 export type SettingsAckStatus = "applied" | "ready" | "error" | "failed" | "failure" | "rejected"
 
 export type SettingsAckSetting =
+  | "touch_gesture_default"
   | "gallery_server"
   | "gallery_mode"
   | "button_photo"
@@ -637,6 +697,8 @@ export type SettingsAckEvent = {
   type: "settings_ack"
   requestId: string
   setting: SettingsAckSetting
+  /** Gesture whose stock behavior was changed; present for touch_gesture_default. */
+  gesture?: TouchGesture
   status: SettingsAckStatus
   timestamp: number
   fov?: number
@@ -670,14 +732,22 @@ export type SettingsAckSuccessEvent = Omit<SettingsAckEvent, "status"> & {
 
 export type RgbLedAction = "on" | "off"
 export type RgbLedColor = "red" | "green" | "blue" | "orange" | "white"
-export type PhotoSize = "low" | "medium" | "high" | "max"
+/**
+ * A photo's size. `auto` is a size for the link the photo is sent over, which the glasses decide
+ * when they send it: 1280x960 over Bluetooth (the largest that arrives in about 2 seconds),
+ * 2560x1920 (5 MP) over the glasses Wi-Fi link. `low` is 640x480, `medium` 1280x960, `high` 2560x1920 and `max`
+ * the full sensor, 4032x3024, except that over Bluetooth `high` arrives at 1600x1200 and `max` at
+ * 1920x1440.
+ * Glasses from before `auto` take it as `medium`.
+ */
+export type PhotoSize = "auto" | "low" | "medium" | "high" | "max"
 export type PhotoMode = "photo" | "text"
 export type PhotoTransferMethod = "auto" | "direct" | "ble"
 export type ButtonPhotoSize = "low" | "medium" | "high" | "max"
 
 /**
  * @deprecated Sticky action-button photo presets via {@link BluetoothSdkPublicModule.setPhotoCaptureDefaults}
- * are deprecated. Prefer per-request {@link BluetoothSdkPublicModule.requestPhoto} options
+ * are deprecated. Prefer per-request {@link BluetoothSdkPublicModule.uploadPhoto} options
  * (e.g. `mode: "text"` for text sensor size/crop, or explicit `aeExposureDivisor`) instead of
  * persisting button-photo tuning on the glasses.
  */
@@ -788,20 +858,13 @@ type NativeCameraFovSetting = {
 export type MicPreference = "auto" | "phone" | "glasses" | "bluetooth"
 export type MicMode = "phone" | "glasses" | "bluetoothClassic" | "bluetooth"
 
-export type PhotoRequestParams = {
-  /**
-   * Send an oriented <=500px, quality-50 JPEG preview before the full photo. Default false.
-   * Enables a 110-second end-to-end native deadline (ordinary requests: 30 seconds).
-   */
-  presend_thumbnail?: boolean
+/** The settings of one capture, shared by `capturePhoto` and `uploadPhoto`. */
+export type PhotoCaptureParams = {
   requestId?: string
   appId?: string
-  size: PhotoSize
+  /** Default `auto`. */
+  size?: PhotoSize
   mode?: PhotoMode
-  /** `direct` disables BLE fallback; `ble` skips direct upload and forces phone-relayed transfer. */
-  transferMethod?: PhotoTransferMethod
-  webhookUrl: string | null
-  authToken: string | null
   compress?: PhotoCompression
   save?: boolean
   sound: boolean
@@ -823,6 +886,79 @@ export type PhotoRequestParams = {
   ispAnalogGain?: string
 }
 
+/** One capture kept on the phone (`capturePhoto`): its settings, and whether it sends a preview. */
+export type CapturePhotoParams = PhotoCaptureParams & {
+  /**
+   * The glasses send a small preview (at most 500 px) right after the capture, over Bluetooth:
+   * `capture.preview`. Without it no preview is sent, and the capture has no `preview`.
+   */
+  preview?: boolean
+  /**
+   * Wait in the glasses camera's queue while another photo is being taken, instead of being refused
+   * (`CAMERA_BUSY`). Up to 10 wait; an 11th is refused. For back-to-back photos, such
+   * as a camera session's photos paced by `ready()`: a press should be refused, not taken late.
+   */
+  queue?: boolean
+}
+
+/** A photo uploaded where `webhookUrl` says, by the glasses over Wi-Fi or by the phone over Bluetooth. */
+export type PhotoUploadParams = PhotoCaptureParams & {
+  size: PhotoSize
+  /** `direct` disables BLE fallback; `ble` skips direct upload and forces phone-relayed transfer. */
+  transferMethod?: PhotoTransferMethod
+  webhookUrl: string | null
+  authToken: string | null
+}
+
+/** A photo's preview: the glasses' at most 500 px JPEG, as a `data:image/jpeg;base64,` URL. */
+export type PhotoPreview = {url: string; width?: number; height?: number}
+
+/**
+ * A photo's thumbnail, made on the phone from the full photo without decoding it whole: a JPEG at
+ * most 512 px on its long side, upright, beside the photo in the app's cache folder, the caller's
+ * to move or delete like the photo. Unlike {@link PhotoPreview}, it exists only once the full photo
+ * is on the phone.
+ */
+export type PhotoThumbnail = {fileUri: string; width: number; height: number; mimeType: string; size: number}
+
+/**
+ * A full photo kept on the phone: a JPEG in the app's cache folder, the caller's to move or delete,
+ * with its `thumbnail` beside it (absent if the photo couldn't be read as an image).
+ */
+export type PhotoTaken = {
+  requestId: string
+  fileUri: string
+  mimeType: string
+  size: number
+  thumbnail?: PhotoThumbnail
+}
+
+/**
+ * One photo kept on the phone, in stages. Any number can be in flight: the glasses refuse a capture
+ * only while another one is being taken (`CAMERA_BUSY`), never because photos are being sent;
+ * with `queue: true` it waits for the camera instead.
+ */
+export interface PhotoCapture {
+  readonly requestId: string
+  /** Resolves once the glasses wrote the photo: the camera takes the next one. */
+  readonly captured: Promise<void>
+  /**
+   * The full photo. The first call asks the glasses to send it; until then it waits on the
+   * glasses (deferred delivery), for 30 minutes at most. It comes over the glasses Wi-Fi link
+   * when that link is up (`link.openFast()`), else over Bluetooth.
+   * Later calls return the same photo.
+   */
+  photo(): Promise<PhotoTaken>
+  /** The full photo isn't needed: the glasses delete it. Stages not reached yet reject. */
+  release(): Promise<void>
+}
+
+/** A capture asked for with `preview: true`. */
+export interface PhotoCaptureWithPreview extends PhotoCapture {
+  /** The glasses' preview, which comes before the full photo. Ask for it, then `release()`, for a preview only. */
+  readonly preview: Promise<PhotoPreview>
+}
+
 export type WarmUpCameraParams = {
   /** Supply this when the owner needs to call stopCameraWarmUp during teardown. */
   requestId?: string
@@ -835,6 +971,16 @@ export type WarmUpCameraParams = {
   zsl?: boolean
   /** MFNR still capture for the warm-up session. */
   mfnr?: boolean
+}
+
+/** What a held warm-up asks for: a warm-up's capture settings, with no request ID or duration of its own. */
+export type HoldCameraWarmParams = Omit<WarmUpCameraParams, "requestId" | "durationMs">
+
+/** A warm camera, held until {@link CameraWarmHold.release} ({@link BluetoothSdkPublicModule.holdCameraWarm}). */
+export interface CameraWarmHold {
+  readonly requestId: string
+  /** Idempotent. The glasses close the camera once no warm-up or photo needs it. */
+  release(): Promise<void>
 }
 
 export type StreamDegradationPreference = "MAINTAIN_FRAMERATE" | "MAINTAIN_RESOLUTION" | "BALANCED" | "DISABLED"
@@ -864,11 +1010,10 @@ export type StreamIceConfig = {
   /**
    * STUN server the glasses should use while gathering candidates.
    *
-   * Omit to keep the default Cloudflare STUN server. Pass an empty string to force host-only
+   * Omit to send the default Cloudflare STUN server. Pass an empty string to force host-only
    * gathering, which is what SoftAP calling needs: the WHIP server runs on the phone across the
    * glasses' own hotspot, so a server-reflexive candidate is meaningless and there is no route to
-   * a STUN server anyway. A value that is not a `stun:`/`stuns:` URI is ignored and the default is
-   * kept, so a malformed override cannot silently disable ICE.
+   * a STUN server anyway. The glasses treat a value that is not a `stun:`/`stuns:` URI as host-only.
    */
   stun?: string
 }
@@ -894,15 +1039,69 @@ export type StreamStartRequest = {
   telemetry?: boolean
 }
 
-export type StreamKeepAliveRequest = {
-  type?: "keep_stream_alive"
-  streamId: string
-  ackId: string
-}
+/**
+ * Stable machine-readable `pair_failure` causes. Unknown native codes still typecheck.
+ * `ios_forget_pairing`: iOS holds a stale Bluetooth pairing for these glasses during an
+ * explicit attempt; the user must remove it in Settings > Bluetooth before pairing again.
+ */
+export type PairFailureCode = "ios_forget_pairing" | string
 
 export type PairFailureEvent = {
   type: "pair_failure"
   error: string
+  /** Stable cause, when the SDK can classify the failure. */
+  code?: PairFailureCode
+}
+
+/**
+ * Mentra Live pairing state, owned by the SDK.
+ * - `normal`: no pairing mode in effect; automatic reconnect is allowed.
+ * - `pairing_mode`: the glasses opened a pairing window. Automatic reconnect is paused until
+ *   `endsAtMs` or until the glasses report the window ended. `windowId` identifies the
+ *   window and survives a cold restart.
+ * - `pairing_rejected`: the glasses no longer accept this phone (another phone paired, or repeated
+ *   authentication rejections on secure-pairing firmware). Reconnect has stopped. Render Pair Again.
+ */
+export type MentraLivePairingState =
+  | {state: "normal"}
+  | {state: "pairing_mode"; windowId: number; endsAtMs: number}
+  | {state: "pairing_rejected"}
+
+export type PairingStateChangedEvent = {
+  state: MentraLivePairingState
+}
+
+/**
+ * Whether the user has to do anything to get glasses audio working, decided by the SDK for
+ * every glasses model. Render it; do not add your own audio timers or platform checks.
+ *
+ * - `idle`: no glasses session.
+ * - `not_applicable`: no user step for audio. Android attaches Classic audio from the BLE bond,
+ *   and glasses without Classic audio have nothing to set up.
+ * - `connecting`: the glasses are connected, audio is not, and the SDK still expects audio to
+ *   come up on its own (for example iPhone audio derived from the BLE pair). After setup, Mentra
+ *   Live firmware that reports `classic_link` reconnects audio itself and stays here.
+ * - `connected`: Classic audio (A2DP or HFP) to the glasses is up.
+ * - `needs_user`: audio did not come up on its own. Ask the user to connect the glasses in the
+ *   system Bluetooth settings (iPhone: Settings > Bluetooth). The state moves to `connected`
+ *   as soon as audio comes up.
+ */
+export type GlassesAudioSetupState =
+  | {state: "idle"}
+  | {state: "not_applicable"}
+  | {state: "connecting"}
+  | {state: "connected"}
+  | {state: "needs_user"; action: "connect_in_settings"}
+
+export type AudioSetupChangedEvent = {
+  state: GlassesAudioSetupState
+}
+
+export type PairingModeEndedReason = "paired" | "cancelled" | "timeout" | string
+
+export type PairingModeEndedEvent = {
+  reason: PairingModeEndedReason
+  window_id?: number
 }
 
 export type PairingInfoEvent = {
@@ -911,13 +1110,27 @@ export type PairingInfoEvent = {
   classic_bond_ready?: boolean
   secure_pairing_capable?: boolean
   protocol_version?: number
+  /** Present when the glasses build includes ownership transfer. */
+  ownership_transfer?: boolean
+  /** True when the glasses derive Classic audio from the LE pair (CTKD), so audio should connect on its own. */
+  auto_audio?: boolean
+  /** True only after a BLE bond committed the owner and the window closed. */
+  owner_committed?: boolean
 }
 
 export type EnteringPairingModeEvent = {
   window_ms: number
+  /** Identifies this pairing window. Also carried in `pairing_mode_ended` and the advertisement. */
+  window_id?: number
   reason?: string
+  /** The glasses kept their bonds when the window opened; they change only if another phone pairs. */
+  owner_retained?: boolean
 }
 
+/**
+ * @deprecated No longer emitted. Observe `pairing_state_changed` (or `GlassesStatus.pairingState`)
+ * and render Pair Again for `pairing_rejected`.
+ */
 export type OwnerReplacedEvent = {
   reason: string
 }
@@ -1086,11 +1299,15 @@ export type StreamStatusEvent =
       attempt?: number
     })
 
-export type KeepAliveAckEvent = {
-  type: "keep_alive_ack"
-  streamId: string
-  ackId: string
-  timestamp?: number
+/**
+ * A message to the glasses that didn't get through: no ACK after its retries (`no_ack`), no
+ * version_info answer to request_version (`no_version_info`), or no BLE link to write it on
+ * (`not_written`). `mId` is absent when the message carried none.
+ */
+export type MessageDeliveryFailedEvent = {
+  commandType: string
+  reason: "no_ack" | "no_version_info" | "not_written" | string
+  mId?: number
 }
 
 export type MtkUpdateCompleteEvent = {
@@ -1143,6 +1360,54 @@ export type OtaStatusEvent = {
 
 export type OtaQueryResult = OtaStatusEvent
 
+/** Lifecycle of a BES crash incident bundle on Mentra Live glasses. */
+export type BesCrashIncidentState = "COLLECTING" | "STORED" | "REPORTED" | "UPLOADED" | "EVICTED"
+
+/** One incident bundle the glasses dropped to stay within their storage budget. */
+export type BesCrashEviction = {
+  incidentKey: string
+  reason: string
+  bytes: number
+  ms: number
+}
+
+/**
+ * Glasses-side summary of a BES crash incident. Fields the glasses could not
+ * determine (for example `dumpId` of a reset without a dump) may be absent or null.
+ */
+export type BesCrashSummary = {
+  attribution: "match" | "older" | "unknown"
+  dumpId?: string | null
+  bootId?: string | null
+  resetHw?: number | null
+  resetSw?: number | null
+  crashUnixMs?: number | null
+  coveredFromMs?: number | null
+  coveredToMs?: number | null
+  traceGaps: number
+  truncated: boolean
+  torn: boolean
+  tailCaptured: boolean
+  dumpGap: boolean
+  evictedCount: number
+  recentEvictions: BesCrashEviction[]
+}
+
+/**
+ * Mentra Live stored a BES crash or unexpected-reset incident. Sent when the
+ * incident becomes `STORED`, and again on every reconnect while it is `STORED`
+ * or `REPORTED`, so handlers must be idempotent per `incidentKey`.
+ */
+export type BesCrashDetectedEvent = {
+  type: "bes_crash_detected"
+  incidentKey: string
+  reason: "bes_crash" | "bes_unexpected_reset"
+  state: BesCrashIncidentState
+  /** Cloud report already recorded for this incident, or null before one is reported. */
+  reportId: string | null
+  summary: BesCrashSummary
+}
+
 /** Nex BLE protobuf trace (NexEventUtils); payload matches native Map keys. */
 export type BleCommandTraceEvent = {
   command: string
@@ -1159,9 +1424,11 @@ export type MiniappSelectedEvent = {
 export type BluetoothSdkInternalEvent = Parameters<BluetoothSdkModuleEvents[keyof BluetoothSdkModuleEvents]>[0]
 
 export type BluetoothSdkModuleEvents = {
+  duoStageCommand: (event: {action: string; index: number}) => void
   glasses_status: (changed: Partial<GlassesStatus>) => void
   bluetooth_status: (changed: Partial<BluetoothStatus>) => void
   log: (event: LogEvent) => void
+  sdk_update_notice: (event: {message: string}) => void
   device_discovered: (device: Device) => void
   default_device_changed: (event: {device?: Device}) => void
   // Individual event handlers
@@ -1174,6 +1441,8 @@ export type BluetoothSdkModuleEvents = {
   speaking_status: (event: SpeakingStatusEvent) => void
   battery_status: (event: BatteryStatusEvent) => void
   local_transcription_unavailable: (event: LocalTranscriptionUnavailableEvent) => void
+  wake_word: (event: WakeWordEvent) => void
+  speech_activity: (event: SpeechActivityEvent) => void
   local_transcription: (event: LocalTranscriptionEvent) => void
   local_translation: (event: LocalTranslationEvent) => void
   local_translation_unavailable: (event: LocalTranslationUnavailableEvent) => void
@@ -1208,6 +1477,10 @@ export type BluetoothSdkModuleEvents = {
   pair_failure: (event: PairFailureEvent) => void
   pairing_info: (event: PairingInfoEvent) => void
   entering_pairing_mode: (event: EnteringPairingModeEvent) => void
+  pairing_mode_ended: (event: PairingModeEndedEvent) => void
+  pairing_state_changed: (event: PairingStateChangedEvent) => void
+  audio_setup_changed: (event: AudioSetupChangedEvent) => void
+  /** @deprecated No longer emitted. Use `pairing_state_changed`. */
   owner_replaced: (event: OwnerReplacedEvent) => void
   audio_pairing_needed: (event: AudioPairingNeededEvent) => void
   audio_connected: (event: AudioConnectedEvent) => void
@@ -1219,12 +1492,13 @@ export type BluetoothSdkModuleEvents = {
   mic_lc3: (event: MicLc3Event) => void
   mic_health: (event: MicHealthEvent) => void
   stream_status: (event: StreamStatusEvent) => void
-  keep_alive_ack: (event: KeepAliveAckEvent) => void
+  message_delivery_failed: (event: MessageDeliveryFailedEvent) => void
   mtk_update_complete: (event: MtkUpdateCompleteEvent) => void
   glasses_session_changed: (event: GlassesSessionChangedEvent) => void
   ota_start_ack: (event: OtaStartAckEvent) => void
   ota_status: (event: OtaStatusEvent) => void
   ar99_ota_status: (event: Ar99OtaStatusEvent) => void
+  bes_crash_detected: (event: BesCrashDetectedEvent) => void
   version_info: (event: VersionInfoEvent) => void
   send_command_to_ble: (event: BleCommandTraceEvent) => void
   receive_command_from_ble: (event: BleCommandTraceEvent) => void
@@ -1313,10 +1587,17 @@ export interface NativePhoneNotification {
   action: 0
 }
 
+/** The glasses Wi-Fi link is the SDK's own (`link.openFast`): apps don't see its hotspot. */
 export type PublicGlassesStatus = Omit<
   GlassesStatus,
-  "otaUpdateAvailable" | "otaProgress" | "otaInProgress" | "otaVersionUrl"
+  "otaUpdateAvailable" | "otaProgress" | "otaInProgress" | "otaVersionUrl" | "hotspot"
 >
+
+/** A glasses status as apps see it: without the glasses Wi-Fi link's hotspot credentials. */
+export function publicGlassesStatus<T extends Partial<GlassesStatus>>(status: T): Omit<T, "hotspot"> {
+  const {hotspot: _hotspot, ...rest} = status
+  return rest
+}
 
 export type PublicBluetoothStatus = Pick<
   BluetoothStatus,
@@ -1347,6 +1628,8 @@ export type BluetoothSdkEventMap = {
   speaking_status: SpeakingStatusEvent
   battery_status: BatteryStatusEvent
   local_transcription_unavailable: LocalTranscriptionUnavailableEvent
+  wake_word: WakeWordEvent
+  speech_activity: SpeechActivityEvent
   local_transcription: LocalTranscriptionEvent
   local_translation: LocalTranslationEvent
   local_translation_unavailable: LocalTranslationUnavailableEvent
@@ -1354,8 +1637,6 @@ export type BluetoothSdkEventMap = {
   wifi_scan_result: WifiScanResultEvent
   wifi_forget_result: WifiForgetResultEvent
   saved_wifi_networks: SavedWifiNetworksEvent
-  hotspot_status_change: HotspotStatusChangeEvent
-  hotspot_error: HotspotErrorEvent
   photo_response: PhotoResponseEvent
   photo_status: PhotoStatusEvent
   camera_status: CameraStatusEvent
@@ -1375,6 +1656,10 @@ export type BluetoothSdkEventMap = {
   pair_failure: PairFailureEvent
   pairing_info: PairingInfoEvent
   entering_pairing_mode: EnteringPairingModeEvent
+  pairing_mode_ended: PairingModeEndedEvent
+  pairing_state_changed: PairingStateChangedEvent
+  audio_setup_changed: AudioSetupChangedEvent
+  /** @deprecated No longer emitted. Use `pairing_state_changed`. */
   owner_replaced: OwnerReplacedEvent
   audio_pairing_needed: AudioPairingNeededEvent
   audio_connected: AudioConnectedEvent
@@ -1390,6 +1675,8 @@ export type BluetoothSdkEventMap = {
   ota_start_ack: OtaStartAckEvent
   ota_status: OtaStatusEvent
   ar99_ota_status: Ar99OtaStatusEvent
+  /** Mentra Live stored a BES crash incident for the phone to report. */
+  bes_crash_detected: BesCrashDetectedEvent
   version_info: VersionInfoEvent
   extraction_progress: ExtractionProgressEvent
 }
@@ -1425,7 +1712,6 @@ export interface BluetoothSdkPublicModule {
 
   getDefaultDevice(): Promise<Device | null>
   setDefaultDevice(device: Device | null): Promise<void>
-  clearDefaultDevice(): Promise<void>
 
   startScan(model: DeviceModel): Promise<void>
   stopScan(): Promise<void>
@@ -1436,6 +1722,9 @@ export interface BluetoothSdkPublicModule {
   cancelConnectionAttempt(): Promise<void>
   disconnect(): Promise<void>
   forget(): Promise<void>
+  /** Unpair the glasses: disconnect, forget them as the default device and, on Mentra Live, remove the phone's Bluetooth
+   * bond, so the next pairing starts from pairing mode. */
+  unpair(): Promise<void>
 
   displayText(text: string, x?: number, y?: number, size?: number): Promise<void>
   clearDisplay(): Promise<void>
@@ -1455,11 +1744,12 @@ export interface BluetoothSdkPublicModule {
   sendWifiCredentials(ssid: string, password: string): Promise<WifiStatusChangeEvent>
   /** Forget a saved network and return its correlated semantic outcome. */
   forgetWifiNetwork(ssid: string): Promise<WifiForgetResult>
-  setHotspotState(enabled: boolean): Promise<HotspotStatusChangeEvent>
   /** Set the glasses clock from the phone after an OTA clock-skew failure. */
   setSystemTime(timestampMs: number): Promise<void>
   /** Enable or disable Wi-Fi ADB on Mentra Live (no-op on other devices). */
-  setWifiAdbState(enabled: boolean): Promise<void>
+  /** When supplied, binds native admission to this full MAC observed in the current BLE session.
+   * Resolves on queue admission, without confirming glasses-side state. */
+  setWifiAdbState(enabled: boolean, expectedBluetoothMac?: string): Promise<void>
 
   /**
    * Persistently enable/disable unauthenticated HTTP gallery access on the glasses' Wi-Fi.
@@ -1467,13 +1757,15 @@ export interface BluetoothSdkPublicModule {
    * Returns saved enabled state plus current listening/url. No Wi-Fi means listening=false.
    */
   setGalleryServerEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
+  /** Mentra Live only. Keep gesture events; reset stock actions on BLE disconnect. Requires compatible BES firmware. */
+  setTouchGestureDefaultBehaviorEnabled(gesture: TouchGesture, enabled: boolean): Promise<SettingsAckSuccessEvent>
   setGalleryModeEnabled(enabled: boolean): Promise<SettingsAckSuccessEvent>
   setVoiceActivityDetectionEnabled(enabled: boolean): Promise<void>
   setLoudnessGateEnabled(enabled: boolean): Promise<void>
   setAutoPowerOffEnabled(enabled: boolean): Promise<void>
   /**
    * @deprecated Sticky action-button photo presets are deprecated. Prefer per-request
-   * `requestPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
+   * `uploadPhoto(...)` options (e.g. `mode: "text"` for text sensor size/crop, or explicit per-shot
    * fields). Still functional until removed in a future release.
    */
   setPhotoCaptureDefaults(settings: PhotoCaptureDefaults): Promise<SettingsAckSuccessEvent>
@@ -1499,10 +1791,48 @@ export interface BluetoothSdkPublicModule {
    */
   setCameraTuningConfig(anrOn: boolean, gainOn: boolean): Promise<SettingsAckSuccessEvent>
   queryGalleryStatus(): Promise<GalleryStatusEvent>
-  requestPhoto(params: PhotoRequestParams): Promise<PhotoSuccessResponseEvent>
+  /**
+   * A photo sent to `webhookUrl`: uploaded by the glasses over their own Wi-Fi, or relayed by the
+   * phone over Bluetooth. Resolves once it is there. A photo kept on the phone is `takePhoto`.
+   */
+  uploadPhoto(params: PhotoUploadParams): Promise<PhotoSuccessResponseEvent>
+  /** A photo kept on the phone, in stages: see {@link PhotoCapture}. `preview: true` also sends its preview. */
+  capturePhoto(params: CapturePhotoParams & {preview: true}): PhotoCaptureWithPreview
+  capturePhoto(params: CapturePhotoParams): PhotoCapture
+  /** A photo kept on the phone, whole, with no preview: `capturePhoto(params).photo()`, then its release. */
+  takePhoto(params: PhotoCaptureParams): Promise<PhotoTaken>
+  /**
+   * A thumbnail of the photo file at `fileUri` (a `file://` URI on the phone), beside it: what
+   * `PhotoTaken.thumbnail` is, for a photo from elsewhere. Null when the file isn't a readable image.
+   */
+  makePhotoThumbnail(fileUri: string): Promise<PhotoThumbnail | null>
+  /**
+   * The phone's links to the glasses: `state` says whether the glasses are connected and the fast
+   * link (the glasses Wi-Fi) is up, `onChange` hears them change, and `openFast` / `closeFast`
+   * hold and give back the fast link, which photos travel over while it is up.
+   */
+  readonly link: import("./glasses-wifi/link").GlassesLink
+  /**
+   * Open the camera for a stretch of work (documenting a site, a walk-through): see
+   * {@link import("./glasses-wifi/camera-session").CameraSession}. From open to `close()` the SDK
+   * holds the fast link, so full photos come over Wi-Fi while it is up (over Bluetooth otherwise),
+   * and keeps the camera warm with these settings, so each photo is taken at once.
+   * `session.capture(options)` takes one photo (a tap), a capture like `capturePhoto`'s; `ready()`
+   * and `capture({queue: true})` take them back to back. `preview: true` gives every photo a preview.
+   */
+  openCamera(
+    options: CapturePhotoParams & {preview: true},
+  ): import("./glasses-wifi/camera-session").CameraSession<PhotoCaptureWithPreview>
+  openCamera(options: CapturePhotoParams): import("./glasses-wifi/camera-session").CameraSession<PhotoCapture>
   warmUpCamera(params: WarmUpCameraParams): Promise<CameraStatusEvent>
   /** Release one request-owned warm-up. Opening requests reject with camera_warm_up_cancelled. */
   stopCameraWarmUp(requestId: string): Promise<void>
+  /**
+   * Keep the camera warm until `release()`, for photos with the same settings to be taken at once, however long
+   * that is: the hold re-arms the glasses' 5-minute warm-up lease before it lapses and after the camera stops.
+   * Resolves once the camera is first warm.
+   */
+  holdCameraWarm(params: HoldCameraWarmParams): Promise<CameraWarmHold>
   startVideoRecording(
     requestId: string,
     save: boolean,
@@ -1591,7 +1921,30 @@ export interface BluetoothSdkPublicModule {
   checkSttModelAvailable(): Promise<boolean>
   validateSttModel(path: string): Promise<boolean>
   extractTarBz2(sourcePath: string, destinationPath: string): Promise<boolean>
+  /**
+   * Start or stop on-device keyword spotting on microphone PCM. `modelDir` must contain
+   * `encoder.int8.onnx`, `decoder.onnx`, `joiner.int8.onnx`, `tokens.txt` and `keywords.txt`;
+   * it is required when enabling. Disabling releases the model.
+   */
+  setWakeWordDetection(enabled: boolean, modelDir?: string | null): Promise<void>
+  /**
+   * Finalize the active on-device recognizer's current utterance now. Resolves after the final
+   * `local_transcription` event for it has been emitted, with that final text (empty when nothing
+   * was pending). Resolves `null` when no streaming model is active or the loaded model can't
+   * finalize early.
+   */
+  finishTranscription(): Promise<string | null>
+  /**
+   * Reload the selected speech model when on-device transcription is in demand. Resolves after
+   * it is loaded; rejects when loading fails; resolves immediately when there is no demand.
+   */
   restartTranscriber(): Promise<void>
+  /**
+   * Start or stop the on-device Silero speech detector on microphone PCM. While enabled it emits
+   * `speech_activity` transitions; `minSilenceMs` (default 300) is the quiet gap before a silence
+   * transition. Disabling releases the model.
+   */
+  setSpeechActivityDetection(enabled: boolean, options?: {minSilenceMs?: number}): Promise<void>
 
   // TTS Commands (TODO: MOVE TO CRUST)
   setTtsModelDetails(path: string, languageCode: string): Promise<void>
@@ -1664,6 +2017,10 @@ export interface GlassesStatus {
   micEnabled: boolean
   voiceActivityDetectionEnabled: boolean
   bluetoothClassicConnected: boolean
+  /** iOS: an HFP input is available or a matching Bluetooth output is active. Android: same as `bluetoothClassicConnected`. */
+  bluetoothClassicProfilesConnected: boolean
+  /** iOS: a matching Bluetooth output is the active audio route. Android: same as `bluetoothClassicConnected`. */
+  bluetoothAudioRouted: boolean
   signalStrength: number
   /** Milliseconds since epoch when signalStrength was last refreshed by the phone BLE stack. */
   signalStrengthUpdatedAt: number
@@ -1678,6 +2035,10 @@ export interface GlassesStatus {
   leftMacAddress: string
   rightMacAddress: string
   buildNumber: string
+  /** Mentra Live pairing state owned by the SDK. Absent on other models. */
+  pairingState?: MentraLivePairingState
+  /** Audio setup state owned by the SDK, on every model. See `GlassesAudioSetupState`. */
+  audioSetup?: GlassesAudioSetupState
   /** Glasses System.currentTimeMillis() from last version_info (clock skew detection). */
   systemTimeMs?: number
   otaVersionUrl: string
@@ -1691,6 +2052,11 @@ export interface GlassesStatus {
   packageName: string
   /** Phone-served hotspot OTA protocol version; 0 means unsupported/legacy glasses. */
   hotspotOtaVersion: number
+  /**
+   * Deferred photos (`capturePhoto` keeps the full photo on the glasses until asked); 0 without. From 2
+   * the glasses send a preview only when the capture asks for one; the SDK keeps photos deferred from 2.
+   */
+  deferredPhotosVersion?: number
   bluetoothName: string
   serialNumber: string
   style: string
@@ -1704,6 +2070,8 @@ export interface GlassesStatus {
   caseCharging: boolean
   caseOpen: boolean
   caseRemoved: boolean
+  /** Whether the glasses are too hot for camera work. */
+  heat: GlassesHeat
   // hotspot info
   hotspot: HotspotStatus
   // OTA update info
@@ -1772,6 +2140,14 @@ export interface ConnectOptions {
    * Android accepts this option as a no-op.
    */
   requiresAncs?: boolean
+  /**
+   * iOS Mentra Live only. When true, CoreBluetooth is asked to bring up the
+   * Classic profiles (A2DP/HFP) after the BLE connection
+   * (CBConnectPeripheralOptionEnableTransportBridgingKey). Defaults to true:
+   * without it the pairing screen waits for an audio route that never appears.
+   * Android accepts this option as a no-op.
+   */
+  enableTransportBridging?: boolean
 }
 
 export type ScanResultsCallback = (devices: Device[]) => void

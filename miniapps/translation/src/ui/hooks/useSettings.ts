@@ -1,8 +1,12 @@
 import {useEffect, useRef, useState} from "react"
 
-import type {RecordingNotice, TranslationSettings} from "../../shared/types"
+import type {RecordingNotice, TranslationEngine, TranslationSettings} from "../../shared/types"
 
-export type {RecordingNotice, TranslationSettings} from "../../shared/types"
+export type {RecordingNotice, TranslationEngine, TranslationSettings} from "../../shared/types"
+
+function isTibetanTarget(code: string | undefined): boolean {
+  return (code ?? "").split("-")[0].toLowerCase() === "bo"
+}
 
 /**
  * useSettings — thin hook over the background channel bus.
@@ -53,8 +57,24 @@ export function useSettings() {
   }, [])
 
   const updateTargetLanguage = async (targetLanguage: string): Promise<boolean> => {
-    setSettings((prev) => (prev ? {...prev, targetLanguage} : prev))
+    setSettings((prev) => {
+      if (!prev) return prev
+      const nextEngine =
+        isTibetanTarget(targetLanguage) && prev.translationEngine === "tibetan_in" ? "auto" : prev.translationEngine
+      return {...prev, targetLanguage, translationEngine: nextEngine}
+    })
     mentra.send("translation:set-target-language", {targetLanguage})
+    return true
+  }
+
+  const updateTranslationEngine = async (engine: TranslationEngine): Promise<boolean> => {
+    setSettings((prev) => {
+      if (!prev) return prev
+      const nextTarget =
+        engine === "tibetan_in" && isTibetanTarget(prev.targetLanguage) ? "zh-TW" : prev.targetLanguage
+      return {...prev, translationEngine: engine, targetLanguage: nextTarget}
+    })
+    mentra.send("translation:set-translation-engine", {engine})
     return true
   }
 
@@ -100,6 +120,7 @@ export function useSettings() {
     error: null as string | null,
     recording,
     updateTargetLanguage,
+    updateTranslationEngine,
     updateDisplayLines,
     updateDisplayWidth,
     updateWordBreaking,

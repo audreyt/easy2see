@@ -73,16 +73,34 @@ final class LocalTranslationPipeline {
 
     // MARK: - Lane state
 
+    /// Thread-safe monotonic sequence counter per recognition task so XPC callbacks are stamped
+    /// synchronously in arrival order and can never execute out of order on `@MainActor`.
+    private final class LockedCallbackSequence: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt64 = 0
+
+        func next() -> UInt64 {
+            lock.lock()
+            value &+= 1
+            let current = value
+            lock.unlock()
+            return current
+        }
+    }
+
     private final class Lane {
         let wireSource: String
         let speechLocale: Locale
         let recognizer: SFSpeechRecognizer
         var request: SFSpeechAudioBufferRecognitionRequest?
         var task: SFSpeechRecognitionTask?
-        /// Bumped every (re)start; a recognition callback stamped with an
-        /// older generation no-ops, so cancelling a task can never schedule
-        /// another start.
-        var generation = 0
+        /// Monotonic `(generation, seq)` gate bumped on every (re)start/teardown; callbacks from
+        /// superseded tasks or out-of-order hops no-op before touching state or emitting.
+        var callbackGate = LocalTranslationLocales.TranscriptionCallbackGate()
+        var generation: Int { callbackGate.currentGeneration }
+        /// Anti-regression guard for `.transcription` mode (drops transient partial shrinkage and
+        /// preserves fuller text if Apple's `isFinal: true` returns empty/severely truncated text).
+        var textGuard = LocalTranslationLocales.TranscriptionTextGuard()
         /// Consecutive retryWithBackoff restarts scheduled for the current
         /// failure streak; cleared by a real result or an utterance reset.
         var retryAttempt = 0
@@ -99,6 +117,7 @@ final class LocalTranslationPipeline {
         var audioConverter: AVAudioConverter?
         var converterInputSignature: AudioFormatSignature?
         var lastText = ""
+        var lastAlternatives: [String] = []
         var lastConfidence: Float = 0
         /// Wall-clock of the most recent recognition result — partial
         /// arbitration tiebreak (segment confidence is 0 on non-finals).
@@ -154,6 +173,10 @@ final class LocalTranslationPipeline {
     /// Weak: lanes are owned by `lanes`; cleared on teardown.
     private weak var preferredPartialLane: Lane?
     private var loggedSameLanguage = false
+
+    /// Active-speech stall watchdog (used in `.transcription` mode so a silently wedged
+    /// on-device `SFSpeechRecognitionTask` auto-recycles after >=8s of voiced PCM with 0 callbacks).
+    private var stallWatchdog = LocalTranslationLocales.SpeechStallWatchdog()
 
     /// LocalTranslationEngine on iOS 18+; AnyObject so this class compiles on
     /// every deployment target (stored properties can't carry @available).
@@ -406,15 +429,47 @@ final class LocalTranslationPipeline {
         }
 
         let generation = configureGeneration
+        stallWatchdog.markStarted(at: Date())
         requestAuthorizationIfNeeded { [weak self] granted in
             guard let self, self.configureGeneration == generation else { return }
             if granted {
                 self.active = true
+                self.stallWatchdog.markStarted(at: Date())
                 self.startLanes()
             } else {
                 Bridge.log("LocalTranscription: speech recognition authorization denied")
             }
         }
+    }
+
+    /**
+     * Force an immediate clean ASR reset for the active transcription lane(s):
+     * cancels the active `SFSpeechRecognitionTask`, resets retry counters & timers,
+     * and synchronously launches a fresh `SFSpeechAudioBufferRecognitionRequest`
+     * seeded with the newly updated `SpeechBiasStore` (`SFCustomLanguageModelData` +
+     * `contextualStrings`) with ZERO dead gap and ZERO stale ASR prefix lag.
+     */
+    func resetRecognition(locale: String? = nil) {
+        guard active, !lanes.isEmpty else {
+            Bridge.log("LocalTranscription: resetRecognition(locale=\(locale ?? "all")) ignored (inactive)")
+            return
+        }
+        let matched = lanes.filter {
+            LocalTranslationLocales.matchesResetLocale(
+                laneLocale: $0.speechLocale.identifier,
+                requestedLocale: locale
+            )
+        }
+        let targets = matched.isEmpty ? lanes : matched
+        lastEmittedPartial = ""
+        emittedSpeechUnavailable = false
+        stallWatchdog.markStarted(at: Date())
+        for lane in targets {
+            lane.retryAttempt = 0
+            lane.failed = false
+            startLane(lane, immediate: true)
+        }
+        Bridge.log("LocalTranscription: resetRecognition(locale=\(locale ?? "all")) recycled \(targets.count) lane(s) with fresh SpeechBiasStore")
     }
 
     /**
@@ -474,13 +529,20 @@ final class LocalTranslationPipeline {
             lane.promotionTask?.cancel()
             lane.promotionTask = nil
             lane.awaitingPromotion = false
-            // Same ordering as startLane: generation first so the
-            // teardown-induced 1110 is dropped as stale.
-            lane.generation += 1
-            lane.request?.endAudio()
-            lane.task?.cancel()
-            lane.request = nil
+            // Same ordering as startLane: advance generation and nil refs BEFORE
+            // cancelling the task so late XPC replies are dropped as stale, and
+            // cancel task BEFORE endAudio so Apple doesn't emit a trailing final.
+            _ = lane.callbackGate.advanceGeneration()
+            lane.textGuard.reset()
+            let oldTask = lane.task
+            let oldRequest = lane.request
             lane.task = nil
+            lane.request = nil
+            lane.lastText = ""
+            lane.lastAlternatives = []
+            lane.lastConfidence = 0
+            oldTask?.cancel()
+            oldRequest?.endAudio()
         }
         lanes = []
         if #available(iOS 18.0, *) {
@@ -497,6 +559,11 @@ final class LocalTranslationPipeline {
 
     func acceptAudio(pcm16le data: Data) {
         guard active else { return }
+        if mode == .transcription, !lanes.isEmpty,
+           stallWatchdog.noteAudioFrame(pcm16le: data, now: Date()) {
+            Bridge.log("LocalTranscription: active-speech stall watchdog triggered (>=8s voiced PCM with 0 callbacks); recycling lane(s)")
+            resetRecognition(locale: nil)
+        }
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatInt16,
             sampleRate: 16000,
@@ -609,23 +676,54 @@ final class LocalTranslationPipeline {
 
     private func evaluatePromotions() {
         let now = Date()
+        let stableMs = (mode == .transcription)
+            ? LocalTranslationLocales.transcriptionStablePromoteMs
+            : Self.stablePartialPromoteMs
+        let maxUtteranceMs = (mode == .transcription)
+            ? LocalTranslationLocales.transcriptionMaxUtteranceMs
+            : Self.maxUtteranceMs
         for lane in lanes where !lane.awaitingPromotion && !lane.failed {
             switch LocalTranslationLocales.partialPromotionDecision(
                 now: now,
                 lastChangeAt: lane.partialChangedAt,
                 utteranceStartAt: lane.utteranceStartAt,
                 textIsEmpty: lane.lastText.isEmpty,
-                stableMs: Self.stablePartialPromoteMs,
-                maxUtteranceMs: Self.maxUtteranceMs
+                stableMs: stableMs,
+                maxUtteranceMs: maxUtteranceMs
             ) {
             case .none:
                 break
             case .promote:
-                promoteLane(lane, reason: "stable")
+                if mode == .transcription {
+                    rolloverTranscriptionLaneZeroGap(lane, reason: "stable")
+                } else {
+                    promoteLane(lane, reason: "stable")
+                }
             case .rollover:
-                promoteLane(lane, reason: "max")
+                if mode == .transcription {
+                    rolloverTranscriptionLaneZeroGap(lane, reason: "max")
+                } else {
+                    promoteLane(lane, reason: "max")
+                }
             }
         }
+    }
+
+    /// Zero-dead-gap rollover for `.transcription` mode (teleprompter): emits the current
+    /// hypothesis as `isFinal: true` and IMMEDIATELY installs a fresh recognition request on
+    /// the same MainActor tick so opening words after a pause or long rollover are never
+    /// fed into an ended request and dropped.
+    private func rolloverTranscriptionLaneZeroGap(_ lane: Lane, reason: String) {
+        Bridge.log("LocalTranscription: lane \(lane.speechLocale.identifier) zero-gap rollover reason=\(reason) chars=\(lane.lastText.count)")
+        if !lane.lastText.isEmpty, bestLane(isFinal: false) === lane {
+            preferredPartialLane = lane
+            emit(lane: lane, text: lane.lastText, isFinal: true)
+        }
+        lastEmittedPartial = ""
+        stallWatchdog.markStarted(at: Date())
+        lane.retryAttempt = 0
+        lane.failed = false
+        startLane(lane, immediate: true)
     }
 
     /// Promote a stable partial to a final: endAudio the request so Apple
@@ -666,7 +764,7 @@ final class LocalTranslationPipeline {
         }
     }
 
-    private func startLane(_ lane: Lane) {
+    private func startLane(_ lane: Lane, immediate: Bool = false) {
         lane.retryTask?.cancel()
         lane.retryTask = nil
         lane.promotionTask?.cancel()
@@ -674,23 +772,27 @@ final class LocalTranslationPipeline {
         lane.awaitingPromotion = false
         lane.partialChangedAt = .distantPast
         lane.utteranceStartAt = .distantPast
-        // Bump generation BEFORE tearing down the old request: the 1110
-        // "No speech detected" that endAudio() on a nearly-empty request
-        // produces must arrive stamped with a stale generation and be
-        // dropped by the callback guard — otherwise it maps to
-        // restartImmediately and the lane storms forever.
-        lane.generation += 1
-        let hadRequest = lane.request != nil || lane.task != nil
-        lane.request?.endAudio()
-        lane.task?.cancel()
-        lane.request = nil
+        // Bump generation and clear lane state BEFORE cancelling the old task:
+        // any late callback or teardown-induced 1110 arrives stamped with a stale
+        // generation and is dropped before mutating state or emitting. Cancel the
+        // task BEFORE endAudio so Apple does not flush a trailing stale final.
+        let generation = lane.callbackGate.advanceGeneration()
+        lane.textGuard.reset()
+        let oldTask = lane.task
+        let oldRequest = lane.request
+        let hadRequest = oldRequest != nil || oldTask != nil
         lane.task = nil
-        let generation = lane.generation
+        lane.request = nil
+        lane.lastText = ""
+        lane.lastAlternatives = []
+        lane.lastConfidence = 0
+        oldTask?.cancel()
+        oldRequest?.endAudio()
 
         // E2S_START_GAP_MS>0: wait after tearing down the previous request
-        // before creating the next one — fresh requests born inside the
-        // teardown shadow die with instant 1110 on-device.
-        if Self.startGapMs > 0, hadRequest {
+        // before creating the next one — skipped on explicit immediate zero-gap
+        // rollovers/resyncs so spoken words are never dropped.
+        if !immediate, Self.startGapMs > 0, hadRequest {
             lane.retryTask = Task { @MainActor [weak self, weak lane] in
                 try? await Task.sleep(nanoseconds: UInt64(Self.startGapMs) * 1_000_000)
                 guard let self, let lane, !Task.isCancelled else { return }
@@ -708,8 +810,29 @@ final class LocalTranslationPipeline {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if mode == .transcription {
+            let localeId = lane.speechLocale.identifier
+            let isZhTw = DuoStudioFormatting.canonicalSpeechLocale(localeId).key == "zh-tw"
+            if #available(iOS 17.0, *), let lm = SpeechBiasStore.shared.languageModelConfig(for: localeId) {
+                request.customizedLanguageModel = lm
+            } else if #available(iOS 27.1, *), isZhTw, let stage = DuoStage.active {
+                request.customizedLanguageModel = stage.languageModel
+            }
+            let biasStrings = SpeechBiasStore.shared.contextualStrings(for: localeId)
+            if !biasStrings.isEmpty {
+                request.contextualStrings = biasStrings
+            } else if #available(iOS 27.1, *), isZhTw, let stage = DuoStage.active {
+                // Short, nearby phrases bias the existing recognition request. They
+                // are never emitted as transcripts or used to move the cursor.
+                let start = max(0, stage.index ?? 0)
+                request.contextualStrings = stage.pack.cues.dropFirst(start).prefix(6).map(\.zh)
+            }
+        }
+        #endif
         lane.request = request
         lane.lastText = ""
+        lane.lastAlternatives = []
         lane.lastConfidence = 0
         lane.appendedBuffers = 0
         // New request may carry a different nativeAudioFormat — drop the
@@ -719,80 +842,112 @@ final class LocalTranslationPipeline {
         let nf = request.nativeAudioFormat
         Bridge.log("LocalTranslation: lane \(lane.speechLocale.identifier) request nativeAudioFormat commonFormat=\(nf.commonFormat.rawValue) sampleRate=\(nf.sampleRate) channels=\(nf.channelCount) interleaved=\(nf.isInterleaved)")
 
+        let seqCounter = LockedCallbackSequence()
         lane.task = lane.recognizer.recognitionTask(with: request) { [weak self, weak lane] result, error in
-            guard let self, let lane else { return }
-            Task { @MainActor in
-                // A callback from a superseded task — including the
-                // cancellation error our own startLane/teardown triggered —
-                // must not touch lane state or schedule another start.
-                guard lane.generation == generation else { return }
-                if let result {
-                    // A real result clears the failure streak and proves the
-                    // lane recovered — a previously reported all-lanes-down
-                    // episode may re-report if it happens again. It also
-                    // cancels a pending low-buffer-1110 retry: the task
-                    // demonstrably survived, so restarting it would only
-                    // drop the in-flight utterance.
-                    lane.retryAttempt = 0
-                    lane.retryTask?.cancel()
-                    lane.retryTask = nil
-                    lane.failed = false
-                    self.emittedSpeechUnavailable = false
-                    self.handleLaneResult(lane: lane, result: result)
-                }
-                if let error {
-                    let nsError = error as NSError
-                    let disposition = LocalTranslationLocales.laneErrorDisposition(
-                        domain: nsError.domain,
-                        code: nsError.code,
-                        message: error.localizedDescription
-                    )
-                    Bridge.log("LocalTranslation: lane \(lane.speechLocale.identifier) error domain=\(nsError.domain) code=\(nsError.code) disposition=\(disposition): \(error.localizedDescription)")
-                    guard self.active, !lane.failed else { return }
-                    // An error during a promoted endAudio means no Apple
-                    // final is coming — for restart dispositions, commit
-                    // the last partial as final first so the utterance is
-                    // not lost. stopAndSurface still fails the lane.
-                    if lane.awaitingPromotion,
-                       disposition == .restartImmediately || disposition == .retryWithBackoff {
-                        self.commitPromotedFinal(lane)
-                        return
+            let seq = seqCounter.next()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let lane, self.active else { return }
+                    // Strict `(generation, seq)` gate BEFORE any state mutation or
+                    // bridge emission: a callback from a cancelled/rolled-over task
+                    // or an out-of-order hop can never touch state or emit stale text.
+                    guard lane.callbackGate.accept(generation: generation, seq: seq) else { return }
+                    if let result {
+                        // A real result clears the failure streak and proves the
+                        // lane recovered — a previously reported all-lanes-down
+                        // episode may re-report if it happens again. It also
+                        // cancels a pending low-buffer-1110 retry: the task
+                        // demonstrably survived, so restarting it would only
+                        // drop the in-flight utterance.
+                        lane.retryAttempt = 0
+                        lane.retryTask?.cancel()
+                        lane.retryTask = nil
+                        lane.failed = false
+                        self.emittedSpeechUnavailable = false
+                        self.handleLaneResult(lane: lane, result: result)
                     }
-                    switch disposition {
-                    case .ignore:
-                        break
-                    case .restartImmediately:
-                        // A 1110 on a request that saw almost no audio is
-                        // ambiguous: it may be a teardown artifact on a task
-                        // that keeps running, or a terminal error that leaves
-                        // the lane silently dead (observed on-device: en-US
-                        // 1110 166ms after request start, then zero results
-                        // forever). Bounded retry covers both — a surviving
-                        // task's next result cancels the pending restart, a
-                        // dead one gets restarted, and a recognizer that
-                        // keeps erroring exhausts into markLaneFailed where
-                        // the failure surfaces instead of hiding.
-                        if nsError.domain == "kAFAssistantErrorDomain", nsError.code == 1110,
-                           lane.appendedBuffers < 10 {
-                            Bridge.log("LocalTranslation: lane \(lane.speechLocale.identifier) 1110 with only \(lane.appendedBuffers) buffers appended; bounded retry")
-                            self.scheduleLaneRetry(lane)
-                            break
+                    if let error {
+                        // Re-check generation in case handleLaneResult (e.g. isFinal) already
+                        // rolled the lane over onto a fresh generation.
+                        guard lane.generation == generation else { return }
+                        let nsError = error as NSError
+                        let disposition = LocalTranslationLocales.laneErrorDisposition(
+                            domain: nsError.domain,
+                            code: nsError.code,
+                            message: error.localizedDescription
+                        )
+                        Bridge.log("LocalTranslation: lane \(lane.speechLocale.identifier) error domain=\(nsError.domain) code=\(nsError.code) disposition=\(disposition): \(error.localizedDescription)")
+                        guard self.active, !lane.failed else { return }
+                        // An error during a promoted endAudio means no Apple
+                        // final is coming — for restart dispositions, commit
+                        // the last partial as final first so the utterance is
+                        // not lost. stopAndSurface still fails the lane.
+                        if lane.awaitingPromotion,
+                           disposition == .restartImmediately || disposition == .retryWithBackoff {
+                            self.commitPromotedFinal(lane)
+                            return
                         }
-                        self.startLane(lane)
-                    case .retryWithBackoff:
-                        self.scheduleLaneRetry(lane)
-                    case .stopAndSurface:
-                        self.markLaneFailed(lane, reason: "stopAndSurface")
+                        switch disposition {
+                        case .ignore:
+                            break
+                        case .restartImmediately:
+                            // A 1110 on a request that saw almost no audio is
+                            // ambiguous: it may be a teardown artifact on a task
+                            // that keeps running, or a terminal error that leaves
+                            // the lane silently dead (observed on-device: en-US
+                            // 1110 166ms after request start, then zero results
+                            // forever). Bounded retry covers both — a surviving
+                            // task's next result cancels the pending restart, a
+                            // dead one gets restarted, and a recognizer that
+                            // keeps erroring exhausts into markLaneFailed where
+                            // the failure surfaces instead of hiding.
+                            if nsError.domain == "kAFAssistantErrorDomain", nsError.code == 1110,
+                               lane.appendedBuffers < 10 {
+                                Bridge.log("LocalTranslation: lane \(lane.speechLocale.identifier) 1110 with only \(lane.appendedBuffers) buffers appended; bounded retry")
+                                self.scheduleLaneRetry(lane)
+                                break
+                            }
+                            self.startLane(lane, immediate: self.mode == .transcription)
+                        case .retryWithBackoff:
+                            self.scheduleLaneRetry(lane)
+                        case .stopAndSurface:
+                            if self.mode == .transcription {
+                                // On-device teleprompter transcription must never permanently die;
+                                // recover with capped backoff instead of stranding the speaker.
+                                self.scheduleLaneRetry(lane)
+                            } else {
+                                self.markLaneFailed(lane, reason: "stopAndSurface")
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Bounded exponential backoff for retryWithBackoff errors: 0.5s
-    /// doubling, capped at 8s, at most maxLaneRetries attempts per failure
-    /// streak. A real result or an utterance reset clears the streak.
+    /// Exponential backoff for retryWithBackoff errors.
+    /// - In `.transcription` mode (teleprompter): NEVER permanently gives up while active —
+    ///   caps backoff at `3.5s` and recovers indefinitely (any valid result resets `retryAttempt = 0`).
+    /// - In `.translation` mode: bounded at `maxLaneRetries` (`5`) before surfacing unavailable.
     private func scheduleLaneRetry(_ lane: Lane) {
+        if mode == .transcription {
+            lane.retryAttempt += 1
+            let attempt = lane.retryAttempt
+            let delay = LocalTranslationLocales.transcriptionRetryDelay(attempt: attempt)
+            let generation = lane.generation
+            Bridge.log("LocalTranscription: lane \(lane.speechLocale.identifier) recovery retry #\(attempt) in \(delay)s")
+            lane.retryTask?.cancel()
+            lane.retryTask = Task { @MainActor [weak self, weak lane] in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let self, let lane, !Task.isCancelled else { return }
+                lane.retryTask = nil
+                guard self.active, lane.generation == generation else { return }
+                self.stallWatchdog.markStarted(at: Date())
+                self.startLane(lane, immediate: true)
+            }
+            return
+        }
+
         guard lane.retryAttempt < Self.maxLaneRetries else {
             markLaneFailed(lane, reason: "backoff-exhausted")
             return
@@ -836,17 +991,59 @@ final class LocalTranslationPipeline {
     private func handleLaneResult(lane: Lane, result: SFSpeechRecognitionResult) {
         guard active else { return }
         let transcription = result.bestTranscription
-        let newText = transcription.formattedString
+        let rawText = transcription.formattedString
+        var rawAlts: [String] = []
+        var seenAlts = Set<String>()
+        for candidate in result.transcriptions.prefix(5) {
+            let trimmedAlt = candidate.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedAlt.isEmpty, seenAlts.insert(trimmedAlt).inserted {
+                rawAlts.append(trimmedAlt)
+            }
+        }
         let now = Date()
-        if newText != lane.lastText {
+
+        let effectiveText: String
+        let effectiveAlts: [String]
+        if mode == .transcription {
+            let decision = lane.textGuard.evaluate(
+                text: rawText,
+                alternatives: rawAlts,
+                isFinal: result.isFinal
+            )
+            if !decision.shouldEmit {
+                if result.isFinal {
+                    startLane(lane, immediate: true)
+                }
+                return
+            }
+            // Only accepted, non-dropped results reset the active-speech stall watchdog so a
+            // stream of empty or truncated flicker callbacks can never suppress stall recovery.
+            self.stallWatchdog.noteRecognizerCallback(at: now)
+            if let priorFinal = decision.priorFinalText, !priorFinal.isEmpty {
+                let savedAlts = lane.lastAlternatives
+                lane.lastAlternatives = decision.priorFinalAlternatives
+                emit(lane: lane, text: priorFinal, isFinal: true)
+                lane.lastAlternatives = savedAlts
+                lastEmittedPartial = ""
+            }
+            effectiveText = decision.text
+            effectiveAlts = decision.alternatives
+        } else {
+            self.stallWatchdog.noteRecognizerCallback(at: now)
+            effectiveText = rawText
+            effectiveAlts = rawAlts
+        }
+
+        if effectiveText != lane.lastText {
             // Text actually changed — reset the stability clock; a fresh
             // non-empty text also (re)starts the utterance-age clock.
             lane.partialChangedAt = now
-            if lane.utteranceStartAt == .distantPast, !newText.isEmpty {
+            if lane.utteranceStartAt == .distantPast, !effectiveText.isEmpty {
                 lane.utteranceStartAt = now
             }
         }
-        lane.lastText = newText
+        lane.lastText = effectiveText
+        lane.lastAlternatives = effectiveAlts
         let confidences = transcription.segments.map { $0.confidence }
         lane.lastConfidence = confidences.isEmpty ? 0 : confidences.reduce(0, +) / Float(confidences.count)
         lane.lastResultAt = now
@@ -859,10 +1056,18 @@ final class LocalTranslationPipeline {
                 lane.promotionTask = nil
                 Bridge.log("LocalTranslation: lane \(lane.speechLocale.identifier) promoted final outcome=apple-final")
             }
-            guard let best = bestLane(isFinal: true) else {
+            let winner: Lane?
+            if mode == .transcription, lanes.count == 1, !lane.lastText.isEmpty {
+                // Single-lane on-device zh-TW transcription: Apple occasionally reports 0.0 segment
+                // confidence on valid finals; never silently drop the only lane's final.
+                winner = lane
+            } else {
+                winner = bestLane(isFinal: true)
+            }
+            guard let best = winner else {
                 // A final below the confidence floor still terminates the
                 // request — restart the lane or it goes silent forever.
-                startLane(lane)
+                startLane(lane, immediate: mode == .transcription)
                 return
             }
             // The final winner becomes the preferred partial lane: raw
@@ -872,12 +1077,12 @@ final class LocalTranslationPipeline {
             preferredPartialLane = best
             if best === lane {
                 emit(lane: lane, text: lane.lastText, isFinal: true)
-                resetLanes()
+                resetLanes(immediate: mode == .transcription)
             } else {
                 // A final from a non-best lane is dropped — but the final
                 // also terminated this lane's request, so restart it or
                 // the lane goes silent while the other lane talks.
-                startLane(lane)
+                startLane(lane, immediate: mode == .transcription)
             }
             return
         }
@@ -911,7 +1116,7 @@ final class LocalTranslationPipeline {
         return candidates[index]
     }
 
-    private func resetLanes() {
+    private func resetLanes(immediate: Bool = false) {
         // A finalized request cannot accept more audio; restart every lane so
         // recognition continues seamlessly into the next utterance. A new
         // utterance is a fresh restart budget for a previously failing lane.
@@ -919,7 +1124,7 @@ final class LocalTranslationPipeline {
         for lane in lanes {
             lane.retryAttempt = 0
             lane.failed = false
-            startLane(lane)
+            startLane(lane, immediate: immediate)
         }
     }
 
@@ -936,9 +1141,11 @@ final class LocalTranslationPipeline {
             let utteranceId = "at-\(utteranceCounter)"
             if isFinal { utteranceCounter += 1 }
             let now = Int(Date().timeIntervalSince1970 * 1000)
+            let alts = lane.lastAlternatives.isEmpty ? [trimmed] : lane.lastAlternatives
             Bridge.sendLocalTranscription(transcription: [
                 "type": "local_transcription",
                 "text": trimmed,
+                "alternatives": alts,
                 "isFinal": isFinal,
                 "transcribeLanguage": lane.speechLocale.identifier,
                 "provider": "apple-speech",
@@ -1189,7 +1396,7 @@ private final class LocalTranslationEngine: ObservableObject {
                 "targetLanguage": self.targetWireTag,
                 "originalText": job.sourceText,
                 "utteranceId": job.utteranceId,
-                "provider": "apple-speech-translation",
+                "provider": "apple-local",
             ])
         }
     }
@@ -1341,6 +1548,102 @@ private extension LocalTranslationPipeline {
             return nil
         @unknown default:
             return nil
+        }
+    }
+}
+
+/// Shared on-device multi-locale speech biasing store (iOS 17+ SFCustomLanguageModelData +
+/// all-iOS contextualStrings) for talk hotwords and sliding upcoming-sentence windows.
+/// Buckets are isolated per canonical locale (`en-us`, `zh-tw`, etc.) so English Studio
+/// speeches and the zh-TW 1204 deck never overwrite each other.
+@MainActor
+final class SpeechBiasStore {
+    static let shared = SpeechBiasStore()
+
+    private var bucketStore = SpeechBiasLocaleBucketStore()
+    private var prepTasks: [String: Task<Void, Never>] = [:]
+    private var modelDirectories: [String: URL] = [:]
+    private var languageModels: [String: AnyObject] = [:]
+
+    /// Backward-compatible convenience accessor for DuoStage (zh-TW).
+    @available(iOS 17.0, *)
+    var languageModelConfig: SFSpeechLanguageModel.Configuration? {
+        languageModelConfig(for: "zh-TW")
+    }
+
+    @available(iOS 17.0, *)
+    func languageModelConfig(for locale: String = "zh-TW") -> SFSpeechLanguageModel.Configuration? {
+        let key = DuoStudioFormatting.canonicalSpeechLocale(locale).key
+        return languageModels[key] as? SFSpeechLanguageModel.Configuration
+    }
+
+    func configure(hotwords: [String], phrases: [String], locale: String? = nil) {
+        let result = bucketStore.configure(hotwords: hotwords, phrases: phrases, locale: locale)
+        guard result.changed else { return }
+
+        if #available(iOS 17.0, *) {
+            prepTasks[result.key]?.cancel()
+            prepTasks[result.key] = Task {
+                await prepareCustomLanguageModel(
+                    key: result.key,
+                    localeIdentifier: result.localeIdentifier,
+                    hotwords: result.hotwords,
+                    phrases: result.phrases
+                )
+            }
+        }
+    }
+
+    func updateWindow(phrases: [String], locale: String? = nil) {
+        bucketStore.updateWindow(phrases: phrases, locale: locale)
+    }
+
+    func contextualStrings(for locale: String = "zh-TW") -> [String] {
+        bucketStore.contextualStrings(for: locale)
+    }
+
+    @available(iOS 17.0, *)
+    private func prepareCustomLanguageModel(
+        key: String,
+        localeIdentifier: String,
+        hotwords: [String],
+        phrases: [String]
+    ) async {
+        let locale = Locale(identifier: localeIdentifier)
+        guard SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition == true else { return }
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return }
+        guard !hotwords.isEmpty || !phrases.isEmpty else { return }
+
+        let oldDir = modelDirectories[key]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("e2s-lm-\(key)-\(UUID().uuidString)")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = SFCustomLanguageModelData(
+                locale: locale,
+                identifier: "org.audreyt.easy2see.speechbias.\(key)",
+                version: directory.lastPathComponent
+            )
+            for hw in hotwords {
+                data.insert(phraseCount: .init(phrase: hw, count: 4))
+            }
+            for phrase in phrases {
+                data.insert(phraseCount: .init(phrase: phrase, count: 1))
+            }
+            let input = directory.appendingPathComponent("phrases")
+            try await data.export(to: input)
+            try Task.checkCancellation()
+            let config = SFSpeechLanguageModel.Configuration(languageModel: directory.appendingPathComponent("model"))
+            try await SFSpeechLanguageModel.prepareCustomLanguageModel(for: input, configuration: config)
+            try Task.checkCancellation()
+            languageModels[key] = config
+            modelDirectories[key] = directory
+            if let oldDir { try? FileManager.default.removeItem(at: oldDir) }
+            Bridge.log("SpeechBiasStore: prepared \(localeIdentifier) custom LM (\(hotwords.count) hotwords, \(phrases.count) phrases)")
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            if !Task.isCancelled {
+                Bridge.log("SpeechBiasStore: \(localeIdentifier) custom LM unavailable (\(error.localizedDescription)); using contextualStrings")
+            }
         }
     }
 }

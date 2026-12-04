@@ -1,158 +1,133 @@
 /// <reference types="bun-types" />
-
-import {beforeEach, describe, expect, mock, test} from "bun:test"
-
+import {beforeEach, expect, mock, test} from "bun:test"
 import {bluetoothSdk} from "./bluetoothSdkTestMock"
 import {reactNativePlatform as platform} from "./reactNativeTestMock"
+import type {LocalTranslationState} from "../LocalTranslationCoordinator"
+import type {TranslationEngine} from "../TranslationSubscriptions"
+import type {TranslationPair} from "../TranscriptionRouting"
 
-// The coordinator destructures `Platform` at import time, and bun links the
-// react-native mock once per process, so every suite mutates the one shared
-// object from reactNativeTestMock instead of installing its own.
-platform.OS = "ios"
-platform.Version = "27.0"
-
-const featureFlags: Record<string, boolean> = {}
-// The coordinator lives at src/services/, so bootstrap is ../../runtime — the
-// previous "../runtime/bootstrap" specifier resolved nowhere and the mock was
-// silently a no-op (the real isFeatureEnabled defaults every flag on).
+const features: Record<string, boolean> = {}
 mock.module("../../runtime/bootstrap", () => ({
-  isFeatureEnabled: (name: string) => featureFlags[name] !== false,
+  isFeatureEnabled: (name: string) => features[name] !== false,
 }))
-
-// Import AFTER the mocks are registered: the coordinator is a module-level
-// singleton that captures `Platform` and the native SDK at import time.
 const {default: coordinator} = await import("../LocalTranslationCoordinator")
+let states: LocalTranslationState[] = []
+let calls: {active: boolean; engine?: TranslationEngine; pairs: TranslationPair[]}[] = []
+let probes: TranslationEngine[] = []
+let sequence = 0
+const pairs = () => [{source: "en-US", target: `zh-TW-${++sequence}`}]
 
-type Verdict = {available: boolean; reason: string}
-type Pair = {source: string; target: string}
-
-let probeCalls: Pair[][] = []
-let activationCalls: [boolean, unknown, string | null | undefined][] = []
-let published: boolean[] = []
-
-/**
- * `onSubscriptionChange` and `onNativeUnavailable` kick off `reconcile()`
- * without returning its promise. Every awaited call inside it is an
- * already-resolved mock, so draining the microtask queue settles it — no
- * wall-clock timer.
- */
-const settle = async () => {
-  for (let i = 0; i < 8; i++) await Promise.resolve()
-}
-
-/** Distinct target per case: the coordinator caches probe verdicts by pair key. */
-let seq = 0
-const freshPairs = (): Pair[] => [{source: "en-US", target: `zh-TW-${++seq}`}]
-
-const installProbe = (verdict: Verdict | Error) => {
-  bluetoothSdk.probeLocalTranslation = async (pairs: Pair[]) => {
-    probeCalls.push(pairs)
-    if (verdict instanceof Error) throw verdict
-    return verdict
-  }
-}
-
-beforeEach(() => {
-  probeCalls = []
-  activationCalls = []
-  published = []
+beforeEach(async () => {
+  bluetoothSdk.setLocalTranslation = async () => {}
+  await coordinator.onSubscriptionChange([])
+  calls = []
+  states = []
+  probes = []
   platform.OS = "ios"
-  for (const key of Object.keys(featureFlags)) delete featureFlags[key]
-  bluetoothSdk.setLocalTranslation = async (active: boolean, pairs: unknown, probeReason?: string | null) => {
-    activationCalls.push([active, pairs, probeReason])
+  for (const key of Object.keys(features)) delete features[key]
+  bluetoothSdk.getLocalSpeechCapabilities = () => ({translationEngineSelection: true})
+  bluetoothSdk.probeLocalTranslation = async (_pairs: TranslationPair[], engine: TranslationEngine) => {
+    probes.push(engine)
+    return {available: true, reason: "ok"}
   }
-  coordinator.setCloudFallbackHandler((cloudFallback: boolean) => {
-    published.push(cloudFallback)
-  })
+  bluetoothSdk.setLocalTranslation = async (active: boolean, requested: TranslationPair[], _reason?: string | null, engine?: TranslationEngine) => {
+    calls.push({active, engine, pairs: requested})
+  }
+  coordinator.setStateHandler((state) => states.push(state))
 })
 
-describe("local translation coordinator", () => {
-  test("an available probe activates the on-device hop and never falls back to cloud", async () => {
-    installProbe({available: true, reason: "ok"})
-    const pairs = freshPairs()
+test("strict default selects Apple locally even when native auto would use either Gemini provider", async () => {
+  // Simulate both installed network providers. Native chooses them only when
+  // JS passes auto/tibetan_in, so this guards the actual cross-language input.
+  const network: string[] = []
+  bluetoothSdk.setLocalTranslation = async (active: boolean, _pairs: TranslationPair[], _reason: unknown, engine: TranslationEngine) => {
+    if (active && engine !== "local") network.push(engine === "auto" ? "gemini-live" : "gemini-tibetan-in")
+  }
+  await coordinator.onSubscriptionChange(pairs())
+  expect(coordinator.isActive()).toBe(true)
+  expect(probes).toEqual(["local"])
+  expect(network).toEqual([])
+})
 
-    coordinator.onSubscriptionChange(pairs)
-    await settle()
-
-    expect(probeCalls).toEqual([pairs])
-    expect(activationCalls).toEqual([[true, pairs, "ok"]])
-    expect(coordinator.isActive()).toBe(true)
-    expect(published).toEqual([false])
-  })
-
-  test("an unavailable probe leaves the hop off and publishes the cloud fallback", async () => {
-    // What an iOS Simulator actually reports: no on-device recognizer lane.
-    installProbe({available: false, reason: "no-on-device-recognizer"})
-    const pairs = freshPairs()
-
-    coordinator.onSubscriptionChange(pairs)
-    await settle()
-
-    expect(activationCalls).toEqual([[false, pairs, "no-on-device-recognizer"]])
+for (const capability of ["false", "missing"] as const) {
+  test(`older native capability ${capability} fails closed without probing or activating`, async () => {
+    bluetoothSdk.getLocalSpeechCapabilities = capability === "false" ? () => ({translationEngineSelection: false}) : undefined
+    await coordinator.onSubscriptionChange(pairs())
     expect(coordinator.isActive()).toBe(false)
-    expect(published).toEqual([true])
+    expect(probes).toEqual([])
+    expect(calls.map(({active, engine}) => ({active, engine}))).toEqual([{active: false, engine: "local"}])
+    expect(states.at(-1)?.reason).toBe("native-upgrade-required")
   })
+}
 
-  test("a thrown probe falls back to cloud and is not cached", async () => {
-    installProbe(new Error("probeLocalTranslation is not a function"))
-    const pairs = freshPairs()
+test("unavailable probe never activates a network fallback", async () => {
+  bluetoothSdk.probeLocalTranslation = async () => ({available: false, reason: "speech-denied"})
+  await coordinator.onSubscriptionChange(pairs())
+  expect(calls.map(({active, engine}) => ({active, engine}))).toEqual([{active: false, engine: "local"}])
+  expect(states.at(-1)).toEqual({active: false, engine: "local", reason: "speech-denied"})
+})
 
-    coordinator.onSubscriptionChange(pairs)
-    await settle()
+test("an activation failure is unavailable rather than active", async () => {
+  bluetoothSdk.setLocalTranslation = async () => { throw new Error("old native") }
+  await coordinator.onSubscriptionChange(pairs())
+  expect(coordinator.isActive()).toBe(false)
+  expect(states.at(-1)?.reason).toBe("activation-failed")
+})
 
-    expect(activationCalls).toEqual([[false, pairs, "probe-failed"]])
-    expect(published).toEqual([true])
+test("network modes are explicit and denied when cloud speech is disabled", async () => {
+  await coordinator.onSubscriptionChange(pairs(), "tibetan_in")
+  expect(calls.at(-1)?.engine).toBe("tibetan_in")
+  expect(coordinator.isActive()).toBe(true)
+  features.cloudSpeech = false
+  await coordinator.onSubscriptionChange(pairs(), "auto")
+  expect(calls.at(-1)?.active).toBe(false)
+  expect(probes).toEqual(["tibetan_in"])
+})
 
-    // Not cached: reconciling the same pairs probes the native side again.
-    installProbe({available: true, reason: "ok"})
-    coordinator.onSubscriptionChange([...pairs])
-    await settle()
+test("subscription removal during a probe cannot activate stale audio", async () => {
+  const probe = Promise.withResolvers<{available: boolean; reason: string}>()
+  const entered = Promise.withResolvers<void>()
+  bluetoothSdk.probeLocalTranslation = () => { entered.resolve(); return probe.promise }
+  const running = coordinator.onSubscriptionChange(pairs())
+  await entered.promise
+  const stopped = coordinator.onSubscriptionChange([])
+  probe.resolve({available: true, reason: "ok"})
+  await Promise.all([running, stopped])
+  // The pipeline was already stopped before the pending probe; no native
+  // call is needed to keep it stopped.
+  expect(calls).toEqual([])
+  expect(coordinator.isActive()).toBe(false)
+})
 
-    expect(probeCalls.length).toBe(2)
-    expect(activationCalls.at(-1)).toEqual([true, [...pairs], "ok"])
-  })
+test("resubscribe during shutdown serializes reactivation after teardown", async () => {
+  const requested = pairs()
+  await coordinator.onSubscriptionChange(requested)
+  const shutdown = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  bluetoothSdk.setLocalTranslation = async (active: boolean, requested: TranslationPair[], _reason: unknown, engine: TranslationEngine) => {
+    calls.push({active, pairs: requested, engine})
+    if (!active) { entered.resolve(); await shutdown.promise }
+  }
+  const stopping = coordinator.onSubscriptionChange([])
+  await entered.promise
+  const restarting = coordinator.onSubscriptionChange(requested)
+  shutdown.resolve()
+  await Promise.all([stopping, restarting])
+  expect(calls.map(({active}) => active)).toEqual([true, false, true])
+  expect(coordinator.isActive()).toBe(true)
+})
 
-  test("a late native failure returns an active hop to the cloud", async () => {
-    installProbe({available: true, reason: "needs-download"})
-    const pairs = freshPairs()
-
-    coordinator.onSubscriptionChange(pairs)
-    await settle()
-    expect(coordinator.isActive()).toBe(true)
-    expect(published).toEqual([false])
-
-    coordinator.onNativeUnavailable("prepare-threw")
-    await settle()
-
-    expect(coordinator.isActive()).toBe(false)
-    expect(published).toEqual([false, true])
-    expect(activationCalls.at(-1)).toEqual([false, pairs, "prepare-threw"])
-  })
-
-  test("android never probes and never falls back to cloud", async () => {
-    installProbe({available: true, reason: "ok"})
-    platform.OS = "android"
-    const pairs = freshPairs()
-
-    coordinator.onSubscriptionChange(pairs)
-    await settle()
-
-    expect(probeCalls).toEqual([])
-    expect(activationCalls).toEqual([[true, pairs, null]])
-    expect(published).toEqual([false])
-  })
-  test("cloudSpeech off (local-only deployment) suppresses the cloud fallback entirely", async () => {
-    // Easy2See: no Core/Runtime exists, so an unavailable on-device hop must
-    // produce silence — never a cloud subscription attempt.
-    featureFlags["cloudSpeech"] = false
-    installProbe({available: false, reason: "no-on-device-recognizer"})
-    const pairs = freshPairs()
-
-    coordinator.onSubscriptionChange(pairs)
-    await settle()
-
-    expect(activationCalls).toEqual([[false, pairs, "no-on-device-recognizer"]])
-    expect(coordinator.isActive()).toBe(false)
-    expect(published).toEqual([false])
-  })
+test("returning to the applied pair during another probe restores its active status", async () => {
+  const original = pairs()
+  await coordinator.onSubscriptionChange(original)
+  const probe = Promise.withResolvers<{available: boolean; reason: string}>()
+  const entered = Promise.withResolvers<void>()
+  bluetoothSdk.probeLocalTranslation = () => { entered.resolve(); return probe.promise }
+  const pending = coordinator.onSubscriptionChange(pairs())
+  await entered.promise
+  const restored = coordinator.onSubscriptionChange(original)
+  probe.resolve({available: true, reason: "ok"})
+  await Promise.all([pending, restored])
+  expect(coordinator.isActive()).toBe(true)
+  expect(calls).toEqual([{active: true, engine: "local", pairs: original}])
 })

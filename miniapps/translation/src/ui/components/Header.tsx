@@ -1,7 +1,13 @@
 import {Languages} from "lucide-react"
 
-import {TranslationSettings} from "../hooks/useSettings"
+import {TranslationEngine, TranslationSettings} from "../hooks/useSettings"
 import {getLanguageName, getFlagEmoji} from "../lib/languages"
+
+const ENGINE_LABELS: Record<TranslationEngine, string> = {
+  auto: "Gemini Live · Cloud",
+  tibetan_in: "Tibetan Input · Cloud",
+  local: "On-Device",
+}
 
 interface HeaderProps {
   connected: boolean
@@ -11,6 +17,7 @@ interface HeaderProps {
   error: string | null
   settings: TranslationSettings | null
   onToggleTargetLanguageSelector: () => void
+  onUpdateTranslationEngine: (engine: TranslationEngine) => Promise<boolean>
   onReconnect: () => void
   isTargetLanguageSelectorOpen?: boolean
 }
@@ -23,22 +30,44 @@ export function Header({
   error,
   settings,
   onToggleTargetLanguageSelector,
+  onUpdateTranslationEngine,
   onReconnect,
   isTargetLanguageSelectorOpen = false,
 }: HeaderProps) {
+  const engine: TranslationEngine = settings?.translationEngine ?? "local"
+  const isTibetanIn = engine === "tibetan_in"
+
+  const handleToggleTibetanIn = () => {
+    void onUpdateTranslationEngine(isTibetanIn ? "auto" : "tibetan_in")
+  }
+
   return (
     <div className="w-full flex flex-col">
-      {/* Top header bar */}
+      {/* Top header bar — reserve right ~112px for the host floating CapsuleMenu */}
       <div
-        className="w-full h-[46px] px-6 backdrop-blur-lg flex justify-center items-center"
+        className="w-full h-[46px] pl-4 pr-[112px] backdrop-blur-lg flex justify-start items-center gap-2.5"
         style={{backgroundColor: appBarBackground}}>
         {/* Title with icon */}
-        <div className="flex justify-start items-center gap-2">
-          <Languages className="w-6 h-6" color="#FFFFFF" />
-          <div className="text-center text-white text-lg font-semibold font-['Red_Hat_Display'] leading-6">
+        <div className="flex justify-start items-center gap-2 min-w-0">
+          <Languages className="w-5 h-5 flex-shrink-0" color="#FFFFFF" />
+          <div className="text-white text-base sm:text-lg font-semibold font-['Red_Hat_Display'] leading-6 truncate">
             Translation
           </div>
         </div>
+
+        {/* Compact engine status indicator — kept on the left clear of CapsuleMenu */}
+        {settings && (
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-white text-[11px] font-semibold font-['Red_Hat_Display'] flex-shrink-0"
+            title={`Engine: ${ENGINE_LABELS[engine]}`}>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isTibetanIn ? "bg-amber-300" : engine === "local" ? "bg-sky-200" : "bg-emerald-300"
+              }`}
+            />
+            <span>{ENGINE_LABELS[engine]}</span>
+          </div>
+        )}
       </div>
 
       {/* Connection error banner */}
@@ -56,66 +85,75 @@ export function Header({
         </div>
       )}
 
-      {/* Target language selector bar with chips - hidden when selector is open */}
+      {/* Target language + 1-tap Tibetan-In control bar - hidden when selector is open */}
       {!isTargetLanguageSelectorOpen && (
-        <button
-          onClick={onToggleTargetLanguageSelector}
-          className="w-full px-3 py-3 bg-white dark:bg-zinc-900 rounded-bl-2xl rounded-br-2xl backdrop-blur-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors flex items-center gap-2 shadow-md">
+        <div className="w-full px-3 py-2.5 bg-white dark:bg-zinc-900 rounded-bl-2xl rounded-br-2xl backdrop-blur-lg flex items-center justify-between gap-2 shadow-md">
           {settings && (
             <>
-              {/* Connection status indicator - before all chips */}
-              <div
-                className={`w-2.5 h-2.5 rounded-full flex-shrink-0 transition-colors ${
-                  connected ? "bg-green-500" : "bg-red-500"
-                }`}
-                style={connected ? {backgroundColor: accentColor} : {}}
-                title={connected ? "Connected" : "Disconnected"}
-              />
+              <button
+                onClick={onToggleTargetLanguageSelector}
+                className="flex-1 min-w-0 flex items-center gap-2 py-0.5 pr-1 rounded-xl hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+                {/* Connection status indicator */}
+                <div
+                  className={`w-2.5 h-2.5 rounded-full flex-shrink-0 transition-colors ${
+                    connected ? "bg-green-500" : "bg-red-500"
+                  }`}
+                  style={connected ? {backgroundColor: accentColor} : {}}
+                  title={connected ? "Connected" : "Disconnected"}
+                />
 
-              {/* Scrollable chips container with fade-out edges */}
-              <div className="relative flex-1 min-w-0">
-                {/* Left fade gradient */}
-                <div className="absolute left-0 top-0 bottom-0 w-1 bg-gradient-to-r from-white dark:from-zinc-900 to-transparent pointer-events-none z-10" />
-
-                {/* Scrollable chips */}
-                <div className="flex items-center gap-3 overflow-x-auto scrollbar-hide">
-                  <div className="px-0"></div>
-                  <span className="text-sm font-semibold text-gray-700 dark:text-zinc-200 flex-shrink-0">Target</span>
+                {/* Target chip */}
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                   <div
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-full flex-shrink-0"
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full min-w-0 max-w-full"
                     style={{backgroundColor: accentColor, color: accentForeground}}>
-                    <span className="text-base">{getFlagEmoji(settings.targetLanguage)}</span>
-                    <span className="text-sm font-semibold font-['Red_Hat_Display']">
+                    <span className="text-sm flex-shrink-0">{getFlagEmoji(settings.targetLanguage)}</span>
+                    <span className="text-xs sm:text-sm font-semibold font-['Red_Hat_Display'] truncate">
                       {getLanguageName(settings.targetLanguage)}
                     </span>
                   </div>
-                  <div className="px-0"></div>
                 </div>
 
-                {/* Right fade gradient */}
-                <div className="absolute right-0 top-0 bottom-0 w-1 bg-gradient-to-l from-white dark:from-zinc-900 to-transparent pointer-events-none z-10" />
-              </div>
+                {/* Dropdown arrow */}
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="flex-shrink-0">
+                  <path
+                    d="M6 9L12 15L18 9"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="text-gray-600 dark:text-zinc-300"
+                  />
+                </svg>
+              </button>
 
-              {/* Dropdown arrow - fixed at right edge, always visible */}
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                className="flex-shrink-0">
-                <path
-                  d="M6 9L12 15L18 9"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="text-gray-600 dark:text-zinc-300"
-                />
-              </svg>
+              {/* 1-tap Tibetan speech input toggle pill */}
+              <button
+                type="button"
+                onClick={handleToggleTibetanIn}
+                aria-pressed={isTibetanIn}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold font-['Red_Hat_Display'] flex-shrink-0 transition-colors border ${
+                  isTibetanIn
+                    ? "bg-amber-600 text-white border-amber-700 shadow-sm"
+                    : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                }`}
+                title={
+                  isTibetanIn
+                    ? "Cloud processing active — tap to return to Gemini Live cloud processing"
+                    : "Send spoken Tibetan audio to Gemini cloud processing"
+                }>
+                <span>🏔️</span>
+                <span>བོད་སྐད་ · Cloud</span>
+              </button>
             </>
           )}
-        </button>
+        </div>
       )}
     </div>
   )

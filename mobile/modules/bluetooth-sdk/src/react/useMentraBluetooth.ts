@@ -13,7 +13,7 @@ import type {
   Device,
   DeviceModel,
   GlassesConnectionStatus,
-  HotspotStatus,
+  GlassesHeat,
   PublicBluetoothStatus,
   PublicGlassesStatus,
   MicMode,
@@ -76,7 +76,8 @@ export type GlassesRuntimeState =
       connection: Extract<GlassesConnectionStatus, {state: "connected"}>
       device: ConnectedGlassesInfo
       firmware: FirmwareInfo
-      hotspot: HotspotStatus
+      /** Whether the glasses are too hot for camera work. */
+      heat: GlassesHeat
       ready: boolean
       signal: SignalState
       voiceActivityDetectionEnabled: boolean
@@ -131,7 +132,7 @@ export type UseMentraBluetoothOptions = {
 
 export type MentraBluetoothSession = {
   busy: boolean
-  clearDefaultDevice: () => Promise<void>
+  unpair: () => Promise<void>
   connect: (device?: Device, options?: ConnectOptions) => Promise<void>
   connectDefault: (options?: ConnectOptions) => Promise<void>
   defaultDevice: Device | null
@@ -223,7 +224,7 @@ function runtimeGlassesState(status: Partial<PublicGlassesStatus>): GlassesRunti
     connection,
     device: connectedGlassesInfo(status),
     firmware: firmwareInfo(status),
-    hotspot: status.hotspot ?? {state: "disabled"},
+    heat: status.heat ?? "ok",
     ready: isReadyGlassesConnectionStatus(connection),
     signal: {
       strengthDbm: numberValue((status as Record<string, unknown>).signalStrength),
@@ -312,7 +313,7 @@ export function useMentraBluetooth(options: UseMentraBluetoothOptions = {}): Men
 
   return {
     busy: connection.busy || galleryModeApplying,
-    clearDefaultDevice: connection.clearDefaultDevice,
+    unpair: connection.unpair,
     connect: connection.connect,
     connectDefault: connection.connectDefault,
     defaultDevice: connection.defaultDevice,

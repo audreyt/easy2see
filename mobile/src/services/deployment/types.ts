@@ -25,7 +25,7 @@ export interface DeploymentManagedMiniapp {
   sha256: string
 }
 
-export type DeploymentMiniappConfiguration = Record<string, Record<string, string>>
+export type DeploymentMiniappConfiguration = Record<string, Record<string, unknown>>
 
 export interface DeploymentManifest {
   schemaVersion: 1
@@ -46,6 +46,13 @@ export interface DeploymentManifest {
     mentraLiveOtaManifestUrl: string | null
     sttModelBaseUrl: string | null
     ttsModelBaseUrl: string | null
+    /** Where Mentra hosts its own miniapps; bundled miniapps update from it. Absent or null pins them. */
+    firstPartyMiniappsUrl?: string | null
+    /**
+     * The directory's API base (the Mentra Miniapp Store backend, which serves `/api/directory/…`). Package links look
+     * their miniapp up there; absent or null, they open the directory website in the browser.
+     */
+    directoryUrl?: string | null
   }
   appUpdates: {
     mode: "store" | "managed"
@@ -72,6 +79,11 @@ export interface DeploymentManifest {
   }
   miniapps: {
     managed: DeploymentManagedMiniapp[]
+    /**
+     * Packages every phone of this deployment gets: each installs from `<firstPartyMiniappsUrl><packageName>/` when
+     * missing, and updates from there. Mentra's own deployments get theirs from Core (`defaultMiniapps.ts`).
+     */
+    defaults: string[]
     configuration: DeploymentMiniappConfiguration
   }
   glasses: {

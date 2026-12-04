@@ -358,6 +358,51 @@ const lastStatus = (m: ReturnType<typeof mockSession>) => m.statuses[m.statuses.
 afterEach(() => jest.useRealTimers())
 
 describe("voice-follow on-device subscription", () => {
+  test("manual Stage transport holds its cursor without speech, a timer or a recording", async () => {
+    jest.useFakeTimers()
+    const m = mockSession({stored: {voiceFollow: "true", voiceLocale: "zh-TW", saveRecording: "true", script: "我來自臺灣，大家好。"}})
+    const c = new TeleprompterController(m.session, 120)
+    await c.start()
+    c.play(true)
+    expect(m.forLanguageCalls).toHaveLength(0)
+    expect(m.transcriptionCalls).toHaveLength(0)
+    expect(m.hasAudioSub()).toBe(false)
+    c.nudge(0)
+    jest.advanceTimersByTime(35_000)
+    expect(lastStatus(m).wordIndex).toBe(0)
+    expect(m.forLanguageCalls).toHaveLength(0)
+    c.pause()
+    c.play()
+    expect(m.forLanguageCalls).toHaveLength(1)
+    c.stop()
+  })
+  test("Stage start follows speech even when AI Scroll is off", async () => {
+    jest.useFakeTimers()
+    const m = mockSession({stored: {voiceFollow: "false", wpm: "120", voiceLocale: "zh-TW", script: "我來自臺灣，大家好。"}})
+    const c = new TeleprompterController(m.session, 120)
+    await c.start()
+    c.play(false, true)
+    expect(m.forLanguageCalls).toHaveLength(1)
+    jest.advanceTimersByTime(35_000)
+    expect(lastStatus(m).wordIndex).toBe(0)
+    c.stop()
+  })
+  test("Taiwan presentation uses a single local zh-TW stream for voice and cursor", async () => {
+    jest.useFakeTimers()
+    const m = mockSession({stored: {voiceFollow: "true", voiceLocale: "zh-TW", script: "我來自臺灣，大家好。"}})
+    const c = new TeleprompterController(m.session, 120)
+    await c.start()
+    c.play()
+    expect(m.transcriptionCalls).toHaveLength(0)
+    expect(m.forLanguageCalls).toHaveLength(1)
+    const [locale, receive, options] = m.forLanguageCalls[0] as [string, TranscriptCall["handler"], unknown]
+    expect(locale).toBe("zh-TW")
+    expect(options).toEqual({processing: "localOnly"})
+    receive({text: "我来自台湾", isFinal: true} as TranscriptionData)
+    expect(lastStatus(m).wordIndex).toBe(5)
+    expect(m.micCalls()).toBe(0)
+    c.stop()
+  })
   test("subscribes with forceLocal and never requests cloud delivery", async () => {
     jest.useFakeTimers()
     const m = mockSession({stored: {voiceFollow: "true", wpm: "400"}})
@@ -370,7 +415,7 @@ describe("voice-follow on-device subscription", () => {
     c.play()
     expect(m.transcriptionCalls.length).toBeGreaterThanOrEqual(2)
     for (const call of m.transcriptionCalls) {
-      expect(call.options).toEqual({forceLocal: true})
+      expect(call.options).toEqual({processing: "localOnly"})
       expect(call.options).not.toHaveProperty("includeCloud")
     }
     expect(m.forLanguageCalls).toHaveLength(0)
@@ -388,26 +433,62 @@ describe("voice-follow on-device subscription", () => {
     await c.start()
     c.play()
     expect(m.transcriptionCalls).toHaveLength(0)
+    jest.advanceTimersByTime(60_000)
+    expect(lastStatus(m).wordIndex).toBe(0)
     expect(lastStatus(m)).toMatchObject({state: "playing", voiceMode: false, voiceFallback: "no-mic"})
     c.stop()
   })
 })
 
 describe("voice-stall watchdog", () => {
-  test("falls back to the timed driver when no transcript arrives", async () => {
+  test("an old speech callback cannot move the cursor after an explicit seek", async () => {
+    jest.useFakeTimers()
+    const m = mockSession({stored: {voiceFollow: "true", script: "one two three four five"}})
+    const c = new TeleprompterController(m.session, 120)
+    await c.start()
+    c.play()
+    const stale = m.transcriptionCalls[0].handler
+    c.seek(40)
+    stale({text: "three four", isFinal: true} as TranscriptionData)
+    expect(lastStatus(m).wordIndex).toBe(2)
+    m.transcriptionCalls.at(-1)!.handler({text: "three four", isFinal: true} as TranscriptionData)
+    expect(lastStatus(m).wordIndex).toBe(4)
+    c.stop()
+  })
+
+  test("voice mode finishes even when timed playback is configured to loop", async () => {
+    jest.useFakeTimers()
+    const m = mockSession({stored: {voiceFollow: "true", autoRestart: "true", script: "one two"}})
+    const c = new TeleprompterController(m.session, 120)
+    await c.start()
+    c.play()
+    m.transcriptionCalls[0].handler({text: "one two", isFinal: true} as TranscriptionData)
+    expect(lastStatus(m)).toMatchObject({state: "finished", wordIndex: 2})
+    c.stop()
+  })
+
+  test("explicit timed mode still advances without speech", async () => {
+    jest.useFakeTimers()
+    const m = mockSession({stored: {voiceFollow: "false", wpm: "120"}})
+    const c = new TeleprompterController(m.session, 120)
+    await c.start()
+    c.play()
+    jest.advanceTimersByTime(2000)
+    expect(lastStatus(m).wordIndex as number).toBeGreaterThan(0)
+    expect(m.transcriptionCalls).toHaveLength(0)
+    c.stop()
+  })
+  test("holds the opening indefinitely when no transcript arrives", async () => {
     jest.useFakeTimers()
     const m = mockSession({stored: {voiceFollow: "true", wpm: "400"}})
     const c = new TeleprompterController(m.session, 120)
     await c.start()
     c.play()
     expect(lastStatus(m)).toMatchObject({state: "playing", voiceMode: true})
-    // Nothing arrives → watchdog fires → timed scroll takes over and the
-    // status tells the UI why (voiceFallback "no-speech"). At 400 wpm the
-    // timed driver must also have advanced the cursor.
-    jest.advanceTimersByTime(120 + 2000)
+    jest.advanceTimersByTime(60_000)
     const s = lastStatus(m)
     expect(s).toMatchObject({state: "playing", voiceMode: false, voiceFallback: "no-speech"})
-    expect(s.wordIndex as number).toBeGreaterThan(0)
+    expect(s.wordIndex).toBe(0)
     c.stop()
   })
 
@@ -440,26 +521,19 @@ describe("voice-stall watchdog", () => {
     c.stop()
   })
 
-  test("a late transcript restores voice-follow and re-anchors the cursor", async () => {
+  test("a late transcript resumes from the opening without timed drift", async () => {
     jest.useFakeTimers()
     const m = mockSession({stored: {voiceFollow: "true", wpm: "400"}})
     const c = new TeleprompterController(m.session, 120)
     await c.start()
     c.play()
-    // The presenter says nothing past the window: the watchdog trips and the
-    // timed driver walks the script away from a reader still at the top.
     jest.advanceTimersByTime(120 + 2000)
     const stalled = lastStatus(m)
     expect(stalled).toMatchObject({state: "playing", voiceMode: false, voiceFallback: "no-speech"})
-    const drifted = stalled.wordIndex as number
-    expect(drifted).toBeGreaterThan(0)
-    // The subscription stayed alive — when the presenter finally reads the
-    // opening words, voice-follow resumes and the cursor snaps BACK to the
-    // spoken position instead of keeping the timer's drift.
+    expect(stalled.wordIndex).toBe(0)
     m.transcriptionCalls[0].handler({text: "welcome to your teleprompter", isFinal: true} as TranscriptionData)
     const recovered = lastStatus(m)
     expect(recovered).toMatchObject({state: "playing", voiceMode: true, voiceFallback: null})
-    expect(recovered.wordIndex as number).toBeLessThan(drifted)
     expect(recovered.wordIndex).toBe(4) // anchored just past the spoken run
     c.stop()
   })
@@ -470,7 +544,7 @@ describe("voice-stall watchdog", () => {
     const c = new TeleprompterController(m.session, 120)
     await c.start()
     c.play()
-    // First window expires with no speech → timed fallback.
+    // First window expires with no speech; hold and report it.
     jest.advanceTimersByTime(120 + 500)
     expect(lastStatus(m)).toMatchObject({voiceMode: false, voiceFallback: "no-speech"})
     // Pause and resume: a fresh subscription gets a fresh stall window, and
@@ -575,3 +649,4 @@ describe("session recording", () => {
     c.stop()
   })
 })
+

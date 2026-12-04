@@ -14,6 +14,7 @@ The Mentra App is a React Native app built with Expo and expo-router for file-ba
 - Start dev server: `bun start` (expo start --dev-client)
 - Run on Android: `bun android` (expo run:android)
 - Run on iOS: `bun ios` (expo run:ios)
+- Miniapps (`scripts/local-miniapps.mjs`): `bun start`, `bun android` and `bun ios` serve every miniapp of the checkout from its dev server (frontend only, against its `.env.example` dev backend), and the debug build installs each from its dev server's URL as a local build, with no QR code (`MENTRA_DEV_MINIAPPS=0` serves none). A local build updates through the same updater as every miniapp, from that URL only: when it opens, and on every save, which installs the new build and restarts the whole miniapp. With the dev servers stopped, the installed builds open as they are. Every other build bundles no miniapps: it installs them from its deployment's miniapp host and keeps them updated from there. The private Mentra monorepo has more miniapps than MentraOS; the flow is the same.
 - Run the iOS app directly on an Apple Silicon Mac: `bun ios:mac` (local Release build with bundled JavaScript, background launch). Use `--build-only` to compile without replacing the running app, or `--debug` with a separate Metro server. Requires Xcode development signing; does not upload to TestFlight.
 - Setup ADB port forwarding: `bun adb`
 
@@ -37,9 +38,12 @@ derives `X.Y.Z-dev.N` or `X.Y.Z-beta.N` identities without source edits.
 - Beta store builds target staging services and are not production-promotable
   binaries. Production candidates are rebuilt from the selected source with
   production configuration and new store build numbers after Cloud promotion.
-- Automatic glasses OTA uses `EXPO_PUBLIC_ASG_OTA_VERSION_URL` for releases, or
-  the packaged `extra.mentraPrBuild.otaManifestUrl` in Expo's `app.config` asset
-  for Android and iOS PR builds (including Mac). Local and compile-only builds
+- A CI build (PR or release, Android and iOS, Mac included) carries its own
+  values in Expo's `app.config` asset, `extra.mentraBuild`: OTA manifest URL,
+  identity, build info and build number. The app reads them only from there
+  (`packagedOtaPin`, `getAppBuildInfo`), and packaging rewrites them without
+  recompiling. A local build has no `mentraBuild` and uses its `.env`
+  (`EXPO_PUBLIC_ASG_OTA_VERSION_URL`, `EXPO_PUBLIC_MENTRAOS_VERSION`). Builds
   without a pin fail closed; a Super Mode manifest override remains available
   for deliberate local OTA testing.
 - Pull request Android APKs and signed iPhone/Mac apps are pinned to
@@ -60,7 +64,6 @@ derives `X.Y.Z-dev.N` or `X.Y.Z-beta.N` identities without source edits.
 - Run tests: `bun test`
 - Run tests in watch mode: `bun test:watch`
 - Run single test: `bun test -- -t "test name"`
-- Run Maestro E2E tests: `bun test:maestro`
 - Lint code: `bun lint`
 - Type check: `bun compile`
 - Bluetooth SDK Android compile check: `../scripts/check-android-compile.sh bluetooth-sdk`
@@ -216,15 +219,17 @@ push("/settings/profile")
 
 - **Public token (`pk.…`)** — runtime map rendering. Lives in `.env` as
   `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN`. Safe to ship in the app.
-- CI generates its own `.env` from the repository's `MAPBOX_PUBLIC_TOKEN`
-  GitHub Actions secret; a local `.env` edit does not update CI.
-- Mentra Maps also embeds a public token in its committed ZIP under
-  `assets/miniapps/`. CI includes that ZIP without rebuilding it. When rotating
-  the Maps token, set `PUBLIC_MAPBOX_TOKEN` for the navigation miniapp build
-  (it falls back to `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN`), bump `miniapp.json`,
-  rebuild and pack the ZIP, replace the bundled ZIP, and regenerate
-  `src/generated/bundledMiniapps.ts`. Updating the CI secret alone does not
-  replace the token inside an existing ZIP.
+- PR builds and coordinated releases take it from the Doppler config of their
+  backend (`mentra-mobile-client` dev, stg or prd). A local `.env` edit
+  updates neither.
+- Mentra Maps also embeds a public token in its bundle. App builds and dev
+  miniapp deploys pack it with the app's `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN`;
+  staging and prod miniapp deploys use the repository variable
+  `PUBLIC_MAPBOX_TOKEN`. A rotation updates all four: the three Doppler
+  configs and the variable. The token is part of the bundle's bytes, so after
+  rotating it, deploy the navigation miniapp again on each environment: the
+  host gets a build with another hash, and phones update to it. Its
+  `miniapp.json` version needs no bump.
 - **Downloads token (`sk.…`, secret scope `Downloads:Read`)** — build time only,
   authenticates downloading Mapbox's binary SDKs. Never shipped. It must live in:
   - `~/.netrc` for iOS (SPM reads it): `machine api.mapbox.com login mapbox password sk.…`

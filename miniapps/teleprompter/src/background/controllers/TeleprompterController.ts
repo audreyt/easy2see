@@ -76,27 +76,18 @@ const RECORDING_APP_NAME = "Teleprompter"
 const WPM_MIN = 30
 const WPM_MAX = 400
 const TICK_MS = 350
-/** How many trailing spoken words we anchor against the script. */
-const PROBE_WORDS = 6
-/** Rolling cap on remembered spoken words. */
-const SPOKEN_HISTORY = 16
+/** Previous final tokens help when the recognizer splits one short phrase. */
+const SPOKEN_HISTORY = 4
 
 /**
- * How long voice-follow waits for the FIRST usable transcript before giving
- * up on the on-device STT pipeline and falling back to timed scroll.
+ * How long to wait for the first transcript before showing the waiting status.
  *
  * Why this exists: `transcription.on` is fire-and-forget — the host can
  * reject the subscription (e.g. on-device speech disabled by deployment) or
  * accept it but produce nothing (no downloaded Sherpa model), and neither
  * failure reaches the miniapp. Without a watchdog the script just freezes.
  *
- * Why 15s: the window now measures "the user has said nothing usable" as
- * much as "the pipeline is dead" — a presenter who taps Play then settles
- * the glasses or greets the room must not be walked off the script. The
- * fallback is recoverable (the subscription stays live and a late
- * transcript re-anchors the cursor), so a false trip only costs a few
- * seconds of timed drift that speech corrects; a real dead pipeline costs
- * at most 15s of stillness before timed scroll takes over.
+ * A silent room and an unavailable recognizer both leave the cursor alone.
  */
 const VOICE_STALL_MS = 15000
 
@@ -113,48 +104,61 @@ export function serializeDisplayLines(lines: string[]): string {
 
 export class TeleprompterController {
   private started = false
+
   private readonly unsubs: Array<() => void> = []
 
   private ui!: {send: Send; on: On; onOpen: (cb: () => void) => () => void}
 
   private settings: TeleprompterSettings = {...DEFAULT_SETTINGS}
+
   private engine!: ScriptEngine
+
   private renderRevision = 0
+
   private renderResult: Promise<number | null> = Promise.resolve(null)
+
   private hasDisplay = false
+
   private hasMic = true
 
-  // ── Playback state ─────────────────────────────────────────────────────
   private state: PlaybackState = "idle"
+
+  private manualOnly = false
+
   private cursor = 0
+
   private currentTopLine = 0
+
   private manualTopLine: number | null = null
+
   private currentVisible: string[] = []
+
   private lastRenderedText = ""
 
-  // WPM timer
   private timer: ReturnType<typeof setInterval> | null = null
+
   private timerStartMs = 0
-  /** Pacing weight (not raw token index) the timer started from. */
+
   private timerStartWeight = 0
 
-  // Voice-follow
   private transcriptionCleanup: UnsubscribeFn | null = null
+
   private voiceActive = false
+
+  private voiceGeneration = 0
+
+  private voiceLocale: "zh-TW" | null = null
+
   private recentSpoken: string[] = []
-  /** Why voice-follow is not the active driver; null when it is (or is off). */
+
   private voiceFallback: "no-mic" | "no-speech" | null = null
-  /**
-   * Watchdog: no usable transcript within VOICE_STALL_MS of arming → timed
-   * scroll. Re-armed by every startVoiceFollow() (play, resume, restart,
-   * toggle-on, mic-capability change), cleared by the first usable
-   * transcript — silence mid-read must not drop us to timed scroll.
-   */
+
   private voiceWatchdog: ReturnType<typeof setTimeout> | null = null
 
-  // ── Session recording (opt-in; audio + transcript to Files on session end) ──
   private readonly recorder: SessionRecorder
+
   private recordingSeq = 0
+
   private recordingStartedAt = 0
 
   constructor(
@@ -166,11 +170,6 @@ export class TeleprompterController {
     // under Bun's emit — build the recorder here, not inline above.
     this.recorder = new SessionRecorder(session, RECORDING_EXPORT_FOLDER)
   }
-
-
-  // ───────────────────────────────────────────────────────────────────────
-  // Lifecycle
-  // ───────────────────────────────────────────────────────────────────────
 
   async start(): Promise<void> {
     if (this.started) return
@@ -266,15 +265,11 @@ export class TeleprompterController {
     this.started = false
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // UI bus
-  // ───────────────────────────────────────────────────────────────────────
-
   private registerUiHandlers(): void {
     this.unsubs.push(this.ui.onOpen(() => this.sendSnapshot()))
     this.unsubs.push(this.ui.on("tp:request-snapshot", () => this.sendSnapshot()))
 
-    this.unsubs.push(this.ui.on("tp:set-script", ({script}) => void this.setScript(script)))
+    this.unsubs.push(this.ui.on("tp:set-script", ({script, voiceLocale}) => void this.setScript(script, voiceLocale)))
     this.unsubs.push(this.ui.on("tp:set-wpm", ({wpm}) => void this.setWpm(wpm)))
     this.unsubs.push(this.ui.on("tp:set-lines", ({lines}) => void this.setLines(lines)))
     this.unsubs.push(this.ui.on("tp:set-width", ({width}) => void this.setWidth(width)))
@@ -283,24 +278,28 @@ export class TeleprompterController {
     this.unsubs.push(this.ui.on("tp:set-show-timecode", ({enabled}) => void this.setShowTimecode(enabled)))
     this.unsubs.push(this.ui.on("tp:set-save-recording", ({enabled}) => void this.setSaveRecording(enabled)))
 
-    this.unsubs.push(this.ui.on("tp:play", () => this.play()))
+    this.unsubs.push(this.ui.on("tp:play", (payload) => this.play(payload?.manualOnly === true, payload?.followVoice === true)))
     this.unsubs.push(this.ui.on("tp:pause", () => this.pause()))
     this.unsubs.push(this.ui.on("tp:restart", () => this.restart()))
-    this.unsubs.push(this.ui.on("tp:seek", ({percent}) => this.seek(percent)))
+    this.unsubs.push(this.ui.on("tp:seek", (position) => {
+      if ("percent" in position) return this.seek(position.percent)
+      const {word} = position
+      if (!Number.isInteger(word) || word <= 0 || word > this.engine.totalWords) return
+      if (this.state === "idle") this.state = "paused"
+      this.moveCursorTo(word)
+    }))
+    this.unsubs.push(this.ui.on("tp:resume-at", ({word, manualOnly, followVoice}) => {
+      if (!Number.isInteger(word) || word <= 0 || word > this.engine.totalWords) return
+      this.pause()
+      this.moveCursorTo(word)
+      if (word === this.engine.totalWords) {
+        this.state = "finished"
+        this.broadcastStatus()
+      } else this.play(manualOnly === true, followVoice === true)
+    }))
     this.unsubs.push(this.ui.on("tp:nudge", ({lines}) => this.nudge(lines)))
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Actions (cross-miniapp / AI)
-  // ───────────────────────────────────────────────────────────────────────
-
-  /**
-   * Declared in miniapp.json. A system miniapp (e.g. Mentra AI) invokes this to
-   * "open the teleprompter with this text" — the host headless-wakes us if we're
-   * stopped, then delivers the call once start() registers the handler. We load
-   * the script and render it to the glasses; the caller gets back a small
-   * summary so the AI can confirm what landed.
-   */
   private registerActions(): void {
     try {
       this.unsubs.push(
@@ -324,12 +323,6 @@ export class TeleprompterController {
     }
   }
 
-  /**
-   * Replace the script and surface it on the glasses, ready to read. Unlike the
-   * UI's tp:set-script (which no-ops on an unchanged script to avoid disturbing
-   * the editor), this always resets to the top and re-renders — an explicit
-   * "open with this text" should land deterministically. Optionally autostarts.
-   */
   async loadScript(
     script: string,
     autostart: boolean,
@@ -367,21 +360,27 @@ export class TeleprompterController {
     this.ui.send("tp:settings-update", {...this.settings})
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Transport
-  // ───────────────────────────────────────────────────────────────────────
-
-  play(): void {
+  play(manualOnly = false, followVoice = false): void {
     if (this.engine.totalWords === 0) return
+    if (followVoice && !manualOnly && !this.settings.voiceFollow) {
+      this.settings.voiceFollow = true
+      void this.persist(STORAGE_KEYS.voiceFollow, "true")
+      this.broadcastSettings()
+    }
     if (this.state === "finished" || this.cursor >= this.engine.totalWords) {
       this.manualTopLine = null
       this.cursor = 0
     }
     this.state = "playing"
+    this.manualOnly = manualOnly
     this.recentSpoken = []
     this.syncRecording()
 
-    if (this.settings.voiceFollow) {
+    if (manualOnly) {
+      this.clearTimer()
+      this.unsubscribeTranscription()
+      void this.endRecording("manual controls")
+    } else if (this.settings.voiceFollow) {
       this.clearTimer()
       this.startVoiceFollow()
     } else {
@@ -409,12 +408,8 @@ export class TeleprompterController {
     // if we're still playing, a fresh one begins immediately below.
     void this.endRecording("restarted")
     if (this.state === "finished") this.state = "paused"
-    if (this.state === "playing" && !this.voiceActive) {
-      if (this.settings.voiceFollow && this.hasMic && this.transcriptionCleanup === null) {
-        // Voice-follow wanted but no live subscription (a subscribe that threw,
-        // or one torn down by an earlier stall on an older build). A restart is
-        // a fresh read — retry the subscription, which re-arms the watchdog.
-        this.clearTimer()
+    if (this.state === "playing") {
+      if (this.settings.voiceFollow) {
         this.startVoiceFollow()
       } else {
         this.timerStartWeight = this.engine.weightBefore(this.cursor)
@@ -435,11 +430,6 @@ export class TeleprompterController {
     this.moveCursorTo(this.engine.firstWordOfLine(newTop), newTop)
   }
 
-  /**
-   * Jump the reading cursor to a position (scrub / nudge). If this lands at the
-   * end while playing, run the end-of-script handler so auto-restart and the
-   * finished state fire — the timer/voice drivers aren't ticking here.
-   */
   private moveCursorTo(word: number, topLine?: number): void {
     this.manualTopLine = topLine ?? null
     this.cursor = Math.max(0, Math.min(word, this.engine.totalWords))
@@ -449,19 +439,19 @@ export class TeleprompterController {
       return
     }
     if (this.state === "finished" && this.cursor < this.engine.totalWords) this.state = "paused"
-    if (this.state === "playing" && !this.voiceActive) {
-      this.timerStartWeight = this.engine.weightBefore(this.cursor)
-      this.timerStartMs = this.now()
+    if (this.state === "playing") {
+      if (this.settings.voiceFollow) this.startVoiceFollow()
+      else {
+        this.timerStartWeight = this.engine.weightBefore(this.cursor)
+        this.timerStartMs = this.now()
+      }
     }
     this.render()
     this.broadcastStatus()
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // WPM timer driver
-  // ───────────────────────────────────────────────────────────────────────
-
   private startTimer(): void {
+    if (this.manualOnly) return
     this.voiceActive = false
     this.timerStartWeight = this.engine.weightBefore(this.cursor)
     this.timerStartMs = this.now()
@@ -477,7 +467,7 @@ export class TeleprompterController {
   }
 
   private onTick(): void {
-    if (this.state !== "playing" || this.voiceActive) return
+    if (this.state !== "playing" || this.settings.voiceFollow) return
     const elapsedSec = (this.now() - this.timerStartMs) / 1000
     const advanced = Math.floor((elapsedSec * this.settings.wpm) / 60)
     const next = Math.min(this.engine.wordForWeight(this.timerStartWeight + advanced), this.engine.totalWords)
@@ -493,50 +483,37 @@ export class TeleprompterController {
     this.broadcastStatus()
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Voice-follow driver
-  // ───────────────────────────────────────────────────────────────────────
-
   private startVoiceFollow(): void {
     this.unsubscribeTranscription()
-    // `transcription.on` only registers a handler + sends a fire-and-forget
-    // subscription — it never throws when the device has no mic. So gate on the
-    // device's microphone capability instead and fall back to the timed driver
-    // when there's nothing to listen with, rather than silently stalling.
+    if (this.manualOnly) return
+    // No microphone means manual navigation, never an implicit timed driver.
     if (!this.hasMic) {
-      console.log("Teleprompter: no microphone on device, using timed scroll")
+      console.log("Teleprompter: no microphone on device, holding position")
       this.voiceFallback = "no-mic"
-      this.startTimer()
       return
     }
     try {
-      // forceLocal: serve this stream from the on-device Sherpa STT only.
+      // forceLocal: use the host's existing on-device recognizer and mic.
       // The host drops cloud transcripts for this subscriber and never uplinks
       // audio for it — the phone and the glasses, nothing else. There is NO
-      // cloud fallback here by design: if on-device speech can't produce text,
-      // we degrade to timed scrolling, never to the cloud.
-      this.transcriptionCleanup = this.session.transcription.on((data) => this.handleTranscription(data), {
-        forceLocal: true,
-      })
+      // cloud fallback here by design. Ignore queued events from an old read
+      // after an explicit seek, restart, pause or driver change.
+      const generation = this.voiceGeneration
+      const receive = (data: TranscriptionData) => {
+        if (generation === this.voiceGeneration) this.handleTranscription(data)
+      }
+      this.transcriptionCleanup = this.voiceLocale
+        ? this.session.transcription.forLanguage(this.voiceLocale, receive, {processing: "localOnly"})
+        : this.session.transcription.on(receive, {processing: "localOnly"})
       this.voiceActive = true
       this.voiceFallback = null
       this.armVoiceWatchdog()
     } catch (err) {
-      console.log("Teleprompter: voice-follow subscribe failed, using timed scroll", err)
+      console.log("Teleprompter: subscription failed, holding position", err)
       this.voiceFallback = "no-speech"
-      this.startTimer()
     }
   }
 
-  /**
-   * The subscribe call above is fire-and-forget: the host can reject it
-   * (on-device speech disabled by deployment) or accept it but produce
-   * nothing (no downloaded Sherpa model), and NEITHER failure reaches this
-   * JSContext — no throw, no event. The only observable signal is whether
-   * usable transcripts actually arrive, so arm a watchdog: if none do within
-   * the window, drop to the timed driver instead of freezing. Every
-   * startVoiceFollow() re-arms it; the first usable transcript disarms it.
-   */
   private armVoiceWatchdog(): void {
     this.clearVoiceWatchdog()
     this.voiceWatchdog = setTimeout(() => this.onVoiceStall(), this.voiceStallMs)
@@ -549,26 +526,16 @@ export class TeleprompterController {
     }
   }
 
-  /**
-   * Watchdog fired: voice-follow is armed but the on-device pipeline produced
-   * no usable transcript in time. Fall back to timed scroll — the ONLY
-   * permitted degradation — and mark the status so the UI can say why.
-   *
-   * The subscription stays ALIVE: the stall may mean "pipeline dead" or just
-   * "nobody has spoken yet", and we can't tell which. If a transcript does
-   * arrive later, handleTranscription restores voice-follow and re-anchors
-   * the cursor to the spoken position, undoing whatever the timer drifted.
-   */
   private onVoiceStall(): void {
     this.voiceWatchdog = null
     if (this.state !== "playing" || !this.voiceActive) return
-    console.log("Teleprompter: no on-device transcript within stall window, using timed scroll")
     this.voiceFallback = "no-speech"
-    this.startTimer()
+    this.voiceActive = false
     this.broadcastStatus()
   }
 
   private unsubscribeTranscription(): void {
+    this.voiceGeneration++
     this.clearVoiceWatchdog()
     if (this.transcriptionCleanup) {
       try {
@@ -583,10 +550,8 @@ export class TeleprompterController {
   }
 
   private handleTranscription(data: TranscriptionData): void {
-    // Gate on the live subscription, not voiceActive: after a stall the
-    // subscription stays up while the timed driver runs, and a transcript
-    // arriving then is exactly the recovery signal we kept it for.
-    if (this.state !== "playing" || this.transcriptionCleanup === null) return
+    // A subscription stays live while the UI reports that it's waiting.
+    if (this.state !== "playing" || (!this.voiceActive && this.transcriptionCleanup === null)) return
     const spoken = normalizeWords(data.text || "")
     if (data.isFinal && spoken.length > 0) {
       // Transcript: timestamped recognized speech, finals only.
@@ -599,29 +564,22 @@ export class TeleprompterController {
     // speaker pauses, and silence mid-read must not drop us to timed scroll.
     this.clearVoiceWatchdog()
 
-    // Recovering from a stall: the timed driver may have drifted the cursor
-    // ahead of the speaker. Take the mic back and let matchSpoken pull the
-    // cursor back to the spoken position — the drift was never real reading.
     const recovering = !this.voiceActive
     if (recovering) {
-      this.clearTimer()
       this.voiceActive = true
       this.voiceFallback = null
       this.recentSpoken = []
     }
 
-    let probe: string[]
+    // Keep the full current utterance. Truncating a Chinese sentence to its
+    // last six characters discards the evidence that it starts at the cursor.
+    const direct = this.engine.matchSpoken(spoken, this.cursor)
+    const next = direct === this.cursor && this.recentSpoken.length && spoken.length < SPOKEN_HISTORY
+      ? this.engine.matchSpoken([...this.recentSpoken, ...spoken], this.cursor)
+      : direct
     if (data.isFinal) {
-      this.recentSpoken.push(...spoken)
-      if (this.recentSpoken.length > SPOKEN_HISTORY) {
-        this.recentSpoken = this.recentSpoken.slice(-SPOKEN_HISTORY)
-      }
-      probe = this.recentSpoken.slice(-PROBE_WORDS)
-    } else {
-      probe = [...this.recentSpoken, ...spoken].slice(-PROBE_WORDS)
+      this.recentSpoken = [...this.recentSpoken, ...spoken].slice(-SPOKEN_HISTORY)
     }
-
-    const next = this.engine.matchSpoken(probe, this.cursor, recovering)
     const moved = next !== this.cursor
     if (moved) {
       this.manualTopLine = null
@@ -637,7 +595,7 @@ export class TeleprompterController {
   }
 
   private handleEnd(): void {
-    if (this.settings.autoRestart) {
+    if (!this.manualOnly && this.settings.autoRestart && !this.settings.voiceFollow) {
       this.manualTopLine = null
       this.cursor = 0
       this.recentSpoken = []
@@ -657,13 +615,9 @@ export class TeleprompterController {
     this.broadcastStatus()
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Settings
-  // ───────────────────────────────────────────────────────────────────────
-
   private async loadSettings(): Promise<void> {
     try {
-      const [script, wpm, lines, width, voice, replay, timecode, saveRec, recSeq] = await Promise.all([
+      const [script, wpm, lines, width, voice, replay, timecode, saveRec, recSeq, voiceLocale] = await Promise.all([
         this.session.storage.get(STORAGE_KEYS.script),
         this.session.storage.get(STORAGE_KEYS.wpm),
         this.session.storage.get(STORAGE_KEYS.numberOfLines),
@@ -673,6 +627,7 @@ export class TeleprompterController {
         this.session.storage.get(STORAGE_KEYS.showTimecode),
         this.session.storage.get(STORAGE_KEYS.saveRecording),
         this.session.storage.get(STORAGE_KEYS.recordingSeq),
+        this.session.storage.get("voiceLocale"),
       ])
 
       this.settings = {
@@ -686,17 +641,19 @@ export class TeleprompterController {
         saveRecording: saveRec === "true",
       }
       this.recordingSeq = Math.max(0, this.parseIntOr(recSeq, 0))
+      this.voiceLocale = voiceLocale === "zh-TW" ? voiceLocale : null
     } catch (err) {
       console.log("Teleprompter: failed to load settings, using defaults", err)
       this.settings = {...DEFAULT_SETTINGS}
     }
   }
 
-  private async setScript(text: string): Promise<void> {
+  private async setScript(text: string, voiceLocale?: "zh-TW"): Promise<void> {
     const next = text ?? ""
     // No-op writes (e.g. focusing then blurring the editor) must not disturb
     // an in-progress read.
-    if (next === this.settings.script) return
+    if (next === this.settings.script && (!voiceLocale || this.voiceLocale === voiceLocale)) return
+    this.voiceLocale = voiceLocale === "zh-TW" ? voiceLocale : null
     this.settings.script = next
     // Apply the new script SYNCHRONOUSLY (before any await). A transport command
     // delivered right after tp:set-script — e.g. the UI flushing a pending edit
@@ -709,14 +666,14 @@ export class TeleprompterController {
     this.render()
     this.broadcastSettings()
     this.broadcastStatus()
-    await this.persist(STORAGE_KEYS.script, next)
+    await Promise.all([this.persist(STORAGE_KEYS.script, next), this.persist("voiceLocale", this.voiceLocale ?? "")])
   }
 
   private async setWpm(wpm: number): Promise<void> {
     this.settings.wpm = this.clampWpm(wpm)
     await this.persist(STORAGE_KEYS.wpm, String(this.settings.wpm))
     // Apply the new speed from the current position without a jump.
-    if (this.state === "playing" && !this.voiceActive) {
+    if (this.state === "playing" && !this.settings.voiceFollow) {
       this.timerStartWeight = this.engine.weightBefore(this.cursor)
       this.timerStartMs = this.now()
     }
@@ -788,10 +745,6 @@ export class TeleprompterController {
     }
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Session recording (opt-in)
-  // ───────────────────────────────────────────────────────────────────────
-
   private async setSaveRecording(enabled: boolean): Promise<void> {
     if (enabled === this.settings.saveRecording) return
     this.settings.saveRecording = enabled
@@ -807,15 +760,8 @@ export class TeleprompterController {
     this.broadcastSettings()
   }
 
-  /**
-   * A recording session covers one read: Play → finished/stopped/restarted.
-   * It begins only when playback actually starts (never while paused — a
-   * paused read resumes into its existing session), and the mic subscription
-   * exists only inside that window: raw audio_chunk forces device-wide PCM
-   * mode, so it must never leak outside an active read.
-   */
   private syncRecording(): void {
-    if (this.recorder.active || !this.settings.saveRecording || !this.hasMic) return
+    if (this.manualOnly || this.recorder.active || !this.settings.saveRecording || !this.hasMic) return
     this.recordingSeq += 1
     void this.persist(STORAGE_KEYS.recordingSeq, String(this.recordingSeq))
     this.recordingStartedAt = Date.now()
@@ -851,7 +797,6 @@ export class TeleprompterController {
     }
   }
 
-  /** First non-empty script line, trimmed — the transcript's "Script" label. */
   private scriptTitle(): string {
     const line = this.settings.script.split("\n").find((l) => l.trim().length > 0) ?? ""
     const t = line.trim()
@@ -889,10 +834,6 @@ export class TeleprompterController {
     ].join("\n")
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Capabilities
-  // ───────────────────────────────────────────────────────────────────────
-
   private onCapabilitiesChanged(): void {
     const prevHasMic = this.hasMic
     this.hasDisplay = hasDisplayCapability(this.session)
@@ -921,10 +862,6 @@ export class TeleprompterController {
     this.render()
     this.broadcastStatus()
   }
-
-  // ───────────────────────────────────────────────────────────────────────
-  // Rendering
-  // ───────────────────────────────────────────────────────────────────────
 
   private render(): Promise<number | null> {
     this.currentTopLine = Math.min(
@@ -1006,10 +943,6 @@ export class TeleprompterController {
     return `${fmtClock(posSec)} / ${fmtClock(totalSec)}`
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Status
-  // ───────────────────────────────────────────────────────────────────────
-
   private buildStatus(): PlaybackStatus {
     const total = this.engine.totalWeight
     const remainingWeight = Math.max(0, total - this.engine.weightBefore(this.cursor))
@@ -1026,7 +959,7 @@ export class TeleprompterController {
       // voice is the live driver or the feature is off. Lets the UI say WHY
       // instead of silently timed-scrolling.
       voiceFallback: this.state === "playing" ? this.voiceFallback : this.hasMic ? null : "no-mic",
-      wordIndex: this.cursor,
+      wordIndex: Math.floor(this.cursor),
       totalWords: this.engine.totalWords,
       topLine: this.currentTopLine,
       totalLines: this.engine.totalLines,
@@ -1038,12 +971,9 @@ export class TeleprompterController {
     }
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  // Helpers
-  // ───────────────────────────────────────────────────────────────────────
-
   private toIdle(): void {
     this.state = "idle"
+    this.manualOnly = false
     this.manualTopLine = null
     this.cursor = 0
     this.recentSpoken = []
@@ -1079,6 +1009,7 @@ export class TeleprompterController {
   }
 }
 
+
 /** Seconds → m:ss. */
 function fmtClock(sec: number): string {
   const s = Math.max(0, Math.round(sec))
@@ -1086,3 +1017,4 @@ function fmtClock(sec: number): string {
   const r = s % 60
   return `${m}:${r.toString().padStart(2, "0")}`
 }
+

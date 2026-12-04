@@ -85,6 +85,8 @@ struct ViewState {
         // Check if device is paired (don't activate to preserve A2DP music playback)
         let isPaired = AudioSessionMonitor.isDevicePaired(devicePattern: audioDevicePattern)
 
+        publishClassicAudioProfiles(devicePattern: audioDevicePattern)
+
         if isPaired {
             // Device is paired! Don't activate it - let PhoneMic.swift activate when recording starts
             Bridge.log("Audio: Mentra Live is paired (preserving A2DP for music)")
@@ -98,6 +100,7 @@ struct ViewState {
             AudioSessionMonitor.startMonitoring(devicePattern: audioDevicePattern) {
                 [weak self] (connected: Bool, _: String?) in
                 guard let self = self else { return }
+                self.publishClassicAudioProfiles(devicePattern: audioDevicePattern)
 
                 if connected {
                     Bridge.log("Audio: Device paired and connected")
@@ -131,6 +134,30 @@ struct ViewState {
     private var defaultWearable: String {
         get { DeviceStore.shared.get("bluetooth", "default_wearable") as? String ?? "" }
         set { DeviceStore.shared.apply("bluetooth", "default_wearable", newValue) }
+    }
+
+    /// Clears the retired pre-v4 owner-lost setting. The Mentra Live pairing state is native
+    /// (`MentraLivePairingStateStore`) and never rides the settings replay.
+    private func clearOwnerLost() {
+        guard DeviceStore.shared.get("bluetooth", "mentra_live_owner_lost") as? Bool == true else { return }
+        DeviceStore.shared.apply("bluetooth", "mentra_live_owner_lost", false)
+        Bridge.saveSetting("mentra_live_owner_lost", false)
+    }
+
+    /// The saved glasses' firmware is no longer known once they are forgotten. The next glasses
+    /// report it again with their first `pairing_info`.
+    private func clearSecureFirmware() {
+        guard DeviceStore.shared.get("bluetooth", "mentra_live_secure_firmware") as? Bool == true else { return }
+        DeviceStore.shared.apply("bluetooth", "mentra_live_secure_firmware", false)
+        Bridge.saveSetting("mentra_live_secure_firmware", false)
+    }
+
+    /// Whether the forgotten glasses keep former owners' keys is learned again from the next
+    /// glasses' `pairing_info`.
+    private func clearFormerOwnerKeys() {
+        guard DeviceStore.shared.get("bluetooth", "mentra_live_former_owner_keys") as? Bool == true else { return }
+        DeviceStore.shared.apply("bluetooth", "mentra_live_former_owner_keys", false)
+        Bridge.saveSetting("mentra_live_former_owner_keys", false)
     }
 
     private var pendingWearable: String {
@@ -189,26 +216,18 @@ struct ViewState {
     }
 
     private var brightness: Int {
-        get { DeviceStore.shared.get("bluetooth", "brightness") as? Int ?? 50 }
+        get { intValue(DeviceStore.shared.get("bluetooth", "brightness")) ?? 50 }
         set { DeviceStore.shared.apply("bluetooth", "brightness", newValue) }
     }
 
     private var headUpAngle: Int {
-        get { DeviceStore.shared.get("bluetooth", "head_up_angle") as? Int ?? 30 }
+        get { intValue(DeviceStore.shared.get("bluetooth", "head_up_angle")) ?? 30 }
         set { DeviceStore.shared.apply("bluetooth", "head_up_angle", newValue) }
     }
 
     private var sensingEnabled: Bool {
         get { DeviceStore.shared.get("bluetooth", "sensing_enabled") as? Bool ?? true }
         set { DeviceStore.shared.apply("bluetooth", "sensing_enabled", newValue) }
-    }
-
-    /// Phone-side VAD gating switch. Default is OFF (VAD runs) so that the
-    /// coordinator can drive per-utterance offline/online STT switching from
-    /// `vad_status` events. Set to `true` only as an emergency kill-switch.
-    private var bypassVad: Bool {
-        get { DeviceStore.shared.get("bluetooth", "bypass_vad") as? Bool ?? false }
-        set { DeviceStore.shared.apply("bluetooth", "bypass_vad", newValue) }
     }
 
     private var localSttFallbackActive: Bool {
@@ -252,6 +271,26 @@ struct ViewState {
         get { DeviceStore.shared.get("glasses", "bluetoothClassicConnected") as? Bool ?? false }
         set { DeviceStore.shared.apply("glasses", "bluetoothClassicConnected", newValue) }
     }
+
+    /// An HFP input is available or a matching Bluetooth output is active.
+    private var glassesBluetoothClassicProfilesConnected: Bool {
+        get { DeviceStore.shared.get("glasses", "bluetoothClassicProfilesConnected") as? Bool ?? false }
+        set { DeviceStore.shared.apply("glasses", "bluetoothClassicProfilesConnected", newValue) }
+    }
+
+    /// A matching Bluetooth output is the active audio route.
+    private var glassesBluetoothAudioRouted: Bool {
+        get { DeviceStore.shared.get("glasses", "bluetoothAudioRouted") as? Bool ?? false }
+        set { DeviceStore.shared.apply("glasses", "bluetoothAudioRouted", newValue) }
+    }
+
+    #if !os(macOS)
+    private func publishClassicAudioProfiles(devicePattern: String) {
+        let profiles = AudioSessionMonitor.observeProfiles(devicePattern: devicePattern)
+        glassesBluetoothClassicProfilesConnected = profiles.profilesConnected
+        glassesBluetoothAudioRouted = profiles.audioRouted
+    }
+    #endif
 
     private var micRanking: [String] {
         get {
@@ -346,6 +385,13 @@ struct ViewState {
     #if !os(macOS)
     private var localTranslationPipeline: LocalTranslationPipeline?
     #endif
+    /// Live Gemini translation client (`auto` WS + `tibetan_in` REST) with
+    /// automatic offline fallback to Apple `LocalTranslationPipeline`.
+    private var geminiTranslationClient: GeminiLiveTranslateClient?
+    private var activeTranslationPairs: [[String: String]] = []
+    private var activeTranslationProbeReason: String?
+    private var activeTranslationEngine: TranslationEngineMode = .auto
+    private var isTranslationSessionActive = false
     /// On-device Apple Speech transcribe-only pipeline (Contract A). Shares
     /// LocalTranslationPipeline's lane machinery in transcription mode;
     /// created lazily on the first setLocalTranscription(active:true).
@@ -377,6 +423,15 @@ struct ViewState {
     // sentinel so sendCurrentState routes here. Holding the WHOLE frame keeps
     // native re-dispatch coherent (dashboard exit re-applies a complete scene).
     var sceneStates: [SceneFrame?] = [nil, nil]
+    private enum SceneDispatchItem {
+        case clearElements([String])
+        case applyFrame(SceneFrame, stateIndex: Int)
+    }
+    /// Strict FIFO serializer for scene operations (`clearSceneElements` & `applySceneFrame`)
+    /// so back-to-back ASR updates can never overtake each other across `await` suspension points
+    /// and paint an older `spokenChars` frame over a newer one.
+    private var pendingSceneDispatches: [SceneDispatchItem] = []
+    private var sceneDispatchTask: Task<Void, Never>?
     private var dashboardSceneCleanupPending = false
     private var dashboardSceneCleanupTask: Task<Void, Never>?
     private var pendingDashboardSceneElementIds = Set<String>()
@@ -416,7 +471,6 @@ struct ViewState {
             }
         }
 
-        E2sAudioInjector.shared.startIfRequested()
     }
 
     // MARK: - AUX Voice Data Handling
@@ -426,7 +480,7 @@ struct ViewState {
             Bridge.log("MAN: ERROR - LC3 converter not initialized but format is LC3")
             return
         }
-        let frameSize = DeviceStore.shared.get("bluetooth", "lc3_frame_size") as! Int
+        let frameSize = intValue(DeviceStore.shared.get("bluetooth", "lc3_frame_size")) ?? 60
         let lc3Data = lc3Converter.encode(pcmData, frameSize: frameSize) as Data
         guard lc3Data.count > 0 else {
             Bridge.log("MAN: ERROR - LC3 encoding returned empty data")
@@ -561,11 +615,12 @@ struct ViewState {
         Bridge.sendMicHealth(micHealth(), reason: "decode_failure")
     }
 
-    func handlePcm(_ pcmData: Data, injected: Bool = false) {
-        // E2S dev-only: while audio injection is active only injected chunks
-        // flow downstream; real mic/glasses PCM is dropped (still counted in
-        // handleGlassesMicData for feed diagnostics).
-        if E2sAudioInjector.shared.isActive && !injected { return }
+    func handlePcm(_ pcmData: Data) {
+        // The wake word, phone-side speech activity, and local STT all hear the same 16 kHz mono PCM.
+        #if !os(macOS) && (!SWIFT_PACKAGE || MENTRA_FEATURE_LOCAL_STT)
+            WakeWordDetector.shared.accept(pcmData)
+            SpeechActivityMonitor.shared.accept(pcmData)
+        #endif
         handleSendingPcm(pcmData)
 
         // Send PCM to local transcriber.
@@ -575,11 +630,20 @@ struct ViewState {
         }
 #endif
 
-        // Feed the on-device translation pipeline (Apple Speech lanes). The
-        // pipeline is nil unless a miniapp subscribed with forceLocal.
+        // Feed the active translation pipeline (Gemini Live / Tibetan-In OR Apple on-device).
+        // Never double-feed both simultaneously unless Gemini is offline in Apple fallback mode.
+        if let gemini = geminiTranslationClient, gemini.isActive {
+            gemini.acceptAudio(pcm16le: pcmData)
 #if !os(macOS)
-        localTranslationPipeline?.acceptAudio(pcm16le: pcmData)
+            if gemini.isUsingAppleFallback {
+                localTranslationPipeline?.acceptAudio(pcm16le: pcmData)
+            }
 #endif
+        } else {
+#if !os(macOS)
+            localTranslationPipeline?.acceptAudio(pcm16le: pcmData)
+#endif
+        }
 
         // Feed the transcribe-only Apple Speech pipeline (Contract A). The
         // pipeline is nil unless a miniapp subscribed with forceLocal and an
@@ -1002,17 +1066,23 @@ struct ViewState {
 
         if audioDevicePattern.isEmpty || audioDevicePattern == DeviceTypes.SIMULATED {
             glassesBluetoothClassicConnected = false
+            glassesBluetoothClassicProfilesConnected = false
+            glassesBluetoothAudioRouted = false
             Bridge.log("MAN: Audio device pattern is empty or simulated, returning")
             return
         }
 
         #if os(macOS)
         glassesBluetoothClassicConnected = AudioSessionMonitor.isAudioDeviceConnected(devicePattern: audioDevicePattern)
+        // macOS only sees active audio devices, so every fact collapses to the same value.
+        glassesBluetoothClassicProfilesConnected = glassesBluetoothClassicConnected
+        glassesBluetoothAudioRouted = glassesBluetoothClassicConnected
         otherBtConnected = AudioSessionMonitor.isOtherAudioDeviceConnected(devicePattern: audioDevicePattern)
         #else
         // A connected HFP input remains eligible even while another output is
         // selected. Inspect available inputs as well as the active A2DP route.
         glassesBluetoothClassicConnected = AudioSessionMonitor.isDevicePaired(devicePattern: audioDevicePattern)
+        publishClassicAudioProfiles(devicePattern: audioDevicePattern)
         otherBtConnected = AudioSessionMonitor.isOtherAudioDeviceConnected(devicePattern: audioDevicePattern)
         #endif
     }
@@ -1023,31 +1093,128 @@ struct ViewState {
         updateMicState()
     }
 
-    func restartTranscriber() {
+    /// Whether on-device transcription currently has `path` loaded. Never waits for a load.
+    func isSttModelLoaded(_ path: String) -> Bool {
         #if !os(macOS) && (!SWIFT_PACKAGE || MENTRA_FEATURE_LOCAL_STT)
-        Bridge.log("MAN: Restarting SherpaOnnxTranscriber via command")
-        transcriber.restart()
+            return transcriber.isModelLoaded(path)
         #else
-        Bridge.log("MAN: Local STT is not included in this SwiftPM build")
+            return false
+        #endif
+    }
+
+    /// Reload the selected model if on-device transcription is in demand. Returns false only
+    /// when that reload failed; true once it loaded or when there is no demand.
+    func restartTranscriber() async -> Bool {
+        #if !os(macOS) && (!SWIFT_PACKAGE || MENTRA_FEATURE_LOCAL_STT)
+            Bridge.log("MAN: Restarting SherpaOnnxTranscriber via command")
+            return await transcriber.restart()
+        #else
+            Bridge.log("MAN: Local STT is not included in this SwiftPM build")
+            return true
+        #endif
+    }
+
+    /// End the current on-device utterance. See `SherpaOnnxTranscriber.finishUtterance`.
+    func finishTranscription() async -> String? {
+        #if !os(macOS) && (!SWIFT_PACKAGE || MENTRA_FEATURE_LOCAL_STT)
+            return await transcriber.finishUtterance()
+        #else
+            return nil
         #endif
     }
 
     /**
-     * Toggle the on-device Apple Speech + Translation pipeline (the Easy2Say
-     * stack). `pairs` are [{source, target}] BCP-47 wire tags from the engine's
-     * LocalTranslationCoordinator; "auto"/"*" sources resolve to the device's
-     * preferred languages inside the pipeline.
+     * Toggle the translation pipeline: Gemini 4 Live Translate (`"auto"` with automatic
+     * in-Swift offline fallback), Tibetan-In REST (`"tibetan_in"`), or strictly on-device
+     * Apple Speech + Translation (`"local"`). `pairs` are [{source, target}] BCP-47 wire
+     * tags from the engine's LocalTranslationCoordinator.
      */
-    func setLocalTranslation(active: Bool, pairs: [[String: String]], probeReason: String? = nil) {
+    func setLocalTranslation(
+        active: Bool,
+        pairs: [[String: String]],
+        probeReason: String? = nil,
+        engine: String? = nil
+    ) {
+        if !active {
+            isTranslationSessionActive = false
+            geminiTranslationClient?.shutdown()
+            geminiTranslationClient = nil
+            activeTranslationPairs = []
+            activeTranslationProbeReason = nil
+            activeTranslationEngine = .auto
+            #if !os(macOS)
+            localTranslationPipeline?.shutdown()
+            localTranslationPipeline = nil
+            #endif
+            setMicState()
+            return
+        }
+
+        isTranslationSessionActive = true
+        activeTranslationPairs = pairs
+        activeTranslationProbeReason = probeReason
+        let mode = TranslationEngineMode(wireValue: engine)
+        activeTranslationEngine = mode
+        let hasGeminiKey = mode != .local && GeminiTranslationConfig.resolvedApiKey() != nil
+        let targetIsTibetan = pairs.compactMap { $0["target"] }.first.map(GeminiTranslationConfig.isTibetanLanguage) ?? false
+
+        if (mode == .auto || mode == .tibetanIn) && hasGeminiKey {
+            #if !os(macOS)
+            localTranslationPipeline?.shutdown()
+            localTranslationPipeline = nil
+            #endif
+
+            let client = geminiTranslationClient ?? GeminiLiveTranslateClient()
+            geminiTranslationClient = client
+            client.onEvent = { event in
+                Bridge.sendLocalTranslation(translation: event)
+            }
+            client.onFallbackStateChanged = { [weak self] shouldUseAppleFallback in
+                guard let self else { return }
+                #if !os(macOS)
+                if shouldUseAppleFallback {
+                    if self.localTranslationPipeline == nil {
+                        self.localTranslationPipeline = LocalTranslationPipeline()
+                    }
+                    self.localTranslationPipeline?.configure(
+                        pairs: self.activeTranslationPairs,
+                        probeReason: self.activeTranslationProbeReason
+                    )
+                } else {
+                    self.localTranslationPipeline?.shutdown()
+                    self.localTranslationPipeline = nil
+                }
+                #endif
+            }
+            if !client.configure(engine: mode, pairs: pairs) {
+                geminiTranslationClient = nil
+                if mode == .auto && !targetIsTibetan {
+                    #if !os(macOS)
+                    if localTranslationPipeline == nil {
+                        localTranslationPipeline = LocalTranslationPipeline()
+                    }
+                    localTranslationPipeline?.configure(pairs: pairs, probeReason: probeReason)
+                    #endif
+                }
+            }
+            setMicState()
+            return
+        }
+
+        // Strict on-device mode (`.local`) or `.auto` / `.tibetanIn` without a Gemini API key.
+        geminiTranslationClient?.shutdown()
+        geminiTranslationClient = nil
         #if !os(macOS)
-        if active {
+        if mode == .tibetanIn || (mode == .auto && targetIsTibetan) {
+            // Apple Translation does not support Tibetan input or output.
+            localTranslationPipeline?.shutdown()
+            localTranslationPipeline = nil
+            Bridge.sendLocalTranslationUnavailable(reason: "gemini-no-key")
+        } else {
             if localTranslationPipeline == nil {
                 localTranslationPipeline = LocalTranslationPipeline()
             }
             localTranslationPipeline?.configure(pairs: pairs, probeReason: probeReason)
-        } else {
-            localTranslationPipeline?.shutdown()
-            localTranslationPipeline = nil
         }
         setMicState()
         #else
@@ -1056,13 +1223,51 @@ struct ViewState {
     }
 
     /**
-     * Whether the on-device translation hop can serve `pairs` right now —
-     * iOS 18+, speech authorization, an on-device recognizer lane, and a
-     * LanguageAvailability verdict for the target. The engine's
-     * LocalTranslationCoordinator calls this before activating so an
-     * unavailable hop falls back to the cloud instead of going silent.
+     * Save or clear a runtime Gemini API key in iOS Keychain (`Keychain > none`).
+     * Never returns raw key bytes. If a non-local translation session is already active,
+     * immediately re-engages `GeminiLiveTranslateClient` with zero app restart!
      */
-    func probeLocalTranslation(pairs: [[String: String]]) async -> [String: Any] {
+    func setGeminiApiKey(_ key: String) -> [String: Any] {
+        let status = GeminiApiKeyStore.shared.setKey(key)
+        Bridge.log("MAN: Gemini API key updated configured=\(status.configured) source=\(status.source.rawValue)")
+        if isTranslationSessionActive && activeTranslationEngine != .local && !activeTranslationPairs.isEmpty {
+            setLocalTranslation(
+                active: true,
+                pairs: activeTranslationPairs,
+                probeReason: status.configured ? "gemini-live" : activeTranslationProbeReason,
+                engine: activeTranslationEngine.rawValue
+            )
+        }
+        return status.dictionary
+    }
+
+    /**
+     * Returns non-secret Gemini API key status `{ configured: Bool, source: "keychain" | "none" }`.
+     */
+    func getGeminiApiKeyStatus() -> [String: Any] {
+        GeminiApiKeyStore.shared.status().dictionary
+    }
+
+    /**
+     * Whether the requested translation engine can serve `pairs` right now.
+     * For `"auto"` and `"tibetan_in"` with a Gemini API key (runtime Keychain), returns
+     * `{available: true, reason: "gemini-live"}` for ALL targets including `"bo-IN"`
+     * (bypassing Apple `LanguageAvailability` where Tibetan is unsupported), or explicit
+     * `"gemini-no-key"` / `"gemini-offline"` for Tibetan modes when unavailable.
+     * Otherwise delegates to Apple `LocalTranslationPipeline.probe(pairs:)`.
+     */
+    func probeLocalTranslation(pairs: [[String: String]], engine: String? = nil) async -> [String: Any] {
+        let hasGeminiKey = TranslationEngineMode(wireValue: engine) != .local
+            && GeminiTranslationConfig.resolvedApiKey() != nil
+        let isOnline = GeminiNetworkReachability.shared.isOnline
+        if let geminiVerdict = LocalTranslationLocales.geminiProbeDecision(
+            engine: engine,
+            hasGeminiApiKey: hasGeminiKey,
+            isOnline: isOnline,
+            pairs: pairs
+        ) {
+            return ["available": geminiVerdict.available, "reason": geminiVerdict.reason]
+        }
         #if !os(macOS)
         let verdict = await LocalTranslationPipeline.probe(pairs: pairs)
         return ["available": verdict.available, "reason": verdict.reason]
@@ -1092,6 +1297,22 @@ struct ViewState {
         setMicState()
         #else
         Bridge.log("MAN: Local transcription is not supported on macOS")
+        #endif
+    }
+
+    /// Counter incremented on every `resetSpeechRecognition(locale:)` call (diagnostics & tests).
+    private(set) var speechRecognitionResetCount: Int = 0
+
+    /**
+     * Immediately recycle active on-device Apple Speech recognition task(s) with fresh
+     * `SpeechBiasStore` hotwords/window (triggered when the speaker taps any line or Resync).
+     */
+    func resetSpeechRecognition(locale: String? = nil) {
+        speechRecognitionResetCount += 1
+        #if !os(macOS)
+        localTranscriptionPipeline?.resetRecognition(locale: locale)
+        #else
+        Bridge.log("MAN: resetSpeechRecognition(locale=\(locale ?? "all")) acknowledged on macOS")
         #endif
     }
 
@@ -1144,9 +1365,9 @@ struct ViewState {
             // have disconnected or switched glasses during the 2s window, and we must not push to a
             // stale/torn-down connection.
             guard let sgc = self?.sgc else { return }
-            let h = DeviceStore.shared.get("bluetooth", "dashboard_height") as? Int ?? 4
+            let h = intValue(DeviceStore.shared.get("bluetooth", "dashboard_height")) ?? 4
             // Fall back to the canonical default (2), matching DeviceStore, not 1.
-            let rawDepth = DeviceStore.shared.get("bluetooth", "dashboard_depth") as? Int ?? 2
+            let rawDepth = intValue(DeviceStore.shared.get("bluetooth", "dashboard_depth")) ?? 2
             let d = sgc.type == DeviceTypes.NIMO ? min(max(rawDepth, 0), 10) : min(max(rawDepth, 1), 4)
             sgc.setDashboardPosition(h, d)
         }
@@ -1511,9 +1732,7 @@ struct ViewState {
                 pendingDashboardSceneElementIds.formUnion(prevFrame.elements.map(\.id))
             } else if shouldClearSceneHandoff(stateIndex) {
                 let ids = prevFrame.elements.map(\.id)
-                Task { [weak self] in
-                    await self?.sgc?.clearSceneElements(ids)
-                }
+                enqueueSceneDispatch(.clearElements(ids))
             }
             frame = frame.asReplay()
         }
@@ -1540,7 +1759,8 @@ struct ViewState {
             && !sgc.type.contains(DeviceTypes.SIMULATED) && sgc.sceneHandoffRequiresClear
     }
 
-    /// Guarded scene dispatch - mirrors sendCurrentState's send conditions.
+    /// Guarded scene dispatch - mirrors sendCurrentState's send conditions and serializes
+    /// frames in strict FIFO order so older `rich_text` frames can never overtake newer ones.
     private func dispatchSceneFrame(_ frame: SceneFrame, stateIndex: Int) {
         if screenDisabled { return }
         if sgc?.type.contains(DeviceTypes.SIMULATED) ?? true { return }
@@ -1548,15 +1768,59 @@ struct ViewState {
             Bridge.log("MAN: dispatchSceneFrame(): sgc not ready")
             return
         }
-        Task { [weak self] in
+        enqueueSceneDispatch(.applyFrame(frame, stateIndex: stateIndex))
+    }
+
+    private static func isCoalesceableRichTextUpdate(_ frame: SceneFrame) -> Bool {
+        !frame.replay
+            && frame.removed.isEmpty
+            && !frame.elements.isEmpty
+            && frame.elements.allSatisfy { $0.type == "rich_text" && $0.change == "updated" }
+    }
+
+    private func enqueueSceneDispatch(_ item: SceneDispatchItem) {
+        // Coalesce consecutive queued pure `rich_text` updates for the same app/view/elements
+        // so bursts keep strictly the newest frame without ever reordering structural frames.
+        if case let .applyFrame(newFrame, newIdx) = item,
+           Self.isCoalesceableRichTextUpdate(newFrame),
+           let last = pendingSceneDispatches.last,
+           case let .applyFrame(prevFrame, prevIdx) = last,
+           prevIdx == newIdx,
+           prevFrame.appId == newFrame.appId,
+           Self.isCoalesceableRichTextUpdate(prevFrame),
+           prevFrame.elements.map(\.id) == newFrame.elements.map(\.id)
+        {
+            pendingSceneDispatches[pendingSceneDispatches.count - 1] = item
+        } else {
+            pendingSceneDispatches.append(item)
+        }
+        guard sceneDispatchTask == nil else { return }
+        sceneDispatchTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            if dashboardSceneCleanupTask != nil ||
-                (stateIndex == 1 && dashboardSceneCleanupPending)
-            {
-                await renderCurrentState()
-            } else {
-                await sgc?.applySceneFrame(frame)
+            while !self.pendingSceneDispatches.isEmpty {
+                let next = self.pendingSceneDispatches.removeFirst()
+                switch next {
+                case let .clearElements(ids):
+                    await self.sgc?.clearSceneElements(ids)
+                case let .applyFrame(frame, stateIndex):
+                    if self.screenDisabled || self.sgc?.fullyBooted != true { continue }
+                    if self.dashboardSceneCleanupTask != nil ||
+                        (stateIndex == 1 && self.dashboardSceneCleanupPending)
+                    {
+                        await self.renderCurrentState()
+                    } else {
+                        await self.sgc?.applySceneFrame(frame)
+                    }
+                }
             }
+            self.sceneDispatchTask = nil
+        }
+    }
+
+    /// Test-only helper to await completion of all serialized scene dispatches.
+    func flushSceneDispatches() async {
+        while let task = sceneDispatchTask {
+            await task.value
         }
     }
 
@@ -1564,23 +1828,35 @@ struct ViewState {
         guard let elementsRaw = sceneMap["elements"] as? [[String: Any]] else { return nil }
         let elements: [SceneElement] = elementsRaw.compactMap { el in
             guard let id = el["id"] as? String,
-                  let type = el["type"] as? String,
-                  let box = el["box"] as? [String: Any]
+                  let type = el["type"] as? String
             else { return nil }
+            let box = el["box"] as? [String: Any]
+            if box == nil && type != "rich_text" { return nil }
+            let defaultX: Int32 = type == "rich_text" ? G2TwoToneCaptionRenderer.defaultBoxX : 0
+            let defaultY: Int32 = type == "rich_text" ? G2TwoToneCaptionRenderer.defaultBoxY : 0
+            let defaultW: Int32 = type == "rich_text" ? Int32(G2TwoToneCaptionRenderer.defaultBoxWidth) : 0
+            let defaultH: Int32 = type == "rich_text" ? Int32(G2TwoToneCaptionRenderer.defaultBoxHeight) : 0
             let style = el["style"] as? [String: Any]
+            let rawText = el["text"] as? String
             return SceneElement(
                 id: id,
                 type: type,
-                x: (box["x"] as? NSNumber)?.int32Value ?? 0,
-                y: (box["y"] as? NSNumber)?.int32Value ?? 0,
-                w: (box["w"] as? NSNumber)?.int32Value ?? 0,
-                h: (box["h"] as? NSNumber)?.int32Value ?? 0,
-                text: (el["text"] as? String).map { parsePlaceholders($0) },
+                x: (box?["x"] as? NSNumber)?.int32Value ?? defaultX,
+                y: (box?["y"] as? NSNumber)?.int32Value ?? defaultY,
+                w: (box?["w"] as? NSNumber)?.int32Value ?? defaultW,
+                h: (box?["h"] as? NSNumber)?.int32Value ?? defaultH,
+                text: type == "rich_text" ? rawText : rawText.map { parsePlaceholders($0) },
                 data: el["data"] as? String,
                 border: ((style?["border"]) as? NSNumber)?.int32Value ?? 0,
                 radius: ((style?["radius"]) as? NSNumber)?.int32Value ?? 0,
                 change: el["change"] as? String ?? "created",
-                contentHash: el["contentHash"] as? String ?? ""
+                contentHash: el["contentHash"] as? String ?? "",
+                spokenChars: (el["spokenChars"] as? NSNumber)?.intValue,
+                upcoming: el["upcoming"] as? String,
+                secondary: el["secondary"] as? String,
+                layout: style?["layout"] as? String,
+                dimLevel: (style?["dimLevel"] as? NSNumber)?.intValue,
+                fontSize: (style?["fontSize"] as? NSNumber)?.intValue
             )
         }
         return SceneFrame(
@@ -1642,11 +1918,6 @@ struct ViewState {
         sgc?.stopStream()
     }
 
-    func keepStreamAlive(_ message: [String: Any]) {
-        Bridge.log("MAN: sendStreamKeepAlive: \(message)")
-        sgc?.sendStreamKeepAlive(message)
-    }
-
     func requestWifiScan(scanId: String? = nil) {
         Bridge.log("MAN: Requesting wifi scan")
         DeviceStore.shared.apply("bluetooth", "wifiScanResults", [])
@@ -1665,6 +1936,13 @@ struct ViewState {
         try driver.sendIncidentId(incidentId, apiBaseUrl: apiBaseUrl)
     }
 
+    func sendBesCrashReported(incidentKey: String, reportId: String) throws {
+        guard let driver = sgc else {
+            throw BluetoothSdkError(code: "glasses_not_connected", message: "Cannot report the BES crash because glasses are not connected.")
+        }
+        try driver.sendBesCrashReported(incidentKey: incidentKey, reportId: reportId)
+    }
+
     func sendWifiCredentials(_ ssid: String, _ password: String) {
         Bridge.log("MAN: Sending wifi credentials: \(ssid)")
         sgc?.sendWifiCredentials(ssid, password)
@@ -1677,6 +1955,15 @@ struct ViewState {
     func setHotspotState(_ enabled: Bool) {
         Bridge.log("MAN: 🔥 Setting glasses hotspot state: \(enabled)")
         sgc?.sendHotspotState(enabled)
+    }
+
+    func setWifiAdbState(_ enabled: Bool, expectedBluetoothMac: String?) throws {
+        guard let expectedBluetoothMac else { setWifiAdbState(enabled); return }
+        guard let live = sgc as? MentraLive else {
+            throw BluetoothSdkError(code: "glasses_not_connected", message: "Mentra Live glasses are not connected.")
+        }
+        // Capture one driver; its own session identity guards the actual queue insertion.
+        try live.sendWifiAdbState(enabled, expectedBluetoothMac: expectedBluetoothMac)
     }
 
     func setWifiAdbState(_ enabled: Bool) {
@@ -1734,6 +2021,10 @@ struct ViewState {
 
     func sendGalleryServerEnabled(requestId: String, enabled: Bool) throws {
         try liveSgc().sendGalleryServerEnabled(requestId: requestId, enabled: enabled)
+    }
+
+    func sendTouchGestureDefaultBehaviorEnabled(requestId: String, gesture: TouchGesture, enabled: Bool) throws {
+        try liveSgc().sendTouchGestureDefaultBehaviorEnabled(requestId: requestId, gesture: gesture, enabled: enabled)
     }
 
     func sendGalleryMode(requestId: String, enabled: Bool) throws {
@@ -1833,6 +2124,18 @@ struct ViewState {
         try liveSgc().stopCameraWarmUp(requestId: requestId)
     }
 
+    func capturePhoto(_ request: PhotoRequest, deferred: Bool) throws {
+        try liveSgc().capturePhoto(request.routedForCapture(), deferred: deferred)
+    }
+
+    func fetchPhoto(_ request: PhotoRequest, preview: Bool) throws {
+        try liveSgc().fetchPhoto(request, preview: preview)
+    }
+
+    func releasePhotos(requestIds: [String]?) throws {
+        try liveSgc().releasePhotos(requestIds: requestIds)
+    }
+
     /// Request version info from glasses.
     /// Glasses will respond with version_info message containing build number, firmware version, etc.
     func requestVersionInfo(requestId: String? = nil) {
@@ -1891,8 +2194,10 @@ struct ViewState {
         #endif
         #if !os(macOS)
         let willSendTranslation = localTranslationPipeline != nil
+            || localTranscriptionPipeline != nil
+            || (geminiTranslationClient?.isActive == true)
         #else
-        let willSendTranslation = false
+        let willSendTranslation = geminiTranslationClient?.isActive == true
         #endif
         let nextMicEnabled = willSendPcm || willSendTranscript || willSendTranslation
         if nextMicEnabled, !micEnabled {
@@ -1961,32 +2266,10 @@ struct ViewState {
         }
     }
 
-    func requestPhoto(_ request: PhotoRequest) {
-        let manualExposureNs = request.exposureTimeNs.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let manualIso = manualExposureNs != nil ? request.iso.flatMap { $0 > 0 ? $0 : nil } : nil
-        let routed = PhotoRequest(
-            requestId: request.requestId,
-            size: request.size,
-            webhookUrl: request.webhookUrl,
-            authToken: request.authToken,
-            compress: request.compress,
-            save: request.save,
-            sound: request.sound,
-            exposureTimeNs: manualExposureNs,
-            iso: manualIso,
-            aeExposureDivisor: request.aeExposureDivisor,
-            isoCap: request.isoCap,
-            noiseReduction: request.noiseReduction,
-            edgeEnhancement: request.edgeEnhancement,
-            mfnr: request.mfnr,
-            zsl: request.zsl,
-            ispDigitalGain: request.ispDigitalGain,
-            ispAnalogGain: request.ispAnalogGain,
-            mode: request.mode,
-            transferMethod: request.transferMethod
-        )
+    func uploadPhoto(_ request: PhotoRequest) {
+        let routed = request.routedForCapture()
         Bridge.log(
-            "MAN: PHOTO PIPELINE [4/6] DeviceManager.requestPhoto requestId=\(routed.requestId) webhookUrl=\(routed.webhookUrl ?? "nil") size=\(routed.size.rawValue) compress=\(routed.compress.rawValue) save=\(routed.save) sound=\(routed.sound) exposureTimeNs=\(manualExposureNs.map { String($0) } ?? "nil") iso=\(manualIso.map { String($0) } ?? "auto") aeDivisor=\(routed.aeExposureDivisor.map { String($0) } ?? "nil") isoCap=\(routed.isoCap.map { String($0) } ?? "nil") sgc=\(sgc != nil ? String(describing: type(of: sgc!)) : "null")"
+            "MAN: PHOTO PIPELINE [4/6] DeviceManager.uploadPhoto requestId=\(routed.requestId) webhookUrl=\(routed.webhookUrl ?? "nil") size=\(routed.size.rawValue) compress=\(routed.compress.rawValue) save=\(routed.save) sound=\(routed.sound) exposureTimeNs=\(routed.exposureTimeNs.map { String($0) } ?? "nil") iso=\(routed.iso.map { String($0) } ?? "auto") aeDivisor=\(routed.aeExposureDivisor.map { String($0) } ?? "nil") isoCap=\(routed.isoCap.map { String($0) } ?? "nil") sgc=\(sgc != nil ? String(describing: type(of: sgc!)) : "null")"
         )
         guard let sgc else {
             Bridge.log(
@@ -1994,7 +2277,7 @@ struct ViewState {
             )
             return
         }
-        sgc.requestPhoto(routed)
+        sgc.uploadPhoto(routed)
     }
 
     func connectDefault(requiresAncs: Bool = true) {
@@ -2014,9 +2297,18 @@ struct ViewState {
         }
         initSGC(defaultWearable)
         (sgc as? MentraLive)?.setRequiresAncs(requiresAncs)
-        if let live = sgc as? MentraLive, live.isPairingYieldActive() {
-            Bridge.log("MAN: connectDefault skipped — Mentra Live pairing yield active")
-            return
+        if let live = sgc as? MentraLive {
+            let pairingState = MentraLivePairingStateStore.shared
+            if pairingState.isRejected {
+                Bridge.log("MAN: connectDefault skipped — Mentra Live pairing_rejected (Pair Again or forget)")
+                return
+            }
+            if pairingState.isPaused {
+                // The manager watches the advertisement and resumes on its own.
+                Bridge.log("MAN: connectDefault deferred — Mentra Live pairing_mode")
+                live.connectById(reconnectTarget)
+                return
+            }
         }
         searching = true
         sgc?.connectById(reconnectTarget)
@@ -2038,21 +2330,21 @@ struct ViewState {
     }
 
     func connectByName(_ dName: String, requiresAncs: Bool = true) {
-        Bridge.log("MAN: Connecting to wearable: \(dName)")
         var name = dName
 
         // use stored device name if available:
         if dName.isEmpty && !deviceName.isEmpty {
             name = deviceName
         }
+        Bridge.log("PAIRFLOW: connect_by_name requested=\(dName) resolved=\(name)")
 
         if pendingWearable.isEmpty, defaultWearable.isEmpty {
-            Bridge.log("MAN: No pending or default wearable, returning")
+            Bridge.log("PAIRFLOW: connect_by_name abort reason=no_wearable")
             return
         }
 
         if pendingWearable.isEmpty, !defaultWearable.isEmpty {
-            Bridge.log("MAN: No pending wearable, using default wearable: \(defaultWearable)")
+            Bridge.log("PAIRFLOW: connect_by_name pending=\(defaultWearable)")
             pendingWearable = defaultWearable
         }
 
@@ -2063,6 +2355,21 @@ struct ViewState {
             return
         }
 
+        // Only an existing Mentra Live manager is reused. Calling initSGC first would swap out a
+        // manager of another model here, before the queued handoff below disposes of it.
+        if pendingWearable.contains(DeviceTypes.LIVE), let live = sgc as? MentraLive, !live.isManagerKilled {
+            // The pairing scan already found this peripheral. Destroying the
+            // manager here drops it, and the glasses are no longer discoverable
+            // after the BLE bond, so the replacement scan never sees them.
+            Bridge.log("PAIRFLOW: connect_by_name decision=reuse_manager name=\(name)")
+            searching = true
+            pendingDeviceName = name
+            live.setRequiresAncs(requiresAncs)
+            live.connectById(name)
+            return
+        }
+
+        Bridge.log("PAIRFLOW: connect_by_name decision=new_manager name=\(name)")
         Task {
             disconnect(clearPendingConnection: false)
             try? await Task.sleep(nanoseconds: 100 * 1_000_000) // 100ms
@@ -2103,6 +2410,8 @@ struct ViewState {
         #if os(macOS)
         audioRouteObserver = nil
         glassesBluetoothClassicConnected = false
+        glassesBluetoothClassicProfilesConnected = false
+        glassesBluetoothAudioRouted = false
         otherBtConnected = false
         #endif
         sgc?.clearDisplay() // clear the screen
@@ -2130,6 +2439,7 @@ struct ViewState {
         DeviceStore.shared.apply("glasses", "fullyBooted", false)
         DeviceStore.shared.apply("glasses", "connected", false)
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.DISCONNECTED)
+        DeviceStore.shared.apply("glasses", "heat", GlassesHeat.ok.rawValue)
         DeviceStore.shared.apply("glasses", "voiceActivityDetectionEnabled", BluetoothSdkDefaults.voiceActivityDetectionEnabled)
         // disconnect the controller as well:
         searchingController = false
@@ -2179,6 +2489,18 @@ struct ViewState {
 
     func forget() {
         Bridge.log("MAN: Forgetting smart glasses")
+        MentraLivePairingStateStore.shared.update("forget") { $0.onForget() }
+        clearOwnerLost()
+        clearSecureFirmware()
+        clearFormerOwnerKeys()
+        // An earlier scan's rows would list the forgotten glasses at the next pairing scan,
+        // which keeps rows it finds already listed, though they are not in pairing mode.
+        searchResults = []
+        // With no connection object, MentraLive.forget() can't run. Only clear Live's saved
+        // identity when Live is the target: forgetting G1/G2 must not touch a Live unit's.
+        if sgc == nil, defaultWearable.contains(DeviceTypes.LIVE) || pendingWearable.contains(DeviceTypes.LIVE) {
+            MentraLive.clearSavedPeripheral()
+        }
         // Call forget first to stop timers/handlers/reconnect logic
         sgc?.forget()
         disconnect()

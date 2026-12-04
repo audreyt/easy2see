@@ -5,7 +5,7 @@ import * as path from "node:path"
 
 // ── expo-file-system mock (mirrors BlobStore.share.test.ts) ──────────────────
 let root: string
-const Paths = {cache: "", document: ""}
+const Paths = {cache: "", document: "", availableDiskSpace: 2 * 1024 ** 3}
 const pathname = (parts: Array<string | {uri: string}>) =>
   path.join(...parts.map((p) => (typeof p === "string" ? p : p.uri)))
 class Directory {
@@ -64,6 +64,8 @@ class File {
 const mmkv = new Map<string, unknown>()
 mock.module("expo-file-system", () => ({Directory, File, Paths}))
 mock.module("react-native-share", () => ({default: {open: mock(async () => {})}}))
+mock.module("expo-document-picker", () => ({getDocumentAsync: async () => ({canceled: true})}))
+mock.module("@mentra/crust", () => ({default: {canonicalFilePath: () => null}}))
 mock.module("@mentra/miniapp", () => ({
   MiniappErrorCode: {
     BLOB_NOT_FOUND: "BLOB_NOT_FOUND",
@@ -113,7 +115,7 @@ beforeEach(() => {
   fs.mkdirSync(Paths.cache, {recursive: true})
   mmkv.clear()
   results = mock(() => {})
-  store = new BlobStore({sendResult: results, getUserId: () => "user"})
+  store = new BlobStore({sendResult: results, getPartition: () => ({id: "core.user.p", personalUserId: "user"})})
 })
 afterEach(() => fs.rmSync(root, {recursive: true, force: true}))
 
@@ -200,7 +202,7 @@ describe("blob export to Files", () => {
     store.handleCreate("app", {key: "k8", mimeType: "text/plain"}, "c1")
     store.handleWrite("app", {key: "k8", base64: Buffer.from("x").toString("base64")}, "w1")
     store.onAppGone("app")
-    expect([...mmkv.keys()]).toHaveLength(0)
+    expect([...mmkv.keys()].filter((key) => key.startsWith("mentraos_blobmeta/"))).toHaveLength(0)
   })
 })
 
@@ -216,7 +218,7 @@ describe("EASY2SEE blob root relocation", () => {
     fs.mkdirSync(old, {recursive: true})
     fs.writeFileSync(path.join(old, "f.wav"), "x")
     commitBlob("k10", [1]) // triggers dirFor → migration
-    expect(fs.existsSync(path.join(blobRoot(), "user", "app", "f.wav"))).toBe(true)
+    expect(fs.existsSync(path.join(blobRoot(), "core.user.p", "app", "f.wav"))).toBe(true)
     expect(fs.existsSync(path.join(Paths.document, "mentra_blobs"))).toBe(false)
   })
 })

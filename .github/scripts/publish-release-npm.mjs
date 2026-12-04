@@ -10,16 +10,10 @@ import {loadReleaseFamily, serializeReleaseRecord} from "./release-family.mjs"
 export function npmReleaseTag(channel) {
   if (channel === "dev") return "dev"
   if (channel === "beta") return "beta"
-  if (channel === "production") throw new Error("Production npm publication requires an explicit candidate dist-tag")
+  // Production publishes only behind the monorepo release's production
+  // approval, after npm-latest.mjs preflight (release-npm.yml).
+  if (channel === "production") return "latest"
   throw new Error(`Unsupported npm release channel ${JSON.stringify(channel)}`)
-}
-
-export function resolveNpmReleaseTag(channel, override) {
-  if (!override) return npmReleaseTag(channel)
-  if (!/^[a-z][a-z0-9._-]*$/.test(override) || /^v?\d+\.\d+\.\d+/.test(override)) {
-    throw new Error(`Invalid npm dist-tag override ${JSON.stringify(override)}`)
-  }
-  return override
 }
 
 export function sha512Integrity(bytes) {
@@ -80,6 +74,13 @@ export function npmStagedVersionConflict(message) {
 
 function versionOfCoordinate(coordinate) {
   return coordinate.slice(coordinate.lastIndexOf("@") + 1)
+}
+
+// npm accepts --provenance only from a GitHub-hosted runner building a public
+// repository. The Mentra monorepo is private and publishes from Blacksmith, so
+// it sets NPM_PUBLISH_PROVENANCE=false; MentraOS keeps provenance.
+export function provenanceArgs(env = process.env) {
+  return env.NPM_PUBLISH_PROVENANCE === "false" ? [] : ["--provenance"]
 }
 
 // npm publish --provenance mints a Sigstore signing certificate from
@@ -401,15 +402,17 @@ export function publishReleaseNpm({
   otaManifestUrl,
   otaManifestSha256,
   sdkTarball,
-  npmTagOverride,
 }) {
-  requirePlanSourceCommit(rootDir, plan.sourceCommit)
+  // The Mentra monorepo releases from its own commit, the one Copybara
+  // exported as the plan's MentraOS commit: it names it in RELEASE_CHECKOUT_COMMIT.
+  requirePlanSourceCommit(rootDir, process.env.RELEASE_CHECKOUT_COMMIT || plan.sourceCommit)
   const family = loadReleaseFamily({rootDir})
   if (plan.familyBaseVersion !== family.familyBaseVersion)
     throw new Error("Release plan does not match source family base")
   const orderedNames = npmMembersInOrder(family, memberNames)
-  const tag = resolveNpmReleaseTag(plan.channel, npmTagOverride)
+  const tag = npmReleaseTag(plan.channel)
   const publications = {}
+  const tarballSizes = {}
   let selectedSdkTarball = sdkTarball
   mkdirSync(outputDir, {recursive: true})
 
@@ -448,6 +451,7 @@ export function publishReleaseNpm({
     const integrity = sha512Integrity(bytes)
     const sha256 = createHash("sha256").update(bytes).digest("hex")
     const coordinate = `${name}@${plan.releaseIdentity}`
+    tarballSizes[coordinate] = bytes.length
     const registryIntegrity = parseViewValue(npmView(coordinate, "dist.integrity"))
     let status = "built"
 
@@ -481,38 +485,43 @@ export function publishReleaseNpm({
     } else if (!dryRun) {
       status = publishWithRetry(coordinate, integrity, {
         publish: () =>
-          runCapturingOutput("npm", ["publish", tarball, "--tag", tag, "--access", "public", "--provenance"], {
+          runCapturingOutput("npm", ["publish", tarball, "--tag", tag, "--access", "public", ...provenanceArgs()], {
             cwd: rootDir,
           }),
         registryIntegrityOf: (spec) => parseViewValue(npmView(spec, "dist.integrity")),
       })
     }
 
-    let url = `https://registry.npmjs.org/${encodeURIComponent(name)}`
-    if (!dryRun) {
-      const registryUrl = npmViewPublishedTarball(coordinate, {tarballBytes: bytes.length})
-      if (!isHttpsRegistryUrl(registryUrl)) {
-        throw new Error(
-          `${coordinate} was published but has no HTTPS registry tarball URL after ${npmReadbackWaitSeconds(bytes.length)}s`,
-        )
-      }
-      // The read-back is the only proof for a publish npm accepted as an
-      // already-staged version, so confirm the exposed bytes are ours.
-      const exposedIntegrity = parseViewValue(npmView(coordinate, "dist.integrity"))
-      if (exposedIntegrity !== integrity) {
-        throw new Error(`${coordinate} is exposed on npm with different bytes (${exposedIntegrity})`)
-      }
-      url = registryUrl
-    }
     publications[name] = {
       npm: {
         status,
         coordinate,
-        url,
+        url: `https://registry.npmjs.org/${encodeURIComponent(name)}`,
         sha256,
         integrity,
         provenanceUrl: `https://github.com/${process.env.GITHUB_REPOSITORY || "Mentra-Community/MentraOS"}/actions/runs/${process.env.GITHUB_RUN_ID || "0"}`,
       },
+    }
+  }
+
+  // npm takes minutes to expose each publish. The builds above use the
+  // workspace, not the registry, so read every package back only once all are
+  // published: the job waits about as long as the slowest one, not their sum.
+  if (!dryRun) {
+    for (const {npm} of Object.values(publications)) {
+      const registryUrl = npmViewPublishedTarball(npm.coordinate, {tarballBytes: tarballSizes[npm.coordinate]})
+      if (!isHttpsRegistryUrl(registryUrl)) {
+        throw new Error(
+          `${npm.coordinate} was published but has no HTTPS registry tarball URL after ${npmReadbackWaitSeconds(tarballSizes[npm.coordinate])}s`,
+        )
+      }
+      // The read-back is the only proof for a publish npm accepted as an
+      // already-staged version, so confirm the exposed bytes are ours.
+      const exposedIntegrity = parseViewValue(npmView(npm.coordinate, "dist.integrity"))
+      if (exposedIntegrity !== npm.integrity) {
+        throw new Error(`${npm.coordinate} is exposed on npm with different bytes (${exposedIntegrity})`)
+      }
+      npm.url = registryUrl
     }
   }
 
@@ -537,7 +546,6 @@ function main() {
     otaManifestUrl: args["ota-manifest-url"],
     otaManifestSha256: args["ota-manifest-sha256"],
     sdkTarball: args["sdk-tarball"],
-    npmTagOverride: args["npm-tag"],
   })
 }
 

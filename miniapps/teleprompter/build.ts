@@ -1,5 +1,5 @@
 /**
- * Production build script — two-output bundle (mirrors the captions miniapp).
+ * Production build script — background, operator UI and offline projector.
  *
  * Emits two bundles under ./dist:
  *   dist/background/index.js  — the JSContext entry. JSC + Zipline/QuickJS
@@ -16,9 +16,16 @@
  */
 
 import {rm} from "fs/promises"
+import {parsePresentation} from "./src/shared/presentation"
 import {reactSingletonPlugin} from "@mentra/miniapp-cli/build-helpers"
 
 const distDir = "./dist"
+const builtinPath = process.env.TELEPROMPTER_BUILTIN_PACK?.trim()
+const builtinPack = builtinPath ? await Bun.file(builtinPath).text() : ""
+if (builtinPack) {
+  const result = parsePresentation(builtinPack)
+  if (!result.ok) throw new Error(result.error)
+}
 
 await rm(distDir, {recursive: true, force: true})
 
@@ -51,7 +58,7 @@ const uiResult = await Bun.build({
   target: "browser",
   plugins: [tailwind, reactSingletonPlugin(import.meta.url)],
   minify: true,
-  define,
+  define: {...define, TELEPROMPTER_BUILTIN_PACK: JSON.stringify(builtinPack)},
 })
 if (!uiResult.success) {
   console.error("UI build failed:")
@@ -59,4 +66,18 @@ if (!uiResult.success) {
   process.exit(1)
 }
 
-console.log("built teleprompter -> dist/background/index.js + dist/ui")
+const projectorResult = await Bun.build({
+  entrypoints: ["./src/projector/projector.html"],
+  outdir: distDir + "/ui",
+  target: "browser",
+  plugins: [reactSingletonPlugin(import.meta.url)],
+  minify: true,
+})
+if (!projectorResult.success) {
+  console.error("Projector build failed:")
+  for (const log of projectorResult.logs) console.error(log)
+  process.exit(1)
+}
+
+console.log("built teleprompter -> dist/background/index.js + dist/ui (operator + projector)")
+

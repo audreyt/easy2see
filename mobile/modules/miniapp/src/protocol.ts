@@ -12,6 +12,11 @@
 // Miniapp → phone (request, via bridge envelope)
 // ============================================================================
 
+/**
+ * The Mentra App names the request types it implements in CONNECT_ACK, and the SDK refuses any other before sending it
+ * (sdk/README.md, "Compatibility"). A request whose arguments or answer change takes a new name (`..._v2`), so a host
+ * that lists a name supports exactly that shape.
+ */
 export enum MiniappRequestType {
   /** Handshake: miniapp announces itself and asks phone to bind the session. */
   CONNECT = "miniapp_connect",
@@ -26,8 +31,19 @@ export enum MiniappRequestType {
   /** Request a fresh miniapp-scoped backend auth token. */
   AUTH_REFRESH = "miniapp_auth_refresh",
 
-  /** Update the set of streams the miniapp is subscribed to. */
+  /**
+   * Update the set of streams the miniapp is subscribed to. `subscriptions`
+   * lists stream names; a transcription stream is `{stream, processing}`, one
+   * entry per processing its listeners ask for, and `transcriptionListeners`
+   * lists every transcription listener as `{id, stream, processing}`. Both
+   * also carry `forceLocal: true` for `localOnly`, the form hosts before
+   * `processing` read. Hosts accept that older form,
+   * `{stream, forceLocal?, includeCloud?}`, from SDKs that predate
+   * `processing`.
+   */
   SUBSCRIBE = "miniapp_subscribe",
+  /** Per-listener speech engine and translation privacy contract. Never downgraded to SUBSCRIBE. */
+  SUBSCRIBE_V2 = "miniapp_subscribe_v2",
 
   /**
    * Push a legacy display layout to the glasses. The SDK no longer emits this
@@ -45,7 +61,7 @@ export enum MiniappRequestType {
   /** Stop any audio playback this miniapp initiated. */
   STOP_AUDIO = "miniapp_stop_audio",
 
-  /** Speak text via cloud TTS — phone constructs the URL. */
+  /** Speak text via cloud or on-device TTS, as its `processing` says. */
   SPEAK = "miniapp_speak",
 
   /**
@@ -112,8 +128,13 @@ export enum MiniappRequestType {
   /** Write camera FOV settings. */
   CAMERA_FOV = "miniapp_camera_fov",
 
-  /** Pre-warm the glasses camera so the next takePhoto() is near-instant. */
+  /**
+   * Keep the glasses camera warm so photos are taken at once: `{hold: true, warmUpId, ...settings}` holds it until
+   * CAMERA_WARM_UP_RELEASE or the miniapp closes. A 3.4 SDK sends `{durationMs}` instead, a warm-up that expires.
+   */
   CAMERA_WARM_UP = "miniapp_camera_warm_up",
+  /** Release a held warm-up: `{warmUpId}`. */
+  CAMERA_WARM_UP_RELEASE = "miniapp_camera_warm_up_release",
 
   /**
    * Enable/disable raw accelerometer (IMU) streaming on the glasses. The
@@ -175,8 +196,14 @@ export enum MiniappRequestType {
   BLOB_CLOSE_READ = "miniapp_blob_close_read",
   /** Download a URL straight into a blob, host-side (no bytes cross the bridge). */
   BLOB_SET_FROM_URL = "miniapp_blob_set_from_url",
+  /** Send a stored blob to a URL, host-side (no bytes cross the bridge). */
+  BLOB_UPLOAD = "miniapp_blob_upload",
   /** Open the OS file picker and import the chosen file into a blob, host-side. */
   BLOB_IMPORT = "miniapp_blob_import",
+  /** Copy a stored blob under another key, host-side (no bytes cross the bridge). */
+  BLOB_COPY = "miniapp_blob_copy",
+  /** Make a stored blob cached (outside the quota, evicted least recently read first) or permanent. */
+  BLOB_SET_CACHED = "miniapp_blob_set_cached",
   /** Share a stored blob from disk via the OS share sheet (no bytes cross the bridge). */
   BLOB_SHARE = "miniapp_blob_share",
   /**
@@ -196,6 +223,17 @@ export enum MiniappRequestType {
    * so future reconnect logic can re-send.
    */
   TRANSCRIPTION_CONFIG = "miniapp_transcription_config",
+  /**
+   * End the current on-device utterance now (transcription.finishUtterance).
+   * Result: the final text, "" when nothing was pending, or null when the
+   * model can't finish early.
+   */
+  TRANSCRIPTION_FINISH = "miniapp_transcription_finish",
+
+  // ----- Telemetry -----
+
+  /** A miniapp's own analytics event (`session.telemetry.capture`). One-shot; hosts with `hostFeatures.telemetry`. */
+  TELEMETRY_CAPTURE = "miniapp_telemetry_capture",
 
   // ----- Deferred in v1 -----
 
@@ -204,6 +242,26 @@ export enum MiniappRequestType {
 
   // ----- Photos, streaming -----
   PHOTO = "miniapp_photo",
+  /**
+   * Start a photo in stages (`camera.capture`): `{photoId, preview?, ...options}`; answers once it
+   * started. Without `preview: true` the glasses send no preview and the `preview` stage is refused.
+   */
+  PHOTO_CAPTURE = "miniapp_photo_capture",
+  /** One stage of a capture: `{photoId, stage: "captured" | "preview" | "photo"}`. */
+  PHOTO_CAPTURE_STAGE = "miniapp_photo_capture_stage",
+  /** A capture's full photo isn't needed: `{photoId}`; the glasses delete it. */
+  PHOTO_RELEASE = "miniapp_photo_release",
+  /**
+   * Open a camera session (`camera.open`): `{cameraId, preview?, ...photo options}`. The host holds
+   * the glasses fast link and the warm camera until CAMERA_CLOSE or the miniapp closes.
+   */
+  CAMERA_OPEN = "miniapp_camera_open",
+  /** One photo in a camera session's turn (`camera.capture`): `{cameraId, photoId, ...photo options}`; answers once it started. */
+  CAMERA_SESSION_CAPTURE = "miniapp_camera_session_capture",
+  /** Wait until a camera session has room for another photo (`camera.ready`): `{cameraId}`; fails once it closes. */
+  CAMERA_SESSION_READY = "miniapp_camera_session_ready",
+  /** Close a camera session (`camera.close`): `{cameraId}`; answers once its photos are released and the link given back. */
+  CAMERA_CLOSE = "miniapp_camera_close",
   VIDEO_RECORDING_START = "miniapp_video_recording_start",
   VIDEO_RECORDING_STOP = "miniapp_video_recording_stop",
   STREAM_START = "miniapp_stream_start",
@@ -232,6 +290,12 @@ export enum MiniappRequestType {
   MINIAPPS_START = "miniapp_apps_start",
   /** Stop another miniapp. */
   MINIAPPS_STOP = "miniapp_apps_stop",
+  /** Install the miniapp at a miniapp URL. System-list miniapps only. */
+  MINIAPPS_INSTALL = "miniapp_apps_install",
+  /** Preflight a release's host/SDK/hardware requirements without downloading it. */
+  MINIAPPS_INSTALL_CHECK = "miniapp_apps_install_check",
+  /** Uninstall a miniapp installed from a miniapp URL. System-list miniapps only. */
+  MINIAPPS_UNINSTALL = "miniapp_apps_uninstall",
   /** Invoke a declared action on another miniapp; headless-wakes it if stopped. */
   ACTION_INVOKE = "miniapp_action_invoke",
   /** Target → host: the result of a delivered ACTION_CALL, correlated by callId. */
@@ -327,6 +391,13 @@ export enum MiniappResponseType {
    */
   AUTH_UPDATE = "miniapp_auth_update",
 
+  /**
+   * Push: the package's configuration (managed settings) changed, a layer's values or the files they name having
+   * arrived. Carries the whole merged `configuration` and its `configurationSources`, as CONNECT_ACK does, and
+   * `configurationFiles`, the SHA-256 of files fetched again (evicted from the blob cache) with no value changed.
+   */
+  CONFIGURATION_UPDATE = "miniapp_configuration_update",
+
   /** Reply to PING. SDK auto-handles this; developers never see it. */
   PONG = "miniapp_pong",
 
@@ -401,6 +472,10 @@ export enum MiniappStreamType {
   // Speech / audio (cloud or local)
   TRANSCRIPTION = "transcription", // language variant: "transcription:en-US"
   TRANSLATION = "translation", // language variant: "translation:en-US"
+  /** State of the on-device speech-to-text model (session.transcription.onModelStatus). */
+  TRANSCRIPTION_MODEL_STATUS = "transcription_model_status",
+  /** On-device "Hey Mentra" keyword spotter (session.mic.onWakeWord). */
+  WAKE_WORD = "wake_word",
   AUDIO_CHUNK = "audio_chunk",
   VAD = "vad",
 
@@ -443,6 +518,9 @@ export enum MiniappErrorCode {
   /** Request routed to a method that isn't supported yet. */
   NOT_IMPLEMENTED = "NOT_IMPLEMENTED",
 
+  /** This Mentra App doesn't support the request or setting: the person has to update it (`NeedsNewerMentraAppError`). */
+  NEEDS_NEWER_APP = "NEEDS_NEWER_APP",
+
   /** Request timed out or the session was torn down before it could complete. */
   REQUEST_ABORTED = "REQUEST_ABORTED",
 
@@ -454,7 +532,7 @@ export enum MiniappErrorCode {
   TTS_INVALID_VOICE = "TTS_INVALID_VOICE",
   TTS_UPSTREAM_ERROR = "TTS_UPSTREAM_ERROR",
 
-  /** `speak({forceLocal: true})` but the on-device offline TTS model isn't downloaded/ready. */
+  /** `speak({processing: "localOnly"})` but the on-device TTS model isn't downloaded/ready. */
   TTS_LOCAL_UNAVAILABLE = "TTS_LOCAL_UNAVAILABLE",
 
   /** Not connected / pre-ACK and transport closed. */
@@ -469,13 +547,16 @@ export enum MiniappErrorCode {
   // ----- Inter-miniapp interop -----
   /**
    * Caller is not a system app — SYSTEM-only APIs (interop list/start/stop/invoke,
-   * setWifiAdbState) reject with this code.
+   * setWifiAdbState) reject with this code, as installs do from any miniapp off
+   * the system list. Also: an uninstall of a miniapp that isn't a URL install.
    */
   NOT_PERMITTED = "NOT_PERMITTED",
   /** Target miniapp is not installed. */
   APP_NOT_FOUND = "APP_NOT_FOUND",
   /** Target miniapp is incompatible with the connected glasses. */
   APP_NOT_COMPATIBLE = "APP_NOT_COMPATIBLE",
+  /** The miniapp didn't install; the error's `reason` says why (`InstallMiniappFailureReason`). */
+  INSTALL_FAILED = "INSTALL_FAILED",
   /** Target miniapp does not declare the requested action. */
   ACTION_NOT_FOUND = "ACTION_NOT_FOUND",
   /** Target connected but never registered a handler for the action (within the buffer window). */
@@ -500,6 +581,8 @@ export enum MiniappErrorCode {
   BLOB_WRITE_FAILED = "BLOB_WRITE_FAILED",
   /** `blob.setFromUrl` could not download the URL (network / non-2xx). */
   BLOB_DOWNLOAD_FAILED = "BLOB_DOWNLOAD_FAILED",
+  /** `blob.upload` could not send the file (network / non-2xx). */
+  BLOB_UPLOAD_FAILED = "BLOB_UPLOAD_FAILED",
   /** `blob.importFile` failed (not the user cancelling — that resolves to null). */
   BLOB_IMPORT_FAILED = "BLOB_IMPORT_FAILED",
 

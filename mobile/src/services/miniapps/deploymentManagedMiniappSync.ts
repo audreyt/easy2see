@@ -1,11 +1,20 @@
-import {appRegistry} from "@mentra/engine-host-internal"
+import {
+  appRegistry,
+  offerRunningUpdate,
+  installMiniappRelease,
+  markMiniappUpdateDeferred,
+  MiniappInstallCancelledError,
+  miniappLauncher,
+  MiniappRunningError,
+  reportChosenRunningUpdateFailed,
+  sha256Hex,
+} from "@mentra/engine-host-internal"
 import {Directory, File, Paths} from "expo-file-system"
 
 import {shouldSkipMiniappInstall} from "./miniappVisibility"
 import type {ActiveDeployment, DeploymentManagedMiniapp} from "@/services/deployment"
 import {deploymentStore} from "@/services/deployment/store"
 
-import {sha256Hex} from "./preinstalledMiniappSync"
 import {preflightMiniappZip} from "./miniappZipPreflight"
 
 const LOG_TAG = "DeploymentManagedMiniappSync"
@@ -222,36 +231,67 @@ async function installEntry(
     return false
   }
 
+  const isUpdate = installedVersions.length > 0 && !installedVersions.includes(entry.version)
+  if (isUpdate && miniappLauncher.isRunning(entry.packageName) && !updateChosen(entry.packageName, entry.version)) {
+    // Like a Store release, an open miniapp's update is offered and not
+    // downloaded: it waits until the miniapp closes or the person chooses Update.
+    markMiniappUpdateDeferred(entry.packageName)
+    console.log(`${LOG_TAG}: ${entry.packageName}@${entry.version} waits until the open miniapp closes`)
+    return false
+  }
+
   let zipPath: string | undefined
   try {
     zipPath = await waitForDownload(downloadVerifiedBundle(entry, context), context.signal)
     context.assertCurrent()
     if (shouldSkipMiniappInstall(entry.packageName)) return false
-    const result = await appRegistry.installFromLocalZip(zipPath, {
+    const adoptIdenticalInstalledVersion = desiredIdentity?.source !== "deployment_manifest"
+    const release = {
       expectedPackageName: entry.packageName,
       expectedVersion: entry.version,
       rejectExistingVersion: true,
-      adoptIdenticalInstalledVersion: desiredIdentity?.source !== "deployment_manifest",
       releaseIdentity: {
-        source: "deployment_manifest",
+        source: "deployment_manifest" as const,
         deploymentId,
         deploymentOrigin: workspaceOrigin,
         bundleSha256: entry.sha256.toLowerCase(),
       },
-    })
+    }
+    if (isUpdate) {
+      // A new version of an installed miniapp updates like a Store release: an
+      // idle one at once, an open one once the person chose Update on its offer.
+      await installMiniappRelease(
+        {localZipPath: zipPath, adoptIdenticalInstalledVersion},
+        {...release, onlyIfStopped: true, offerIfRunning: true, isCancelled: () => context.signal.aborted},
+      )
+      return true
+    }
+    const result = await appRegistry.installFromLocalZip(zipPath, {...release, adoptIdenticalInstalledVersion})
     if (result.is_error()) throw result.error
     return true
   } catch (error) {
     if (error instanceof SupersededSync) throw error
+    if (error instanceof MiniappInstallCancelledError) throw new SupersededSync()
+    if (error instanceof MiniappRunningError) {
+      console.log(`${LOG_TAG}: ${entry.packageName}@${entry.version} waits until the open miniapp closes`)
+      return false
+    }
     // AppRegistry owns rollback of the directory it creates. A pre-download
     // existence snapshot cannot establish ownership of a later installation.
     console.warn(`${LOG_TAG}: failed to install ${entry.packageName}@${entry.version}`, error)
+    // A download that failed after the person chose Update says so, as the installer does for its own failures.
+    if (isUpdate) await reportChosenRunningUpdateFailed(entry.packageName)
     return false
   } finally {
     if (zipPath) {
       removeCachedBundle(new File(zipPath))
     }
   }
+}
+
+/** An open miniapp's update is offered first, only to one the user sees: true once they chose Update for `version`. */
+function updateChosen(packageName: string, version: string): boolean {
+  return miniappLauncher.isProjectedRunning(packageName) && offerRunningUpdate({packageName, version})
 }
 
 async function syncWorkspace(
@@ -333,6 +373,11 @@ async function syncWorkspace(
     if (desiredNames.has(previous.packageName)) continue
     if (!hasExactOwnership(deployment.manifest.deploymentId, deployment.workspaceOrigin, previous)) {
       nextEntries.delete(recordKey(previous))
+      continue
+    }
+    if (miniappLauncher.isRunning(previous.packageName)) {
+      // The workspace removed a miniapp that is open: it goes when it closes.
+      markMiniappUpdateDeferred(previous.packageName)
       continue
     }
     const uninstall = await appRegistry.uninstall(previous.packageName, previous.version)

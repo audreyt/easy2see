@@ -7,15 +7,24 @@ describe("language lookup", () => {
     expect(TARGET_LANGUAGES.slice(0, 4).map(({code}) => code)).toEqual(["en", "de", "fr", "ja"])
     const remainingNames = TARGET_LANGUAGES.slice(4).map(({name}) => name)
     expect(remainingNames).toEqual([...remainingNames].sort())
-    expect(new Set(TARGET_LANGUAGES.map(({code}) => code)).size).toBe(61)
+    expect(new Set(TARGET_LANGUAGES.map(({code}) => code)).size).toBe(62)
   })
 
-  test("offers the complete Soniox translation language set", () => {
-    expect(TARGET_LANGUAGES).toHaveLength(61)
+  test("offers the complete translation language set including Tibetan", () => {
+    expect(TARGET_LANGUAGES).toHaveLength(62)
     expect(TARGET_LANGUAGES.map(({code}) => code)).toEqual(
-      expect.arrayContaining(["af", "bn", "he", "ru", "sw", "th", "uk", "ur", "cy"]),
+      expect.arrayContaining(["af", "bn", "bo", "he", "ru", "sw", "th", "uk", "ur", "cy"]),
     )
     expect(TARGET_LANGUAGES.every(({flag}) => flag && flag !== "🏳️")).toBe(true)
+  })
+
+  test("resolves Tibetan (bo and bo-IN) with Tibetan script and neutral flag", () => {
+    const tibetan = TARGET_LANGUAGES.find((l) => l.code === "bo")
+    expect(tibetan?.nativeName).toBe("བོད་ཡིག")
+    expect(getLanguageName("bo")).toBe("Tibetan")
+    expect(getLanguageName("bo-IN")).toBe("Tibetan")
+    expect(getFlagEmoji("bo")).toBe("🏔️")
+    expect(getFlagEmoji("bo-IN")).toBe("🏔️")
   })
 
   test("lists Traditional Chinese (zh-TW) separately from Simplified (zh-CN)", () => {

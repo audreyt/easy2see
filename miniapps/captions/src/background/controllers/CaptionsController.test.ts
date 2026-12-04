@@ -151,7 +151,7 @@ describe("CaptionsController caption timeout", () => {
 })
 
 describe("CaptionsController local speech to text", () => {
-  test("every subscription is forceLocal with engine auto and never requests cloud", async () => {
+  test("every subscription is localOnly with engine apple and never requests cloud", async () => {
     const on = mock((_handler: (data: unknown) => void, _options?: unknown) => mock(() => {}))
     const forLanguage = mock(
       (_language: string, _handler: (data: unknown) => void, _options?: unknown) => mock(() => {}),
@@ -177,21 +177,21 @@ describe("CaptionsController local speech to text", () => {
     controller.settings.language = "auto"
     controller.subscribeTranscription()
     expect(on).toHaveBeenCalledTimes(1)
-    expect(on.mock.calls[0]?.[1]).toEqual({forceLocal: true, engine: "auto"})
+    expect(on.mock.calls[0]?.[1]).toEqual({processing: "localOnly", engine: "apple"})
     expect(on.mock.calls[0]?.[1]).not.toHaveProperty("includeCloud")
 
     // pinned language → forLanguage with the same local-only options
     await controller.setLanguage("fr-FR")
     expect(forLanguage).toHaveBeenCalledTimes(1)
     expect(forLanguage.mock.calls[0]?.[0]).toBe("fr-FR")
-    expect(forLanguage.mock.calls[0]?.[2]).toEqual({forceLocal: true, engine: "auto"})
+    expect(forLanguage.mock.calls[0]?.[2]).toEqual({processing: "localOnly", engine: "apple"})
     expect(forLanguage.mock.calls[0]?.[2]).not.toHaveProperty("includeCloud")
 
     // re-subscribing (language change) keeps the same options
     await controller.setLanguage("zh-TW")
     expect(forLanguage).toHaveBeenCalledTimes(2)
     expect(forLanguage.mock.calls[1]?.[0]).toBe("zh-TW")
-    expect(forLanguage.mock.calls[1]?.[2]).toEqual({forceLocal: true, engine: "auto"})
+    expect(forLanguage.mock.calls[1]?.[2]).toEqual({processing: "localOnly", engine: "apple"})
   })
 
   test("stored cloud-only languages and hints are sanitized to local tags", async () => {
@@ -275,12 +275,12 @@ describe("CaptionsController no-transcript watchdog", () => {
       const {controller, send, render, getHandler} = makeWatchdogController("en-US")
       controller.subscribeTranscription()
 
-      // Nothing arrives within the window → Sherpa hint on both surfaces.
+      // Nothing arrives within the window → Apple Speech hint on both surfaces.
       vi.advanceTimersByTime(31)
-      expect(controller.speechStatus?.hint).toBe("No speech model — Settings › Speech")
-      expect(send).toHaveBeenCalledWith("captions:speech-status", {hint: "No speech model — Settings › Speech"})
+      expect(controller.speechStatus?.hint).toBe("On-device speech unavailable — check Settings › Speech Recognition")
+      expect(send).toHaveBeenCalledWith("captions:speech-status", {hint: "On-device speech unavailable — check Settings › Speech Recognition"})
       expect(render).toHaveBeenCalledWith(
-        [expect.objectContaining({type: "text", text: "No speech model — Settings › Speech"})],
+        [expect.objectContaining({type: "text", text: "On-device speech unavailable — check Settings › Speech Recognition"})],
         expect.objectContaining({includeTextLayout: true}),
       )
 
@@ -319,5 +319,49 @@ describe("CaptionsController no-transcript watchdog", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe("CaptionsController offline model status", () => {
+  test("forwards the phone's on-device model state to the UI and keeps it for the snapshot", () => {
+    let report: (status: unknown) => void = () => {}
+    const send = mock(() => {})
+    const controller = new CaptionsController({
+      transcription: {
+        onModelStatus: mock((handler: (status: unknown) => void) => {
+          report = handler
+          return () => {}
+        }),
+      },
+    } as never) as unknown as {
+      ui: {send: typeof send}
+      subscribeOfflineModelStatus: () => void
+      sendSnapshot: () => void
+      getDisplayCapabilities: () => unknown
+    }
+    controller.ui = {send}
+    controller.getDisplayCapabilities = () => ({canPosition: false})
+    controller.subscribeOfflineModelStatus()
+
+    const unavailable = {language: "en-US", state: "unavailable", reason: "No on-device speech model for ru-RU"}
+    report(unavailable)
+    expect(send).toHaveBeenCalledWith("captions:offline-model-status", unavailable)
+
+    controller.sendSnapshot()
+    expect(send).toHaveBeenLastCalledWith(
+      "captions:snapshot",
+      expect.objectContaining({offlineModelStatus: unavailable}),
+    )
+  })
+
+  test("a phone without model status leaves it unknown", () => {
+    const controller = new CaptionsController({transcription: {}} as never) as unknown as {
+      ui: {send: () => void}
+      offlineModelStatus: unknown
+      subscribeOfflineModelStatus: () => void
+    }
+    controller.ui = {send: mock(() => {})}
+    controller.subscribeOfflineModelStatus()
+    expect(controller.offlineModelStatus).toBeNull()
   })
 })

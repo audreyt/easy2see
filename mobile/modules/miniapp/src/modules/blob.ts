@@ -49,11 +49,27 @@ export interface BlobMeta {
   md5?: string
   /** `file://` URI. Feed to `session.speaker.play`, `blob.share`, etc. */
   uri: string
+  /**
+   * A URL the miniapp's own screen loads the file from (an `<img src>`, a `fetch`), like a camera photo's `url`.
+   * Absent for a miniapp with no screen. It names the screen's current origin, so read it again rather than keep it.
+   */
+  url?: string
   /** App-defined metadata persisted with the blob. */
   meta?: Record<string, string | number | boolean>
+  /** A cached blob (see {@link BlobCacheOption.cache}). */
+  cached?: boolean
 }
 
-export interface BlobSetOptions {
+export interface BlobCacheOption {
+  /**
+   * Store a copy of something you can get again, such as a file from your server: it doesn't count toward the
+   * quota, and the phone deletes the least recently read cached blobs when the miniapp's cache is over its budget.
+   * A deleted one is simply absent (`get` is null): download it again. Default false: permanent, under the quota.
+   */
+  cache?: boolean
+}
+
+export interface BlobSetOptions extends BlobCacheOption {
   /** Default "application/octet-stream". */
   mimeType?: string
   name?: string
@@ -72,11 +88,18 @@ export interface BlobSetFromUrlOptions extends BlobSetOptions {
   headers?: Record<string, string>
 }
 
-export interface BlobImportOptions {
+export interface BlobUploadOptions {
+  /** Default "PUT", as a presigned upload URL expects. */
+  method?: "PUT" | "POST"
+  /** Request headers (e.g. a Content-Type or an Authorization token) for the upload. */
+  headers?: Record<string, string>
+}
+
+export interface BlobImportOptions extends BlobCacheOption {
   /** Key to store under. Default: a generated key. */
   key?: string
-  /** Restrict the picker to a MIME type, e.g. "application/pdf". */
-  mimeType?: string
+  /** Restrict the picker to a MIME type, e.g. "application/pdf", or to any of several. */
+  mimeType?: string | string[]
   meta?: Record<string, string | number | boolean>
 }
 
@@ -208,7 +231,8 @@ export class BlobModule {
   /**
    * Download `url` straight into a blob under `key`, host-side. The bytes never
    * cross the bridge (like the web Cache API's `cache.add`). `opts.headers` lets
-   * you pass auth. Resolves to the stored blob's metadata.
+   * you pass auth. Resolves to the stored blob's metadata. Only http: and https:
+   * URLs are downloaded; any other scheme is refused.
    */
   setFromUrl(key: string, url: string, opts: BlobSetFromUrlOptions = {}): Promise<BlobMeta> {
     return this.session.sendRequest<BlobMeta>({
@@ -219,6 +243,22 @@ export class BlobModule {
       name: opts.name,
       headers: opts.headers,
       meta: opts.meta,
+      cache: opts.cache,
+    })
+  }
+
+  /**
+   * Send the blob under `key` as the body of an HTTP request to `url`, host-side: the bytes never cross the bridge,
+   * as `setFromUrl` downloads. Made for presigned upload URLs. Resolves to the response status on a 2xx answer;
+   * rejects with `BLOB_UPLOAD_FAILED` on any other answer or no answer. Only http: and https: URLs.
+   */
+  upload(key: string, url: string, opts: BlobUploadOptions = {}): Promise<{status: number}> {
+    return this.session.sendRequest<{status: number}>({
+      type: MiniappRequestType.BLOB_UPLOAD,
+      key,
+      url,
+      method: opts.method,
+      headers: opts.headers,
     })
   }
 
@@ -232,6 +272,7 @@ export class BlobModule {
       key: opts.key,
       mimeType: opts.mimeType,
       meta: opts.meta,
+      cache: opts.cache,
     })
   }
 
@@ -244,8 +285,27 @@ export class BlobModule {
       name: opts.name,
       meta: opts.meta,
       export: opts.export,
+      cache: opts.cache,
     })
     return new BlobWriter(this.session, res.key)
+  }
+
+  /**
+   * Copy the blob under `from` to `key`, on the phone: no bytes cross the bridge, so a photo copies in milliseconds.
+   * The copy is permanent unless `opts.cache`: the way to keep a camera photo, which is cached. Resolves to the
+   * copy's metadata, with its `url` for the screen.
+   */
+  copy(from: string, key: string, opts: BlobCacheOption = {}): Promise<BlobMeta> {
+    return this.session.sendRequest<BlobMeta>({type: MiniappRequestType.BLOB_COPY, from, key, cache: opts.cache})
+  }
+
+  /**
+   * Make the blob under `key` cached (once your server has it) or permanent again, without copying it. Making it
+   * permanent counts it toward the quota and rejects with `BLOB_QUOTA_EXCEEDED` when it doesn't fit; rejects with
+   * `BLOB_NOT_FOUND` when absent.
+   */
+  setCached(key: string, cached: boolean): Promise<BlobMeta> {
+    return this.session.sendRequest<BlobMeta>({type: MiniappRequestType.BLOB_SET_CACHED, key, cached})
   }
 
   // ── read ─────────────────────────────────────────────────────────────────
@@ -321,7 +381,11 @@ export class BlobModule {
 
   // ── manage ───────────────────────────────────────────────────────────────
 
-  /** Per-app usage + the quota ceiling, in bytes. */
+  /**
+   * Per-app usage and the current quota ceiling, in bytes. The quota is half of what the app
+   * stores plus the phone's free space, never below 1 GB unless the phone has less room, so it
+   * changes as the phone fills up.
+   */
   usage(): Promise<{bytes: number; count: number; quotaBytes: number}> {
     return this.session.sendRequest<{bytes: number; count: number; quotaBytes: number}>({
       type: MiniappRequestType.BLOB_USAGE,
@@ -375,4 +439,3 @@ export class BlobModule {
     })
   }
 }
-

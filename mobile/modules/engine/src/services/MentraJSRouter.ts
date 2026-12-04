@@ -33,16 +33,19 @@
  * visible without bringing up a separate sink.
  */
 
+import type {FleetCrashCategory} from "@mentra/cloud-protocol"
 import type {EventSubscription} from "expo-modules-core"
 
 import devServerBridge from "./DevServerBridge"
+import {fleetEvents} from "./fleet/fleetEvents"
 import type localMiniappRuntime from "./LocalMiniappRuntime"
 import type {InstalledMiniappManifest} from "./LocalMiniappRuntime"
 import type {MentraJSCrashController} from "./MentraJSCrashController"
 import {MentraJSLogRingBuffer, MentraJSLogThrottle, redactSecrets} from "./MentraJSLogPipeline"
 import {islandNotifications} from "./NotificationsEmitter"
 import type {MentraUIRouter} from "./MentraUIRouter"
-import {miniappRunningRegistry} from "./MiniappRunningRegistry"
+import {recordMiniappBuild} from "./miniappBuildKind"
+import {miniappContextRegistry, miniappRunningRegistry} from "./MiniappRunningRegistry"
 
 /** The runtime's runtime instance type — the singleton exported from
  * LocalMiniappRuntime.ts (the file's `export default` is the instance,
@@ -97,7 +100,7 @@ const defaultLogger: RouterLogger = {
  */
 export const BACKGROUND_READY_TIMEOUT_MS = 10_000
 
-/** Timer used for the UI-hold deadline. The engine injects BgTimer. */
+/** Timer used for the UI-hold deadline and crash respawns. The engine injects BgTimer. */
 export interface RouterTimer {
   setTimeout(callback: () => void, ms: number): number
   clearTimeout(id: number): void
@@ -107,6 +110,12 @@ interface SpawnCache {
   miniappJs: string
   permissions: string[]
   installedManifest?: InstalledMiniappManifest
+  /** Host-derived SYSTEM trust from install provenance; never from the manifest. */
+  hostTrustedSystem: boolean
+  /** Whether this context is normal user-visible activity (false for a transient action wake). */
+  projectRunning: boolean
+  /** A local or development build: its data is kept apart and its tokens are marked. */
+  developmentBuild: boolean
 }
 
 export class MentraJSRouter {
@@ -122,20 +131,20 @@ export class MentraJSRouter {
   /** Cached spawn arguments so the crash controller can respawn after a backoff. */
   private readonly spawnCache: Map<string, SpawnCache> = new Map()
   /** Active respawn timers (so unregister() can cancel a pending respawn). */
-  private readonly respawnTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
+  private readonly respawnTimers: Map<string, number> = new Map()
 
   /**
    * Optional crash controller. When wired, every `__error` frame from a
    * JSContext drives the state machine; an Outcome with
-   * scheduleRespawnAfterMs queues a setTimeout that re-spawns the
+   * scheduleRespawnAfterMs queues a `timer` callback that re-spawns the
    * miniapp's last-known JS source after the backoff delay.
    */
   crashController: MentraJSCrashController | null = null
 
   /**
-   * Timer for the UI-hold deadline. MiniappEngine injects BgTimer because plain
-   * JS timers pause while the Android app is backgrounded; tests keep the
-   * global timers.
+   * Timer for the UI-hold deadline and crash respawns. MiniappEngine injects
+   * BgTimer because plain JS timers pause while the Android app is
+   * backgrounded; tests keep the global timers.
    */
   timer: RouterTimer = {
     setTimeout: (callback, ms) => setTimeout(callback, ms) as unknown as number,
@@ -194,7 +203,7 @@ export class MentraJSRouter {
     // respawn machinery as a crash so it comes back automatically, with
     // the crash controller's backoff + crash-loop protection.
     this.runtime.onLivenessTimeout = (packageName) => {
-      this.handleCrash(packageName, "liveness: missed pings")
+      this.handleCrash(packageName, "liveness: missed pings", "unresponsive")
     }
   }
 
@@ -220,22 +229,33 @@ export class MentraJSRouter {
    * (e.g. {@link spawnAndRegister} below, or the host's miniapp launch
    * pipeline) should call this once per spawn.
    */
-  registerApp(packageName: string, installedManifest?: InstalledMiniappManifest): void {
+  registerApp(
+    packageName: string,
+    installedManifest?: InstalledMiniappManifest,
+    hostTrustedSystem = false,
+    projectRunning = true,
+    developmentBuild = false,
+  ): void {
+    // Before the context is live: its data partition is pinned, and its tokens are marked, by the build it runs.
+    recordMiniappBuild(packageName, {localBuild: developmentBuild})
     this.runtime.registerApp(
       packageName,
       (raw: string) => {
         this.dispatchBridgeRaw(packageName, raw)
       },
       installedManifest,
+      hostTrustedSystem,
+      projectRunning,
     )
     this.registered.add(packageName)
+    miniappContextRegistry.add(packageName)
     this.replacementConnects.add(packageName)
     this.uiRouter?.backgroundStarting(packageName)
     this.armReadyDeadline(packageName)
-    // JSContext is the source-of-truth for "miniapp running". The
-    // home tile / tray reads this registry to project the `running`
-    // flag — UI WebView open/close is separate.
-    miniappRunningRegistry.add(packageName)
+    // A context normally represents user activity and projects into the
+    // running tray. A transient action wake deliberately does not: context
+    // liveness and user-visible activity are separate.
+    if (projectRunning) miniappRunningRegistry.add(packageName)
   }
 
   /**
@@ -249,7 +269,15 @@ export class MentraJSRouter {
   async spawnAndRegister(
     packageName: string,
     miniappJs: string,
-    options?: {permissions?: string[]; installedManifest?: InstalledMiniappManifest},
+    options?: {
+      permissions?: string[]
+      installedManifest?: InstalledMiniappManifest
+      hostTrustedSystem?: boolean
+      /** False for an invocation-scoped transient action wake. */
+      projectRunning?: boolean
+      /** A local or development build (a local-network install, a development server or snapshot). */
+      developmentBuild?: boolean
+    },
   ): Promise<boolean> {
     if (!this.crust.mentraJsSpawn) {
       this.logger.warn("mentraJsSpawn not available — host binding missing native function")
@@ -274,7 +302,10 @@ export class MentraJSRouter {
     if (options?.permissions && options.permissions.length > 0) {
       await this.crust.mentraJsSetManifest(packageName, options.permissions)
     }
-    this.registerApp(packageName, options?.installedManifest)
+    const hostTrustedSystem = options?.hostTrustedSystem ?? false
+    const projectRunning = options?.projectRunning ?? true
+    const developmentBuild = options?.developmentBuild ?? false
+    this.registerApp(packageName, options?.installedManifest, hostTrustedSystem, projectRunning, developmentBuild)
     // Cache spawn arguments so the crash controller can respawn the
     // same code after a backoff. permissions + manifest are cached too
     // because the native side resets setManifest on every spawn and
@@ -284,6 +315,9 @@ export class MentraJSRouter {
       miniappJs,
       permissions: options?.permissions ?? [],
       installedManifest: options?.installedManifest,
+      hostTrustedSystem,
+      projectRunning,
+      developmentBuild,
     })
     this.crashController?.onSpawn(packageName)
 
@@ -305,7 +339,15 @@ export class MentraJSRouter {
    * handler. The controller returns an outcome that tells us whether
    * to respawn (with delay) or leave the context dead.
    */
-  private handleCrash(packageName: string, reason: string): void {
+  private handleCrash(packageName: string, reason: string, category: FleetCrashCategory = "unknown"): void {
+    const cached = this.spawnCache.get(packageName)
+    // A transient action cannot resume after a crash. Remove the worker (which
+    // fails its pending invocations); only a new invocation may spawn another.
+    if (cached?.projectRunning === false) {
+      this.logger.warn(`transient background context crashed for ${packageName}`, {reason})
+      void this.unregister(packageName)
+      return
+    }
     // The native context is dead the instant a crash is observed — invalidate
     // its CONNECT handshake NOW so waitForConnect() blocks through the respawn
     // backoff window instead of resolving immediately against the dead context
@@ -324,7 +366,6 @@ export class MentraJSRouter {
       this.uiRouter?.backgroundStopped(packageName)
       return
     }
-    const cached = this.spawnCache.get(packageName)
     if (!cached) {
       this.logger.warn(`crash for ${packageName} but no cached spawn args — cannot respawn`)
       controller.onCrash(packageName, reason)
@@ -332,6 +373,16 @@ export class MentraJSRouter {
       return
     }
     const outcome = controller.onCrash(packageName, reason)
+    // Fleet hears the crash by its category, never its reason text (Phase 12).
+    const versionName = this.runtime.installedVersionOf?.(packageName)
+    fleetEvents.crash({
+      packageName,
+      ...(versionName ? {versionName} : {}),
+      surface: "context",
+      category,
+      outcome: outcome.surfaceCrashloopBanner || outcome.scheduleRespawnAfterMs == null ? "crash_loop_stopped" : "respawn_scheduled",
+      crashesInWindow: Math.max(1, controller.crashCount(packageName)),
+    })
     if (outcome.surfaceCrashloopBanner) {
       this.uiRouter?.backgroundStopped(packageName)
       this.onCrashloop?.(packageName, reason)
@@ -347,8 +398,8 @@ export class MentraJSRouter {
     }
     // Cancel any prior pending respawn before scheduling a new one.
     const existing = this.respawnTimers.get(packageName)
-    if (existing) clearTimeout(existing)
-    const timer = setTimeout(() => {
+    if (existing !== undefined) this.timer.clearTimeout(existing)
+    const timer = this.timer.setTimeout(() => {
       this.respawnTimers.delete(packageName)
       void (async () => {
         try {
@@ -369,7 +420,13 @@ export class MentraJSRouter {
         if (cached.permissions.length > 0) {
           await this.crust.mentraJsSetManifest(packageName, cached.permissions)
         }
-        this.registerApp(packageName, cached.installedManifest)
+        this.registerApp(
+          packageName,
+          cached.installedManifest,
+          cached.hostTrustedSystem,
+          cached.projectRunning,
+          cached.developmentBuild,
+        )
         controller.onSpawn(packageName)
         // Re-fire the init envelope so the respawned context's
         // `registerMiniapp` handler runs again.
@@ -379,6 +436,20 @@ export class MentraJSRouter {
       })()
     }, outcome.scheduleRespawnAfterMs)
     this.respawnTimers.set(packageName, timer)
+  }
+
+  /** Promote an already-spawned transient context into normal user activity. */
+  projectRunning(packageName: string): void {
+    if (!this.registered.has(packageName) || miniappRunningRegistry.has(packageName)) return
+    miniappRunningRegistry.add(packageName)
+    this.runtime.onUserActivated(packageName)
+    const cached = this.spawnCache.get(packageName)
+    if (cached) cached.projectRunning = true
+  }
+
+  /** True iff the context is projected as user-visible running activity. */
+  isProjectedRunning(packageName: string): boolean {
+    return miniappRunningRegistry.has(packageName)
   }
 
   private summarizeReason(payload: unknown, method: string): string {
@@ -398,8 +469,8 @@ export class MentraJSRouter {
     // Cancel any pending crash-respawn before tearing down — we don't
     // want a stale timer to re-spawn a miniapp the user just disabled.
     const pending = this.respawnTimers.get(packageName)
-    if (pending) {
-      clearTimeout(pending)
+    if (pending !== undefined) {
+      this.timer.clearTimeout(pending)
       this.respawnTimers.delete(packageName)
     }
     this.replacementConnects.delete(packageName)
@@ -412,6 +483,7 @@ export class MentraJSRouter {
     this.registered.delete(packageName)
     // JSContext torn down → miniapp is no longer "running".
     miniappRunningRegistry.remove(packageName)
+    miniappContextRegistry.remove(packageName)
     if (this.crust.mentraJsKill) {
       try {
         await this.crust.mentraJsKill(packageName)
@@ -511,8 +583,8 @@ export class MentraJSRouter {
         method === "warn"
           ? this.logger.warn
           : method === "error" || method === "fatal"
-          ? this.logger.error
-          : this.logger.log
+            ? this.logger.error
+            : this.logger.log
       // Emit a synthetic "[throttled N]" line in place of the next
       // would-be-allowed log to summarise drops.
       if (!decision.allowed) {
@@ -561,7 +633,7 @@ export class MentraJSRouter {
         // log path — those don't end the JSContext.
         const isCrash = method === "exception" || method === "unhandledRejection" || method === "uncaught"
         if (isCrash) {
-          this.handleCrash(packageName, this.summarizeReason(payload, method))
+          this.handleCrash(packageName, this.summarizeReason(payload, method), "uncaught_exception")
         }
       }
       return

@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react"
-import {Dimensions, FlatList, LayoutChangeEvent, Platform, Pressable, StyleSheet, View} from "react-native"
+import {FlatList, LayoutChangeEvent, Platform, Pressable, StyleSheet, View, useWindowDimensions} from "react-native"
 import Animated, {
   cancelAnimation,
   Easing,
@@ -29,15 +29,19 @@ import {
   useStop,
 } from "@mentra/engine"
 
+import {hasAssignmentReason} from "@mentra/engine-host-internal"
+
 import {isOfflineHosted} from "@/components/miniapp/offlineHostedPackages"
 import {SYSTEM_APPS} from "@/constants/miniapps"
-import {useForegroundApps} from "@/hooks/useAppsExtras"
+import {isPendingDefaultApp, useForegroundApps, usePendingDefaultPackages} from "@/hooks/useAppsExtras"
 import {uninstallAppUI} from "@/utils/uninstallAppUI"
+import {blockUpdatingMiniapp} from "@/utils/miniappUpdatingAlert"
+import {startMiniappOpenWait} from "@/stores/miniappOpenWait"
 import {askPermissionsUI, checkPermissionsUI} from "@/utils/PermissionsUtils"
 import {SETTINGS, useSetting} from "@mentra/engine"
 import {storage} from "@/utils/storage"
 import {useNavigationStore} from "@/stores/navigation"
-import {setMiniappOpeningAnimation} from "@/stores/miniappLaunch"
+import {type MiniappOpeningAnimation, setMiniappOpeningAnimation} from "@/stores/miniappLaunch"
 import {translate} from "@/i18n"
 import GlassView from "@/components/ui/GlassView"
 import {showAlert} from "@/contexts/ModalContext"
@@ -110,7 +114,7 @@ const AppPopover: React.FC<{
   onClose: () => void
 }> = ({visible, position, actions, onClose}) => {
   const {theme} = useAppTheme()
-  const {width: screenWidth, height: screenHeight} = Dimensions.get("window")
+  const {width: screenWidth, height: screenHeight} = useWindowDimensions()
 
   if (!visible) return null
 
@@ -297,6 +301,7 @@ export function AppsGrid({
   const stopApplet = useStop()
   const setForeground = useSetForeground()
   const apps = useForegroundApps()
+  const pendingPackages = usePendingDefaultPackages()
 
   const [orderMap, setOrderMap] = useState<OrderMap>({})
   const [popoverVisible, setPopoverVisible] = useState(false)
@@ -617,6 +622,8 @@ export function AppsGrid({
 
   const openApp = useCallback(
     async (app: ClientApp) => {
+      // An updating miniapp explains itself instead of opening or queueing a launch.
+      if (blockUpdatingMiniapp(app.packageName)) return
       if (app.compatibility?.isCompatible === false) {
         await showCompatibilityAlert(app)
         return
@@ -681,19 +688,31 @@ export function AppsGrid({
       const packageName = app.packageName
       engine.miniapps.setHiddenStatus(packageName, false)
 
+      // Never fall back to this grid's own orderMap: All Apps lays out its
+      // items in drawer-only coordinates (100+), and saving those as the Home
+      // layout pushed every Home app past the visible slots. Without a saved
+      // layout, Home renders its apps contiguously in homePackageNames order.
       const latestOrder = getAppsOrder()
-      const currentOrder = latestOrder.is_ok() ? latestOrder.value : orderMap
+      const currentOrder: OrderMap = latestOrder.is_ok()
+        ? latestOrder.value
+        : Object.fromEntries(homePackageNames.map((pkg, index) => [pkg, index]))
       const nextOrder: OrderMap = {...currentOrder}
       delete nextOrder[packageName]
 
       const emptySlot = Object.entries(nextOrder)
         .filter(([pkg, index]) => pkg.startsWith("@empty") && index < PRIMARY_HOME_SLOT_COUNT)
         .sort(([, a], [, b]) => a - b)[0]
+      const usedIndices = new Set(Object.values(nextOrder))
+      const freeIndex = Array.from({length: PRIMARY_HOME_SLOT_COUNT}, (_, index) => index).find(
+        (index) => !usedIndices.has(index),
+      )
 
       if (emptySlot) {
         const [emptyPackageName, emptyIndex] = emptySlot
         delete nextOrder[emptyPackageName]
         nextOrder[packageName] = emptyIndex
+      } else if (freeIndex !== undefined) {
+        nextOrder[packageName] = freeIndex
       } else {
         for (const [pkg, index] of Object.entries(nextOrder)) {
           nextOrder[pkg] = index + 1
@@ -705,7 +724,7 @@ export function AppsGrid({
       saveAppsOrder(nextOrder)
       onAddToHome?.(app)
     },
-    [onAddToHome, orderMap],
+    [onAddToHome, homePackageNames],
   )
 
   const popoverActions: PopoverAction[] = useMemo(
@@ -761,23 +780,35 @@ export function AppsGrid({
               }
             },
           },
-        !SYSTEM_APPS.includes(liveSelectedApp?.packageName || "") && {
-          label: translate("appInfo:uninstall"),
-          icon: "trash",
-          destructive: true,
-          onPress: () => {
-            if (liveSelectedApp) {
-              uninstallAppUI(liveSelectedApp)
-            }
+        // A miniapp a workspace assigned is managed: its menu has no Uninstall (the board's managed menu).
+        // Remove above only takes it off Home; the assignment keeps it installed.
+        !SYSTEM_APPS.includes(liveSelectedApp?.packageName || "") &&
+          !(liveSelectedApp && hasAssignmentReason(liveSelectedApp.packageName)) && {
+            label: translate("appInfo:uninstall"),
+            icon: "trash",
+            destructive: true,
+            onPress: () => {
+              if (liveSelectedApp) {
+                uninstallAppUI(liveSelectedApp)
+              }
+            },
           },
-        },
       ].filter(Boolean) as PopoverAction[],
     [liveSelectedApp, openApp, stopApplet, showAllApps, placeAppOnHome, push, homePackageNames],
   )
 
+  const handlePressRef = useRef<(app: ClientApp, animation?: MiniappOpeningAnimation) => Promise<void>>(async () => {})
   const handlePress = useCallback(
-    async (app: ClientApp) => {
+    async (app: ClientApp, animation?: MiniappOpeningAnimation) => {
       if (app.packageName.includes("@empty")) return // ignore dummy apps
+      // A default still installing, or a miniapp that is updating, opens behind its splash once it can.
+      const updating = engine.miniapps.list().some((a) => a.packageName === app.packageName && a.updating)
+      if (updating || isPendingDefaultApp(app.packageName)) {
+        // Leave All Apps now, as an open does: its search keyboard must not stay over the splash.
+        onOpenApp?.(app)
+        startMiniappOpenWait(app, (ready) => handlePressRef.current(ready, "none"))
+        return
+      }
       if (await showCompatibilityAlert(app)) return
 
       // Check permissions before foregrounding the overlay.
@@ -789,13 +820,14 @@ export function AppsGrid({
       }
 
       if (overlayForegrounded) {
-        setMiniappOpeningAnimation(app.packageName, showAllApps ? "expand" : "slide")
+        setMiniappOpeningAnimation(app.packageName, animation ?? (showAllApps ? "expand" : "slide"))
         await setForeground(app.packageName)
       }
       await openApp(app)
     },
-    [openApp, setForeground, theme, showAllApps],
+    [openApp, onOpenApp, setForeground, theme, showAllApps],
   )
+  handlePressRef.current = handlePress
 
   const showPopover = useCallback(
     (key: string) => {
@@ -803,6 +835,8 @@ export function AppsGrid({
       // get the index of the app
       // const index = gridData.findIndex((a) => a.packageName === key)
       if (!app?.name) return
+      // Nothing to start, stop, set or uninstall before it is installed.
+      if (isPendingDefaultApp(app.packageName)) return
 
       const ref = itemRefs.current[app.packageName]
       setSelectedApp(app)
@@ -889,7 +923,14 @@ export function AppsGrid({
             itemRefs.current[item.packageName] = ref
           }}
           accessibilityRole="button"
-          accessibilityLabel={item.name}
+          accessibilityLabel={
+            item.updating
+              ? translate("home:miniappUpdatingLabel", {app: item.name})
+              : pendingPackages.has(item.packageName)
+                ? translate("home:miniappInstallingLabel", {app: item.name})
+                : item.name
+          }
+          accessibilityState={{busy: Boolean(item.updating) || pendingPackages.has(item.packageName)}}
           testID={`${showAllApps ? "allApps" : "home"}.miniapp.${item.packageName}`}
           onAccessibilityTap={() => {
             void handlePress(item)
@@ -924,15 +965,19 @@ export function AppsGrid({
                 textShadowOffset: {width: 0, height: 0},
                 textShadowRadius: 30,
               }}
-              numberOfLines={2}
+              numberOfLines={item.updating || item.isMiniappDev ? 1 : 2}
               ellipsizeMode="tail"
               text={item.name}
             />
+            {item.updating && <Text className="text-muted-foreground text-[10px]" tx="home:miniappUpdating" />}
+            {!item.updating && item.isMiniappDev && (
+              <Text className="text-muted-foreground text-[10px]" numberOfLines={1} tx="home:developmentBuild" />
+            )}
           </View>
         </Pressable>
       )
     },
-    [handlePress, showAllApps, showPopover],
+    [handlePress, showAllApps, showPopover, pendingPackages],
   )
 
   // Non-gated path (home grid): unchanged — plain skeleton while showPlaceholders,

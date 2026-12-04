@@ -8,14 +8,8 @@
  *   import {MiniappRequestType} from "@mentra/miniapp/protocol"
  */
 
-import {installDevReloadListenerIfDevMode} from "./dev-reload"
-
-// Auto-install the dev-reload listener on module import so authors get live
-// reload for free in dev builds. No-op in production (gated on
-// window.MentraOS.miniappDeveloperMode).
-installDevReloadListenerIfDevMode()
-
 export {MiniappSession, NotConnectedError} from "./session"
+export {NeedsNewerMentraAppError} from "./needsNewerApp"
 export type {
   AuthUpdatePayload,
   ConnectAckPayload,
@@ -29,7 +23,17 @@ export type {
 } from "./session"
 export type {AuthFetchOptions, AuthModule} from "./modules/auth"
 export {MiniappConfigurationError} from "./modules/configuration"
-export type {ConfigurationModule} from "./modules/configuration"
+export type {
+  ConfigurationFile,
+  ConfigurationModule,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+  FormCondition,
+  FormVariant,
+} from "./modules/configuration"
+export {CONTROLLER_TYPES, controllersOf, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
@@ -72,6 +76,8 @@ export type {
   RenderElement,
   RenderOptions,
   RenderRectStyle,
+  RenderRichTextLayout,
+  RenderRichTextStyle,
   RenderResult,
   RenderTextStyle,
   RenderTextLayout,
@@ -108,15 +114,27 @@ export type {
   SpeakerStreamWriteResult,
 } from "./modules/speaker"
 export {SpeakerStreamWriter, SPEAKER_STREAM_MAX_BUFFERED_MS, SPEAKER_WRITE_CHUNK_BYTES} from "./modules/speaker"
+export type {SpeechProcessing} from "./modules/speechProcessing"
 export type {
   CameraFovPreset,
   CameraFovRequest,
   CameraFovResult,
   CameraRoiPosition,
+  CameraSession,
+  CameraWarmUp,
+  CloudPhotoTaken,
+  CaptureOptions,
+  PhotoCapture,
+  PhotoCaptureWithPreview,
+  PhotoPreview,
+  PhotoThumbnail,
+  PhotoSize,
   PhotoTaken,
+  SessionPhotoOptions,
   SetCameraFovOptions,
   StartVideoRecordingOptions,
   StopVideoRecordingOptions,
+  TakeCloudPhotoOptions,
   TakePhotoOptions,
   VideoRecordingStarted,
 } from "./modules/camera"
@@ -129,7 +147,9 @@ export type {
   StreamAudioConfig,
   StreamResolvedConfig,
   StreamResult,
+  StreamLiveStats,
   StreamStatus,
+  StreamStatusSource,
   StreamVideoConfig,
   StreamPreviewOptions,
   PreviewHandle,
@@ -147,7 +167,18 @@ export type {
   ScanQrOptions,
   ScanQrResult,
 } from "./modules/system"
-export type {MiniappInfo, MiniappActionInfo, MiniappCompatibility, ListMiniappsOptions} from "./modules/miniapps"
+export type {
+  MiniappInfo,
+  MiniappActionInfo,
+  MiniappCompatibility,
+  ListMiniappsOptions,
+  InstallMiniappCompatibility,
+  InstallMiniappCompatibilityRequest,
+  InstallMiniappRequest,
+  InstallMiniappResult,
+  InstallMiniappFailureReason,
+  MiniappHardwareRequirement,
+} from "./modules/miniapps"
 export type {ActionContext, ActionHandler, InvokeOptions} from "./modules/actions"
 
 // Domain module types — exported so consumers can type module references
@@ -155,6 +186,7 @@ export type {ActionContext, ActionHandler, InvokeOptions} from "./modules/action
 export type {DisplayManager} from "./modules/display"
 export type {MiniappsModule} from "./modules/miniapps"
 export type {ActionsModule} from "./modules/actions"
+export type {TelemetryModule, TelemetryProperties, TelemetryValue} from "./modules/telemetry"
 export type {GlassesModule} from "./modules/glasses"
 export type {HeadingModule} from "./modules/heading"
 export type {ImuModule} from "./modules/imu"
@@ -189,8 +221,13 @@ export type {
 } from "./modules/navigation"
 export type {PermissionsModule, PermissionErrorEvent} from "./modules/permissions"
 export type {PhoneModule, PhoneNotificationsModule, PhoneCalendarModule} from "./modules/phone"
-export type {TranscriptionModule, TranscriptionConfig, TranscriptionOptions} from "./modules/transcription"
-export type {TranslationModule} from "./modules/translation"
+export type {
+  TranscriptionModule,
+  TranscriptionConfig,
+  TranscriptionModelStatus,
+  TranscriptionOptions,
+} from "./modules/transcription"
+export type {TranslationModule, TranslationOptions, TranslationSource, TranslationHandler} from "./modules/translation"
 export type {SpeakerModule} from "./modules/speaker"
 export type {
   MeetingModule,
@@ -239,3 +276,4 @@ export type {PermissionType, PermissionRecord} from "./session"
 
 // On-device language model (session.llm)
 export type {LlmModule, LlmAvailability, LlmGenerateRequest, LlmGenerateResult, LlmUnavailableReason} from "./modules/llm"
+export type {WakeWordEvent} from "./modules/mic"

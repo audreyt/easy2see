@@ -23,6 +23,8 @@ import com.mentra.bluetoothsdk.sgcs.SceneElement
 import com.mentra.bluetoothsdk.sgcs.SceneFrame
 import com.mentra.bluetoothsdk.sgcs.Mach1
 import com.mentra.bluetoothsdk.sgcs.MentraLive
+import com.mentra.bluetoothsdk.sgcs.MentraLiveOwnerLossPolicy
+import com.mentra.bluetoothsdk.sgcs.MentraLivePairingStateStore
 import com.mentra.bluetoothsdk.sgcs.MentraNex
 import com.mentra.bluetoothsdk.sgcs.Nimo
 import com.mentra.bluetoothsdk.sgcs.SGCManager
@@ -34,7 +36,11 @@ import com.mentra.bluetoothsdk.utils.MicSourcePin
 import com.mentra.bluetoothsdk.utils.MicTypes
 import com.mentra.bluetoothsdk.utils.PhoneAudioMonitor
 import com.mentra.lc3Lib.Lc3Cpp
+import com.mentra.bluetoothsdk.stt.OnDeviceRecognizerHost
+import com.mentra.bluetoothsdk.stt.STTTools
 import com.mentra.bluetoothsdk.stt.SherpaOnnxTranscriber
+import com.mentra.bluetoothsdk.stt.SpeechActivityDetector
+import com.mentra.bluetoothsdk.stt.WakeWordDetector
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +50,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -163,13 +170,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         get() = DeviceStore.store.get("bluetooth", "power_saving_mode") as? Boolean ?: false
         set(value) = DeviceStore.apply("bluetooth", "power_saving_mode", value)
 
-    // Phone-side VAD gating switch. Default is OFF (VAD runs) so the
-    // coordinator can drive per-utterance offline/online STT switching from
-    // `vad_status` events. Set to `true` only as an emergency kill-switch.
-    private var bypassVad: Boolean
-        get() = DeviceStore.store.get("bluetooth", "bypass_vad") as? Boolean ?: false
-        set(value) = DeviceStore.apply("bluetooth", "bypass_vad", value)
-
     private var localSttFallbackActive: Boolean
         get() = DeviceStore.store.get("bluetooth", "local_stt_fallback_active") as? Boolean ?: false
         set(value) = DeviceStore.apply("bluetooth", "local_stt_fallback_active", value)
@@ -282,13 +282,23 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     private var micReinitRunnable: Runnable? = null
     private var systemMicAvailabilityRecheckRunnable: Runnable? = null
 
-    // VAD
-    private val vadBuffer = mutableListOf<ByteArray>()
-    private var isSpeaking = false
-    private var vadPolicy: com.mentra.bluetoothsdk.stt.VadGateSpeechPolicy? = null
-
-    // STT
-    private var transcriber: SherpaOnnxTranscriber? = null
+    // STT: one recognizer, loaded only while on-device transcription is in demand. Models
+    // load on sttLoader (never on the audio thread or under a DeviceManager lock) and are
+    // swapped in afterwards; see OnDeviceRecognizerHost.
+    private val sttLoader: ExecutorService =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "SttModelLoader").apply { isDaemon = true }
+        }
+    private val transcription =
+        OnDeviceRecognizerHost(
+            selection = ::selectedSttModel,
+            loadModel = ::loadTranscriber,
+            pathMatches = { transcriber, path -> transcriber.isModelLoaded(path) },
+            // Returns at once; the model is released on its worker after queued audio.
+            release = { transcriber -> transcriber.shutdown() },
+            loader = sttLoader,
+            log = { message -> Bridge.log(message) },
+        )
 
     // View states
     private val viewStates = mutableListOf<ViewState>()
@@ -305,7 +315,9 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             }
         }
         initializeViewStates()
-        if (initializeHardware) initializeHardwareServices()
+        if (initializeHardware) {
+            initializeHardwareServices()
+        }
     }
 
     // Keep host routing usable without starting audio codecs, receivers or services.
@@ -329,30 +341,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             Bridge.log("Failed to initialize LC3 encoder/decoder: ${e.message}")
             lc3EncoderPtr = 0
             lc3DecoderPtr = 0
-        }
-
-        // Initialize phone-side Silero VAD. Used by handlePcm to gate audio
-        // fan-out and to drive per-utterance offline/online STT switching
-        // (see LocalSttFallbackCoordinator on the JS side). If a previous
-        // policy somehow exists (re-init on hot reload), stop it first to
-        // release the ONNX session.
-        try {
-            vadPolicy?.stop()
-            val ctx = Bridge.getContext()
-            val policy = com.mentra.bluetoothsdk.stt.VadGateSpeechPolicy(ctx)
-            policy.init(blockSizeSamples = 512)
-            policy.onSpeechStateChanged = { speaking ->
-                isSpeaking = speaking
-                Bridge.sendVoiceActivityDetectionStatus(speaking)
-            }
-            vadPolicy = policy
-            Bridge.log("VadGateSpeechPolicy initialized")
-        } catch (e: Exception) {
-            Bridge.log("Failed to initialize VadGateSpeechPolicy: ${e.message}")
-            vadPolicy = null
-        } catch (e: LinkageError) {
-            Bridge.log("Failed to initialize VadGateSpeechPolicy: ${e.message}")
-            vadPolicy = null
         }
 
         // Mic reinit check every 10 seconds
@@ -567,13 +555,16 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
                         BluetoothAdapter.STATE_ON -> {
                             Bridge.log("MAN: Bluetooth turned ON")
-                            // Auto-reconnect to last known device if we have one
-                            if (defaultWearable.isNotEmpty() && deviceName.isNotEmpty()) {
+                            // Auto-reconnect to last known device if we have one.
+                            // After owner loss, connectById watches for the next pairing
+                            // mode instead of opening GATT.
+                            if (shouldReconnectAfterBluetoothOn()) {
                                 Bridge.log(
                                     "MAN: Bluetooth restored, attempting reconnect to: $deviceName"
                                 )
+                                // A disconnect during the delay still counts.
                                 handler.postDelayed(
-                                    { connectDefault() },
+                                    { if (shouldReconnectAfterBluetoothOn()) connectDefault() },
                                     2000
                                 ) // Small delay to let BT stack stabilize
                             }
@@ -959,22 +950,15 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     // #endregion
 
     fun handlePcm(pcmData: ByteArray) {
-        // Audio always flows. The previous phone-side Silero VAD gate was a
-        // bandwidth-saver that ate transcripts when the mic delivered frames
-        // not aligned to 512 samples (the case for Android AudioRecord on the
-        // phone internal mic) and was never wired up correctly anyway —
-        // `bypass_vad_for_debugging` was dead, cloud-side `bypass_vad` was
-        // the only knob, and the policy double-VAD'd what the cloud already
-        // VADs server-side. VadGateSpeechPolicy is kept around because
-        // hardware-side VAD events from the glasses route through the same
-        // class to fire `vad_status` (a separate signal the cloud SDK
-        // surfaces as `session.audio.isSpeaking`).
+        // Audio always flows; nothing here gates it. The on-device consumers below only
+        // copy and queue on this (glasses or phone mic) audio thread: model loading and
+        // inference run on their own workers. The glasses' hardware voice detection
+        // (Mentra Live sr_vad -> speaking_status) is separate and unaffected.
+        WakeWordDetector.accept(pcmData)
+        SpeechActivityDetector.accept(pcmData)
         handleSendingPcm(pcmData)
-        if (shouldSendTranscript || localSttFallbackActive) {
-            if (ensureTranscriberInitialized()) {
-                transcriber?.acceptAudio(pcmData)
-            }
-        }
+        // Non-null only while on-device transcription is in demand.
+        transcription.current?.acceptAudio(pcmData)
     }
 
     // turns a single mic on and turns off all other mics:
@@ -1446,55 +1430,67 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
     }
 
+    /**
+     * Finish the active recognizer's current utterance. Returns the final text once its
+     * `local_transcription` event has been sent, `""` when nothing was pending, or null when
+     * no streaming model is active, the loaded model can't finalize early, or the 3 s wait
+     * expires. Never throws. Call from a background thread: the final event is delivered on
+     * the main thread before this returns.
+     */
+    fun finishTranscription(): String? =
+        try {
+            transcription.current?.finishUtterance()
+        } catch (e: Exception) {
+            Bridge.log("STT: finishTranscription failed: ${e.message}")
+            null
+        }
+
+    /** Whether the active recognizer has [path] loaded. Lock-free; never waits on a load. */
+    fun isSttModelLoaded(path: String): Boolean = transcription.isLoaded(path)
+
+    /**
+     * Load the selected speech model if on-device transcription is in demand, and wait until
+     * it is loaded. Returns at once when there is no demand or the model is already loaded;
+     * throws when loading fails. Call from a background thread.
+     */
     fun restartTranscriber() {
         Bridge.log("MAN: Restarting transcriber via command")
-        if (ensureTranscriberInitialized()) {
-            transcriber?.restart()
+        try {
+            transcription.restart().get()
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
         }
     }
 
-    private fun ensureTranscriberInitialized(): Boolean {
-        if (transcriber != null) return true
-
-        return try {
-            val context = Bridge.getContext()
-            val nextTranscriber = SherpaOnnxTranscriber(context)
-            nextTranscriber.setTranscriptListener(
-                object : SherpaOnnxTranscriber.TranscriptListener {
-                    override fun onPartialResult(text: String, language: String) {
-                        Bridge.log("STT: Partial result: $text")
-                        // The Sherpa model emits all-caps text; lowercase English
-                        // output to match the rest of the pipeline (parity with iOS).
-                        val formatted = if (language == "en-US") text.lowercase() else text
-                        Bridge.sendLocalTranscription(formatted, false, language)
-                    }
-
-                    override fun onFinalResult(text: String, language: String) {
-                        Bridge.log("STT: Final result: $text")
-                        // The Sherpa model emits all-caps text; lowercase English
-                        // output to match the rest of the pipeline (parity with iOS).
-                        val formatted = if (language == "en-US") text.lowercase() else text
-                        Bridge.sendLocalTranscription(formatted, true, language)
-                    }
-                }
-            )
-            nextTranscriber.initialize()
-            if (!nextTranscriber.isInitialized()) {
-                Bridge.log("SherpaOnnxTranscriber initialize() returned without becoming ready")
-                return false
+    private fun selectedSttModel(): OnDeviceRecognizerHost.Selection? {
+        val context =
+            try {
+                Bridge.getContext()
+            } catch (_: IllegalStateException) {
+                return null
             }
-            transcriber = nextTranscriber
-            Bridge.log("SherpaOnnxTranscriber fully initialized")
-            true
-        } catch (e: Exception) {
-            Bridge.log("Failed to initialize SherpaOnnxTranscriber: ${e.message}")
-            transcriber = null
-            false
-        } catch (e: LinkageError) {
-            Bridge.log("Failed to initialize SherpaOnnxTranscriber: ${e.message}")
-            transcriber = null
-            false
-        }
+        val path = STTTools.getSttModelPath(context).takeIf { it.isNotBlank() } ?: return null
+        return OnDeviceRecognizerHost.Selection(path, STTTools.getSttModelLanguage(context))
+    }
+
+    /** Runs on [sttLoader]. Throws when the model can't be loaded. */
+    private fun loadTranscriber(selection: OnDeviceRecognizerHost.Selection): SherpaOnnxTranscriber {
+        val next = SherpaOnnxTranscriber(Bridge.getContext(), selection.path, selection.language)
+        next.setTranscriptListener(
+            object : SherpaOnnxTranscriber.TranscriptListener {
+                override fun onPartialResult(text: String, language: String) {
+                    Bridge.log("STT: Partial result: $text")
+                    Bridge.sendLocalTranscription(text, false, language)
+                }
+
+                override fun onFinalResult(text: String, language: String) {
+                    Bridge.log("STT: Final result: $text")
+                    Bridge.sendLocalTranscription(text, true, language)
+                }
+            }
+        )
+        next.load()
+        return next
     }
 
     // MARK: - connection state management
@@ -1504,6 +1500,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             Bridge.log("MAN: SGC is null, returning")
             return
         }
+        // Before clearPendingConnection(): the pending target is what marks an explicit pair.
+        notePairingSessionReady()
 
         // A new identity must never inherit the previous glasses' address when
         // pairing supplied only a name. Same-device reconnects retain their cache.
@@ -1974,11 +1972,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         sgc?.stopStream()
     }
 
-    fun keepStreamAlive(message: MutableMap<String, Any>) {
-        Bridge.log("MAN: keepStreamAlive: (message)")
-        sgc?.sendStreamKeepAlive(message)
-    }
-
     fun requestWifiScan(scanId: String? = null) {
         Bridge.log("MAN: Requesting wifi scan")
         DeviceStore.apply("bluetooth", "wifiScanResults", emptyList<Any>())
@@ -1994,6 +1987,13 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         )
         Bridge.log("MAN: Sending incidentId to glasses for log upload: $incidentId")
         driver.sendIncidentId(incidentId, apiBaseUrl)
+    }
+
+    fun sendBesCrashReported(incidentKey: String, reportId: String) {
+        val driver = sgc ?: throw BluetoothSdkException(
+            "glasses_not_connected", "Cannot report the BES crash because glasses are not connected.",
+        )
+        driver.sendBesCrashReported(incidentKey, reportId)
     }
 
     /** Push a notification into the glasses' own notification centre; rejects unsupported or disconnected devices. */
@@ -2017,7 +2017,13 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         sgc?.sendHotspotState(enabled)
     }
 
-    fun setWifiAdbState(enabled: Boolean) {
+    fun setWifiAdbState(enabled: Boolean, expectedBluetoothMac: String? = null) {
+        if (expectedBluetoothMac != null) {
+            val current = sgc as? MentraLive ?: throw BluetoothSdkException(
+                "glasses_not_connected", "Mentra Live glasses are not connected.")
+            current.sendWifiAdbStateToPeer(enabled, expectedBluetoothMac)
+            return
+        }
         Bridge.log("MAN: Setting glasses Wi-Fi ADB state: $enabled")
         sgc?.sendWifiAdbState(enabled)
     }
@@ -2063,6 +2069,11 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     fun sendGalleryServerEnabled(requestId: String, enabled: Boolean) {
         val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
         live.sendGalleryServerEnabled(requestId, enabled)
+    }
+
+    fun sendTouchGestureDefaultBehaviorEnabled(requestId: String, gesture: TouchGesture, enabled: Boolean) {
+        val live = sgc as? MentraLive ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
+        live.sendTouchGestureDefaultBehaviorEnabled(requestId, gesture, enabled)
     }
 
     fun sendGalleryMode(requestId: String, enabled: Boolean) {
@@ -2169,6 +2180,16 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         val live = sgc as? MentraLive ?: throw IllegalStateException("unsupported_device")
         live.stopCameraWarmUp(requestId)
     }
+
+    private fun liveForPhotos(): MentraLive =
+        sgc as? MentraLive
+            ?: throw BluetoothSdkException("unsupported_device", "This command requires Mentra Live glasses.")
+
+    fun capturePhoto(request: PhotoRequest, deferred: Boolean) = liveForPhotos().capturePhoto(routedForCapture(request), deferred)
+
+    fun fetchPhoto(request: PhotoRequest, preview: Boolean) = liveForPhotos().fetchPhoto(request, preview)
+
+    fun releasePhotos(requestIds: List<String>?) = liveForPhotos().releasePhotos(requestIds)
 
     /**
      * Read glasses media step volume (0—5) via K900 on Mentra Live only. Blocks until response,
@@ -2283,33 +2304,16 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         val willSendPcm = shouldSendPcm || shouldSendLc3
         val willSendTranscript = shouldSendTranscript || localSttFallbackActive
         val nextEnabled = willSendPcm || willSendTranscript
-        // Tell VAD when the mic is shutting down so it doesn't get stuck in
-        // a stale "speaking" state and keep emitting vad_status=true after
-        // audio stops flowing.
-        if (micEnabled && !nextEnabled) {
-            vadPolicy?.microphoneStateChanged(false)
-        }
+        // Load the recognizer while on-device transcription is in demand; release it when not.
+        transcription.setDemand(willSendTranscript)
         micEnabled = nextEnabled
-        vadBuffer.clear()
         updateMicState()
     }
 
-    fun requestPhoto(request: PhotoRequest) {
-        val exposureNs: Long? =
-            request.exposureTimeNs?.takeIf { it.isFinite() && it > 0 }?.let { v ->
-                when {
-                    v > Long.MAX_VALUE.toDouble() -> Long.MAX_VALUE
-                    else -> v.toLong()
-                }
-            }
-        val manualIso = if (exposureNs != null) request.iso?.takeIf { it > 0 } else null
-        val routed =
-            request.copy(
-                exposureTimeNs = exposureNs?.toDouble(),
-                iso = manualIso,
-            )
+    fun uploadPhoto(request: PhotoRequest) {
+        val routed = routedForCapture(request)
         Bridge.log(
-            "MAN: PHOTO PIPELINE [4/6] DeviceManager.requestPhoto requestId=${routed.requestId} size=${routed.size.value} mode=${routed.mode.value} compress=${routed.compress.value} save=${routed.save} sound=${routed.sound} exposureTimeNs=$exposureNs iso=${manualIso ?: "auto"} aeDivisor=${routed.aeExposureDivisor} isoCap=${routed.isoCap} sgc=${sgc?.javaClass?.simpleName ?: "null"}"
+            "MAN: PHOTO PIPELINE [4/6] DeviceManager.uploadPhoto requestId=${routed.requestId} size=${routed.size.value} mode=${routed.mode.value} compress=${routed.compress.value} save=${routed.save} sound=${routed.sound} exposureTimeNs=${routed.exposureTimeNs} iso=${routed.iso ?: "auto"} aeDivisor=${routed.aeExposureDivisor} isoCap=${routed.isoCap} sgc=${sgc?.javaClass?.simpleName ?: "null"}"
         )
         val activeSgc = sgc
         if (activeSgc == null) {
@@ -2318,7 +2322,20 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             )
             return
         }
-        activeSgc.requestPhoto(routed)
+        activeSgc.uploadPhoto(routed)
+    }
+
+    /** A manual exposure only when it is valid, and its ISO only with it. */
+    private fun routedForCapture(request: PhotoRequest): PhotoRequest {
+        val exposureNs: Long? =
+            request.exposureTimeNs?.takeIf { it.isFinite() && it > 0 }?.let { v ->
+                when {
+                    v > Long.MAX_VALUE.toDouble() -> Long.MAX_VALUE
+                    else -> v.toLong()
+                }
+            }
+        val manualIso = if (exposureNs != null) request.iso?.takeIf { it > 0 } else null
+        return request.copy(exposureTimeNs = exposureNs?.toDouble(), iso = manualIso)
     }
 
     fun rgbLedControl(
@@ -2332,6 +2349,57 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     ) {
         Bridge.log("MAN: RGB LED control: action=$action, color=$color, requestId=$requestId")
         sgc?.sendRgbLedControl(requestId, packageName, action, color, onDurationMs, offDurationMs, count)
+    }
+
+    /**
+     * The person disconnected the glasses outside the app, in Android's Bluetooth settings. Like
+     * the app's Disconnect, nothing reconnects them until the person connects again.
+     */
+    fun disconnectByUser() {
+        Bridge.log("MAN: Glasses disconnected in Android's Bluetooth settings")
+        DeviceStore.apply("bluetooth", "glasses_user_disconnected", true)
+        Bridge.saveSetting("glasses_user_disconnected", true)
+        disconnect()
+    }
+
+    /** Glasses the person disconnected in the app stay disconnected. */
+    internal fun shouldReconnectAfterBluetoothOn(): Boolean =
+        defaultWearable.isNotEmpty() && deviceName.isNotEmpty() &&
+                DeviceStore.store.get("bluetooth", "glasses_user_disconnected") != true
+
+    /**
+     * A ready Mentra Live session. Only an explicit pair (a pending target) clears
+     * `pairing_rejected`; an automatic session only ends a pause and resets the streak.
+     */
+    internal fun notePairingSessionReady() {
+        if (sgc !is MentraLive) return
+        val explicitAttempt = pendingDeviceName.isNotEmpty() || pendingDeviceAddress.isNotEmpty()
+        MentraLivePairingStateStore.update("device_ready") { it.onSessionReady(explicitAttempt) }
+    }
+
+    /** Forget ends the pairing record. Also drops the pre-v4 owner-lost setting. */
+    internal fun clearPairingStateOnForget() {
+        MentraLivePairingStateStore.update("forget") { it.onForget() }
+        if (DeviceStore.store.get("bluetooth", "mentra_live_owner_lost") as? Boolean != true) return
+        DeviceStore.apply("bluetooth", "mentra_live_owner_lost", false)
+        Bridge.saveSetting("mentra_live_owner_lost", false)
+    }
+
+    /**
+     * The saved glasses' firmware is no longer known once they are forgotten. The next glasses
+     * report it again with their first `pairing_info`.
+     */
+    internal fun clearSecureFirmware() {
+        if (DeviceStore.store.get("bluetooth", "mentra_live_secure_firmware") as? Boolean != true) return
+        DeviceStore.apply("bluetooth", "mentra_live_secure_firmware", false)
+        Bridge.saveSetting("mentra_live_secure_firmware", false)
+    }
+
+    /** Whether the forgotten glasses keep former owners' keys is learned again from the next glasses. */
+    private fun clearFormerOwnerKeys() {
+        if (DeviceStore.store.get("bluetooth", "mentra_live_former_owner_keys") as? Boolean != true) return
+        DeviceStore.apply("bluetooth", "mentra_live_former_owner_keys", false)
+        Bridge.saveSetting("mentra_live_former_owner_keys", false)
     }
 
     fun connectDefault() {
@@ -2358,8 +2426,14 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
         initSGC(defaultWearable)
         val live = sgc as? MentraLive
-        if (live?.isPairingYieldActive() == true) {
-            Bridge.log("MAN: connectDefault skipped — Mentra Live pairing yield active")
+        if (live != null && MentraLivePairingStateStore.isRejected) {
+            Bridge.log("MAN: connectDefault skipped — Mentra Live pairing_rejected (Pair Again or forget)")
+            return
+        }
+        if (live != null && MentraLivePairingStateStore.isPaused) {
+            // connectById only records the target and watches for the window to end.
+            Bridge.log("MAN: connectDefault deferred — Mentra Live pairing_mode")
+            live.connectById(reconnectTarget)
             return
         }
         searching = true
@@ -2479,6 +2553,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         DeviceStore.apply("glasses", "macAddress", "")
         DeviceStore.apply("glasses", "fullyBooted", false)
         DeviceStore.apply("glasses", "connected", false)
+        DeviceStore.apply("glasses", "heat", GlassesHeat.OK.value)
         DeviceStore.apply(
             "glasses",
             "voiceActivityDetectionEnabled",
@@ -2545,9 +2620,22 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             connectionRecovery.clear()
         }
         Bridge.log("MAN: Forgetting smart glasses")
+        // Read before it is cleared: glasses that keep former owners' keys (pairing-spec V9)
+        // take this phone back later with the bond it has, so Unpair keeps it.
+        val keepLiveBonds =
+                !MentraLiveOwnerLossPolicy.removesBondWhenGlassesLetGo(
+                        DeviceStore.store.get("bluetooth", "mentra_live_former_owner_keys") as? Boolean == true
+                )
+        clearPairingStateOnForget()
+        clearSecureFirmware()
+        clearFormerOwnerKeys()
+        // An earlier scan's rows would list the forgotten glasses at the next pairing scan,
+        // which keeps rows it finds already listed, though they are not in pairing mode.
+        searchResults = emptyList()
 
         val live = sgc as? MentraLive
         if (live != null) {
+            live.keepBondsOnForget = keepLiveBonds
             // MentraLive.forget() disconnects GATT then removeBond. Do not refuse
             // during CTKD bonding — Unpair is an explicit user request to drop the pair.
             live.forget()
@@ -2598,6 +2686,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                 MentraLive.unbondBondedMentraLiveDevices(
                         Bridge.getContext(),
                         extraAddress,
+                        !keepLiveBonds,
                 )
             }
             sgc?.forget()
@@ -2668,9 +2757,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         systemMicAvailabilityRecheckRunnable?.let { mainHandler.removeCallbacks(it) }
         systemMicAvailabilityRecheckRunnable = null
 
-        // Clean up transcriber resources
-        transcriber?.shutdown()
-        transcriber = null
+        // Release on-device voice models (each on its own worker).
+        transcription.setDemand(false)
+        WakeWordDetector.shutdown()
+        SpeechActivityDetector.shutdown()
 
         // Clean up LC3 encoder/decoder (synchronized to prevent use-after-free
         // if the recording thread is mid-encode/decode)

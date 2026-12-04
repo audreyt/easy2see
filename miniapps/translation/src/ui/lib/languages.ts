@@ -8,8 +8,8 @@ export interface Language {
 }
 
 /**
- * Soniox supports transcription and translation between every pair in this
- * set. Keep the picker complete: the previous local-miniapp port accidentally
+ * The picker includes the cloud provider's languages and Tibetan, which requires
+ * the explicit Gemini engine. Keep the picker complete: the previous local-miniapp port accidentally
  * replaced the provider-backed list with only 11 popular languages (later 12
  * when Vietnamese was added).
  *
@@ -76,6 +76,7 @@ export const TARGET_LANGUAGES: Language[] = [
   {code: "ta", name: "Tamil", nativeName: "தமிழ்", flag: "🇮🇳"},
   {code: "te", name: "Telugu", nativeName: "తెలుగు", flag: "🇮🇳"},
   {code: "th", name: "Thai", nativeName: "ไทย", flag: "🇹🇭"},
+  {code: "bo", name: "Tibetan", nativeName: "བོད་ཡིག", flag: "🏔️"},
   {code: "tr", name: "Turkish", nativeName: "Türkçe", flag: "🇹🇷"},
   {code: "uk", name: "Ukrainian", nativeName: "Українська", flag: "🇺🇦"},
   {code: "ur", name: "Urdu", nativeName: "اردو", flag: "🇵🇰"},
@@ -91,7 +92,7 @@ export const TARGET_LANGUAGES: Language[] = [
  * stored "zh" -> Simplified) resolve to a flag and name instead of falling
  * back to the raw code + white flag.
  */
-function findLanguage(code: string): Language | undefined {
+export function findLanguage(code: string): Language | undefined {
   const tag = (code ?? "").toLowerCase()
   const exact = TARGET_LANGUAGES.find((l) => l.code.toLowerCase() === tag)
   if (exact) return exact

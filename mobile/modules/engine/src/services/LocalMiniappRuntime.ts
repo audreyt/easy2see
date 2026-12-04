@@ -10,12 +10,10 @@
  */
 
 import {parsePhotoCompression} from "@mentra/cloud-protocol/photo-compression"
-import {acquireGlassesHotspot} from "./GlassesHotspotLease"
-import {AppState, Linking} from "react-native"
-import Share from "react-native-share"
+import {holdGlassesWifi, openCameraSession, type CameraSession} from "@mentra/bluetooth-sdk/glasses-wifi"
+import {AppState, Platform} from "react-native"
 import * as Battery from "expo-battery"
 import * as Clipboard from "expo-clipboard"
-import {File, Paths} from "expo-file-system"
 import * as Location from "expo-location"
 import BluetoothSdk, {type RgbLedAction, type RgbLedColor} from "@mentra/bluetooth-sdk"
 
@@ -48,30 +46,56 @@ import localSttFallbackCoordinator from "./LocalSttFallbackCoordinator"
 import localTranslationCoordinator from "./LocalTranslationCoordinator"
 import localTranscriptionCoordinator from "./LocalTranscriptionCoordinator"
 import micStateCoordinator from "./MicStateCoordinator"
+import {speechActivityService} from "./SpeechActivityService"
+import {wakeWordService} from "./WakeWordService"
 import micSessionManager, {MIC_SOURCE_CONFLICT, type MicSession} from "./MicSessionManager"
-import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, VOICE_CALL_PACKAGES, type MicUseCase} from "./micPolicy"
+import {ENGINE_ONLY_USE_CASES, MIC_USE_CASES, isVoiceCallPackage, type MicUseCase} from "./micPolicy"
+import {variantConfiguration, type MiniappVariant} from "./miniappVariant"
 import {BlobStore} from "./BlobStore"
 import {LocalLlmHandlers} from "./LocalLlmHandlers"
+import {createMiniappConfiguration, type MiniappConfiguration} from "./miniappConfiguration"
+import {MiniappSystemActions} from "./MiniappSystemActions"
 import {CloudAudioSubscriptionSync} from "./CloudAudioSubscriptionSync"
 import {phoneCameraFovCoordinator} from "./PhoneCameraFovCoordinator"
-import {phonePhotoCoordinator} from "./PhonePhotoCoordinator"
+import {fleetEvents} from "./fleet/fleetEvents"
+import {
+  PhotoError,
+  phonePhotoCoordinator,
+  type LocalPhotoTaken,
+  type LocalPhotoThumbnail,
+  type PhoneCapture,
+  type PhotoOpts,
+} from "./PhonePhotoCoordinator"
 import {phoneStreamCoordinator} from "./PhoneStreamCoordinator"
 import {phoneVideoCoordinator} from "./PhoneVideoCoordinator"
-import {cloudTtsDownloadTimeoutMs, downloadCloudTtsAudio} from "./CloudTtsAudio"
 import {runSentenceTtsPipeline} from "./SentenceTtsPipeline"
 import {
-  localTranscriptionDeliveryRoute,
+  needsCloud,
+  needsLocal,
+  onDeviceServes,
+  readSpeechProcessing,
+  targetSource,
+  UtteranceTracker,
+  type SpeechProcessing,
+  type TranscriptionRoutingState,
   localTranslationPairs,
-  summarizeTranscriptionRoutes,
-  transcriptionDeliveryRoute,
-  transcriptionSubscriberCounts,
-  translationPairFromStream,
-  translationRoutePatterns,
-  translationRoutesWithCloudFallback,
-  type TranscriptionEngine,
 } from "./TranscriptionRouting"
-import {TranscriptionSubscriptions, type TranscriptionListenerRegistration} from "./TranscriptionSubscriptions"
-import sttModelManager from "./STTModelManager"
+import {
+  addStreamProcessing,
+  transcriptionRegistrations,
+  TranscriptionSubscriptions,
+  type TranscriptionStreamEntry,
+  type TranscriptionListenerRegistration,
+} from "./TranscriptionSubscriptions"
+import {
+  translationRegistrations,
+  translationEngineFor,
+  translationUsesNative,
+  translationNeedsCloud,
+  translationDelivery,
+  type TranslationListener,
+} from "./TranslationSubscriptions"
+import type {LocalTranslationState} from "./LocalTranslationCoordinator"
 import {prepareTtsSentences} from "./TtsTextSanitizer"
 import {handleWifiAdbRequest} from "./WifiAdbRequest"
 import {cloudClientService} from "./CloudClientService"
@@ -86,7 +110,14 @@ import {
   type MiniappAuthToken,
   type TtsSynthesisResult,
 } from "../runtime/config"
-import {getAnalytics, getMiniappConfiguration, getUiSeams, isFeatureEnabled} from "../runtime/bootstrap"
+import {
+  getAnalytics,
+  getConfigValues,
+  getMiniappConfiguration,
+  getUiSeams,
+  isFeatureEnabled,
+  isMiniappAvailable,
+} from "../runtime/bootstrap"
 import {invokeScanQrSeam} from "../runtime/scanQrSeam"
 import {invokePhoneWifiSeam} from "../runtime/phoneWifiSeam"
 import {
@@ -96,17 +127,41 @@ import {
   resolveCaptureAudio,
 } from "../runtime/streamConfig"
 import {toLanguageHint} from "@mentra/cloud-protocol/languages"
-import type {AudioSubscription, LanguageSource, TranscriptionData, TranslationData} from "@mentra/cloud-protocol"
+import type {
+  AudioPosition,
+  AudioSubscription,
+  LanguageSource,
+  TranscriptionData,
+  TranslationData,
+} from "@mentra/cloud-protocol"
 import {buildMiniappManifestSnapshot, type MiniappRuntimeDiagnosticSnapshot} from "../utils/miniappDiagnostics"
+import sttModelManager from "./STTModelManager"
 import ttsModelManager from "./TTSModelManager"
 import {NavigationHandlers} from "./NavigationHandlers"
 import type {ClientApp} from "../types/applet"
-import {useAppStatusStore} from "../stores/apps"
-import appRegistry, {getDevAppAttestation, getDevAppSourcePackage} from "./AppRegistry"
+import {useAppStatusStore, visibleMiniappPackage} from "../stores/apps"
+import appRegistry from "./AppRegistry"
 import {resolveForegroundLocationPermission} from "./ForegroundLocationPermission"
 import {advanceMiniappPingLiveness, shouldHoldMiniappPingLiveness} from "./MiniappLiveness"
 import {listPhoneCalendarEvents, PhoneCalendarError} from "./PhoneCalendarService"
 import {LocalMiniappStorage} from "./LocalMiniappStorage"
+import {isLocalBuildContext} from "./miniappBuildKind"
+import {
+  configureMiniappDataPartitions,
+  miniappDataSessionOf,
+  resolveMiniappDataPartition,
+} from "./miniappDataPartition"
+import {sameCoreUrl} from "./fleet/coreUrl"
+import {isHostTrustedSystemMiniapp, isSystemMiniappPackage} from "./SystemMiniappPolicy"
+import {installMiniapp, InstallMiniappError, type InstallMiniappErrorCode} from "./installMiniapp"
+import {clearRunningUpdateOffers} from "./runningUpdateOffer"
+import {
+  checkMiniappInstallCompatibility,
+  type MiniappCompatibilityPolicy,
+  type MiniappInstallCompatibility,
+} from "./miniappInstallCompatibility"
+import {TransientActionWakeCoordinator} from "./TransientActionWakeCoordinator"
+import {projectSystemActions} from "./manifestActions"
 import {
   createMeeting,
   meetingConfiguration,
@@ -151,34 +206,58 @@ export interface InstalledMiniappManifest {
    * <name>…" boot message; falls back to the package name when absent. */
   name?: string
   version?: string
-  sdkVersion?: string
   minHostVersion?: string
   type?: string
   entry?: {background?: string; ui?: string}
   permissions?: Array<{type: string; required?: boolean; description?: string}>
   hardwareRequirements?: Array<{type: string; level: string; description?: string}>
-  actions?: Array<{id?: unknown; description?: unknown; parameters?: unknown; outputSchema?: unknown}>
+  actions?: Array<{
+    id?: unknown
+    description?: unknown
+    parameters?: unknown
+    outputSchema?: unknown
+    lifecycle?: unknown
+    audience?: unknown
+    route?: unknown
+  }>
+  /** The bundle's variant stamp, set only for a release the current deployment manages. */
+  variant?: MiniappVariant
+  /** The managed settings it declares (`miniapp.json` `configuration`), unchecked. */
+  configuration?: unknown
 }
 
 type SpeakerStateValue = "idle" | "loading" | "playing" | "stopped" | "error"
 
+/** A photo's thumbnail as the miniapp gets it (the Miniapp SDK's PhotoThumbnail). */
+interface MiniappPhotoThumbnail {
+  key: string
+  url?: string
+  width: number
+  height: number
+  mimeType: string
+}
+
+/** A photo as the miniapp gets it (the Miniapp SDK's PhotoTaken). */
+interface MiniappPhotoTaken {
+  requestId: string
+  key: string
+  url?: string
+  mimeType: string
+  size: number
+  thumbnail?: MiniappPhotoThumbnail
+}
+
 interface ConnectedMiniapp {
-  transcriptionListeners?: TranscriptionSubscriptions
+  /** Transcription listeners, each with the source (cloud or on-device) it gets text from. */
+  transcriptionListeners: TranscriptionSubscriptions
+  translationListeners: TranslationListener[]
   subscriptions: Set<string>
-  /** Transcription streams this app explicitly requires to stay on-device. */
-  forceLocalTranscriptionStreams: Set<string>
-  /** Transcription streams with at least one listener using the default/cloud route. */
-  cloudTranscriptionStreams: Set<string>
-  /** Translation streams this app explicitly requires to stay on-device. */
-  forceLocalTranslationStreams: Set<string>
-  /** Translation streams with at least one listener using the default/cloud route. */
-  cloudTranslationStreams: Set<string>
-  /** Requested on-device engine per forceLocal transcription stream (Contract A). */
-  transcriptionEngines: Map<string, TranscriptionEngine>
   sendMessage: (raw: string) => void
   lastPongAt: number
   unansweredPingRounds: number
   installedManifest?: InstalledMiniappManifest
+  /** Host-derived provenance (a bundled release, or one from a Mentra host); never from miniapp.json. */
+  hostTrustedSystem: boolean
   authRefreshTimerId: number | null
   /**
    * Backoff timer for re-attempting the INITIAL miniapp-token mint after it
@@ -192,10 +271,27 @@ interface ConnectedMiniapp {
    * on-reconnect re-drive so we stop hammering once auth has landed.
    */
   authDelivered: boolean
+  /**
+   * Identifies the CONNECT handshake whose token this app is waiting for or holding (0 before its first
+   * CONNECT). Every token request records the value it started under and applies its answer only while the
+   * app still has it, so a slow answer for an earlier CONNECT or a replaced instance cannot mark the
+   * current handshake delivered, deliver a stale token or re-arm its timers.
+   */
+  authSession: number
+  /**
+   * True while a request for the token this CONNECT is waiting for is out. The reconnect re-drive leaves such an
+   * app alone: a cache-first request now would deliver the cached token and the fresh one still on its way would
+   * then be discarded.
+   */
+  authRequestPending: boolean
   /** Last speaker state pushed to this app. Used to dedup SPEAKER_STATE pushes. */
   speakerState: SpeakerStateValue
   /** Live PCM output stream this app has open (speaker.createStream), if any. */
   activeSpeakerStreamId?: string
+  /** Prewarmed speaker stream that hasn't received audio; the speaker stays idle until its first write. */
+  preparedSpeakerStreamId?: string
+  /** Last on-device model status sent to this app, to skip repeats. */
+  lastTranscriptionModelStatus?: string
   /**
    * Location-tier rate this app is currently asking for via its
    * `location_stream` subscription, or null if it hasn't asked for
@@ -213,6 +309,8 @@ interface SpeechRun {
   cancelled: boolean
   playbackRequestId?: string
   onCancelled?: () => void
+  /** Set while the run waits in its miniapp's queue; starts it. */
+  start?: () => void
 }
 
 type TranscriptionEventSource = "cloud" | "local"
@@ -235,7 +333,48 @@ function locationRateRank(rate: string | null | undefined): number {
   return i >= 0 ? i : LOCATION_RATE_PRIORITY.indexOf("passive")
 }
 
+/** Why this deployment refuses a transcription listener's processing, or null. */
+function speechProcessingDisabled(processing: SpeechProcessing): string | null {
+  const cloud = isFeatureEnabled("cloudSpeech")
+  const onDevice = isFeatureEnabled("onDeviceSpeech")
+  if (processing === "localOnly" && !onDevice) return "On-device speech is disabled by this deployment"
+  if (processing === "preferCloud" && !cloud) return "Cloud speech is disabled by this deployment"
+  if (processing === "preferLocal" && !cloud && !onDevice) {
+    return "Cloud and on-device speech are disabled by this deployment"
+  }
+  return null
+}
+
 const LOG_TAG = "LOCAL_MINIAPP"
+
+/**
+ * Cloud speech arrives as raw 24 kHz 16-bit mono PCM and streams into the
+ * native PCM player. One startup buffer for every miniapp's cloud speech:
+ * enough to ride out ordinary cellular jitter, short enough to start quickly.
+ * Tune it once on a weak cellular link; if first words get cut, raise it.
+ */
+const CLOUD_SPEECH_FORMAT = "pcm_24000" as const
+const CLOUD_SPEECH_SAMPLE_RATE = 24000
+const CLOUD_SPEECH_JITTER_MS = 250
+/**
+ * Spoken TTS doesn't mute the cloud microphone uplink. The mute is global to
+ * the uplink, so arming it made every reply punch a hole in Captions and Live
+ * Translation for every app (removed in abd85f30a3). The PCM stream path
+ * supports the same opt-in; flip this to arm it for all cloud speech.
+ */
+const SUPPRESS_CLOUD_UPLINK_DURING_SPEECH = false
+
+/**
+ * True when cloud speech failed before any audio played: the runtime refused
+ * it (an HTTP status, or a body that isn't PCM), or the audio output changed
+ * before the first byte. A dropped connection mid-sentence is not one of these.
+ */
+function cloudSpeechRefused(error: string | null): boolean {
+  return (
+    error !== null && /\bhttp_error\b|\bunsupported_format\b|\bnot open\b|\b(?:HTTP|status)\b|\b[45]\d\d\b/i.test(error)
+  )
+}
+
 const DIAGNOSTIC_MAX_LIST_ITEMS = 100
 const DIAGNOSTIC_MAX_STRING_LENGTH = 512
 
@@ -250,6 +389,9 @@ const SYSTEM_MINIAPP_PACKAGE_SET = new Set([
   "com.mentra.feedback",
   "com.mentra.miniappdev",
 ])
+
+/** The trusted host's identity as an action caller; never a miniapp package. */
+const HOST_ACTION_CALLER = "__mentra_host__"
 
 function diagnosticStringList(values: Iterable<string>): string[] {
   return [...values]
@@ -319,6 +461,18 @@ const localMiniappStorageBackend = {
     return mmkvStorage.getAllKeys()
   },
 }
+
+configureMiniappDataPartitions({
+  getSession: () => miniappDataSessionOf(cloudClientService.getCoreSession(), cloudClientService.getDeploymentUserId()),
+  assignedWorkspace: (packageName, session) => {
+    const assignment = appRegistry.getMiniappAssignment(packageName)
+    return assignment &&
+      assignment.mentraUserId === session.mentraUserId &&
+      sameCoreUrl(assignment.coreUrl, session.coreUrl)
+      ? assignment.workspaceId
+      : null
+  },
+})
 
 // =============================================================================
 // Declared-permission record helper (for CONNECT_ACK / PERMISSIONS_UPDATE)
@@ -441,10 +595,9 @@ function resetPermissionWarnings(packageName: string): void {
  * One attempt to start a SoftAP call, from the first permission check to the last release.
  *
  * The unit is the attempt rather than the transport because the transport only exists for the
- * second half of it. Everything the wearer can cancel — the Nearby-devices prompt, the wait for
- * mobile data, the ACS sign-in — happens before `transport.start()`, and each of those leaves
- * something behind (a signed-in agent, a process-wide cellular pin) that only the attempt knows
- * about.
+ * second half of it. Everything the wearer can cancel — the Nearby-devices prompt and the ACS
+ * sign-in — happens before `transport.start()`, and leaves something behind (a signed-in agent)
+ * that only the attempt knows about.
  */
 type SoftapAttempt = {
   id: number
@@ -452,13 +605,12 @@ type SoftapAttempt = {
   startedAt: number
   /** Set by leave, end, or a superseding join. Checked after every await the join performs. */
   cancelled: boolean
-  /** Set only after the preceding attempt has fully settled. */
-  releaseHotspot?: () => void
   ownsResources: boolean
   transport: SoftapCallTransport | null
   /** The checklist as the miniapp last saw it; preflight rows live here until `start()` takes over. */
   progress: SoftapProgress
-  scopedLostUnsub: (() => void) | null
+  /** Stops listening to the current Wi-Fi hold; a recovery takes a new hold and listener. */
+  linkLostUnsub: (() => void) | null
   /**
    * Mid-call media rebuild. Single-flight while [recoveryActive] is true; the promise is
    * cleared when that run settles so a later walk-away can start another. Joined to the
@@ -491,49 +643,8 @@ const SOFTAP_CLEANUP_STALL_LOG_MS = 10_000
  */
 const SOFTAP_INGEST_CLOSE_WAIT_MS = 3_500
 
-/** How long the glasses get to acknowledge their hotspot off, over BLE. */
-const SOFTAP_HOTSPOT_OFF_ACK_MS = 5_000
-
 /** After a forced close there is nothing left to wait for, so this only catches a real failure. */
 const SOFTAP_FORCED_VERIFY_MS = 500
-
-/**
- * Rejection codes meaning the glasses replaced their Wi-Fi protocol session, not that the
- * command failed.
- *
- * The glasses emit `wifi_protocol_session_ready` on every `glasses_ready`, which fires on BLE
- * reconnects and ASG restarts — routine during a SoftAP teardown. The SDK cancels every pending
- * Wi-Fi request when that lands, so a hotspot command in flight is lost even though nothing is
- * actually wrong. `wifi_session_disconnected` is deliberately absent: that one is raised from the
- * store update where the glasses went away, so there is nothing left to re-send to.
- */
-const HOTSPOT_SESSION_REFRESH_CODES = new Set(["wifi_session_restarted", "wifi_session_changed"])
-
-/**
- * Let the restarted ASG command path settle before re-sending.
- *
- * `handleSetHotspotState` returns false when its network manager is not up yet, which drops the
- * command silently, so an immediate re-send would just race the same initialization. Mirrors the
- * retry spacing `disableHotspotWithRetry` uses for the sibling ASG-replacement case.
- */
-const HOTSPOT_SESSION_RETRY_DELAY_MS = 500
-
-/** Reject with [reason] if [work] has not settled in [ms]. The work itself is not cancellable. */
-function withTimeout<T>(work: Promise<T>, ms: number, reason: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(reason)), ms)
-    work.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      (error) => {
-        clearTimeout(timer)
-        reject(error)
-      },
-    )
-  })
-}
 
 /** How long the next call waits for the previous one's cleanup before telling the wearer about it. */
 const SOFTAP_CLEANUP_NARRATE_AFTER_MS = 250
@@ -542,8 +653,16 @@ const SOFTAP_CLEANUP_NARRATE_AFTER_MS = 250
 // LocalMiniappRuntime
 // =============================================================================
 
+/** A miniapp's camera session (`camera.open`). */
+interface MiniappCameraSession {
+  camera: CameraSession<PhoneCapture>
+}
+
 class LocalMiniappRuntime {
   private static instance: LocalMiniappRuntime | null = null
+
+  /** Each miniapp's open camera (`camera.open`, one at a time), by package and camera ID. */
+  private cameraSessions = new Map<string, Map<string, MiniappCameraSession>>()
 
   /**
    * The SoftAP call being started or running, if any.
@@ -578,7 +697,6 @@ class LocalMiniappRuntime {
    * second call, which was recorded as a cleanup failure and refused the next
    * join. One queue so those overlapping disables wait their turn.
    */
-  private glassesHotspotCommand: Promise<unknown> = Promise.resolve()
 
   /** Connected miniapps keyed by packageName. */
   private connectedApps: Map<string, ConnectedMiniapp> = new Map()
@@ -636,35 +754,31 @@ class LocalMiniappRuntime {
   public onLivenessTimeout: ((packageName: string) => void) | null = null
 
   private speechRuns = new Map<string, SpeechRun>()
+  /** Speech a miniapp asked for while it was already speaking, said in order after it. */
+  private queuedSpeech = new Map<string, SpeechRun[]>()
   private runtimeSeq = 0
+  private authSessionSeq = 0
 
   // Browser fallback token auth — HMAC-signed blob with a phone-local
   // secret. Both issuer and verifier are the same process, so the
   // secret never leaves the device.
   private localSecret = `miniapp_${Date.now()}_${Math.random().toString(36).slice(2, 14)}`
   private usedTokens = new Set<string>()
-  /**
-   * iOS probe verdict from LocalTranslationCoordinator: when true, forceLocal
-   * translation subscribers also count as cloud subscribers (the on-device
-   * hop cannot run, so the pair is served by Soniox instead of going silent).
-   */
-  private localTranslationCloudFallback = false
+  /** Native availability never changes a listener's privacy policy. */
+  private localTranslationState: LocalTranslationState = {active: false, engine: "local", reason: null}
+  private translationUnavailable = new Map<string, string>()
+  private unavailableTranscriptionListeners = new Set<string>()
   /**
    * Contract A engine resolution from LocalTranscriptionCoordinator, keyed
-   * `${packageName}|${stream}`. Entries absent here resolve to "sherpa"
-   * (unresolved "auto" keeps the historical Sherpa route until the probe
-   * lands); an explicit "apple" request is Apple even before resolution.
+   * `${packageName}|${listenerId}`. Pending auto requests wait for resolution;
+   * upstream listeners without an engine keep the picked Sherpa model.
    */
   private resolvedTranscriptionEngines = new Map<string, "apple" | "sherpa">()
 
   private constructor() {
-    // The coordinator publishes the iOS probe verdict here (no import cycle:
-    // it never imports this runtime). While the on-device hop is unavailable,
-    // forceLocal translation pairs count as cloud subscribers so the same
-    // pair is served by the cloud (Soniox) instead of going silent.
-    localTranslationCoordinator.setCloudFallbackHandler((cloudFallback) => {
-      if (this.localTranslationCloudFallback === cloudFallback) return
-      this.localTranslationCloudFallback = cloudFallback
+    // The coordinator reports availability; each listener owns its fallback.
+    localTranslationCoordinator.setStateHandler((state) => {
+      this.localTranslationState = state
       this.updateCloudSubscriptions()
     })
     // Contract A: the transcription coordinator publishes resolved engines
@@ -677,12 +791,21 @@ class LocalMiniappRuntime {
     )
     localTranscriptionCoordinator.setResolutionHandler((resolved, unavailable) => {
       this.resolvedTranscriptionEngines = resolved
+      this.unavailableTranscriptionListeners = new Set(unavailable.map((item) => `${item.packageName}|${item.listenerId ?? item.stream}`))
       for (const item of unavailable) {
-        this.emitLocalTranscriptionUnavailable(item.packageName, item.stream, item.reason)
+        this.emitLocalTranscriptionUnavailable(item.packageName, item.stream, item.reason, item.listenerId)
       }
       this.updateCloudSubscriptions()
     })
   }
+
+  private readonly transientActionWakes = new TransientActionWakeCoordinator({
+    isContextRunning: (packageName) => miniappLauncher.isRunning(packageName),
+    isProjectedRunning: (packageName) => miniappLauncher.isProjectedRunning(packageName),
+    ensureConnectedHidden: (packageName) =>
+      miniappLauncher.ensureConnected(packageName, 10_000, undefined, {projectRunning: false}),
+    stopContext: (packageName) => miniappLauncher.stop(packageName),
+  })
 
   /** Snapshot of miniapps actively subscribed to hardware button events. */
   public getButtonPressSubscribers(): string[] {
@@ -889,7 +1012,7 @@ class LocalMiniappRuntime {
   }
 
   private currentVisiblePackage(): string | null {
-    return AppState.currentState === "active" ? useAppStatusStore.getState().foregroundedPackage : null
+    return visibleMiniappPackage()
   }
 
   private updateVisibility(): void {
@@ -897,20 +1020,37 @@ class LocalMiniappRuntime {
     if (next === this.visiblePackage) return
     const previous = this.visiblePackage
     this.visiblePackage = next
-    // UI_OPEN also fires during periodic foreground resync. Only the authoritative
+    // UI_OPEN also fires when the app returns to the foreground. Only the authoritative
     // selection/host-activity edge should trigger a miniapp's foreground redraw.
     if (previous && this.handshookApps.has(previous)) this.sendVisibilityChange(previous, "background")
-    if (next && this.handshookApps.has(next)) this.sendVisibilityChange(next, "foreground")
+    if (next && this.handshookApps.has(next)) {
+      this.sendVisibilityChange(next, "foreground")
+      // Coming back to the foreground is an open: the miniapp gets a token minted now, so what the user
+      // acquired while it was away (a purchase) is in the token it uses next. A miniapp still waiting for its
+      // first token already has a fresh mint on the way (CONNECT's, or its retry), so it is left to that.
+      if (this.connectedApps.get(next)?.authDelivered) {
+        void this.refreshMiniappAuth(next, {fresh: true}).catch((err) => {
+          console.warn(`${LOG_TAG}: miniapp auth refresh failed for ${next}: ${(err as Error)?.message ?? err}`)
+        })
+      }
+    }
   }
 
   // ===========================================================================
   // App registration
   // ===========================================================================
 
+  /** The installed version of a connected miniapp, for Fleet's records; undefined when it is not known. */
+  public installedVersionOf(packageName: string): string | undefined {
+    return this.connectedApps.get(packageName)?.installedManifest?.version || undefined
+  }
+
   public registerApp(
     packageName: string,
     sendFn: (raw: string) => void,
     installedManifest?: InstalledMiniappManifest,
+    hostTrustedSystem = false,
+    userVisible = true,
   ): void {
     console.log(`${LOG_TAG}: registerApp(${packageName})`)
     this.clearForegroundProbe(packageName)
@@ -968,18 +1108,18 @@ class LocalMiniappRuntime {
     }
     this.connectedApps.set(packageName, {
       subscriptions: new Set(),
-      forceLocalTranscriptionStreams: new Set(),
-      cloudTranscriptionStreams: new Set(),
-      forceLocalTranslationStreams: new Set(),
-      cloudTranslationStreams: new Set(),
-      transcriptionEngines: new Map(),
+      transcriptionListeners: new TranscriptionSubscriptions(),
+      translationListeners: [],
       sendMessage: sendFn,
       lastPongAt: Date.now(),
       unansweredPingRounds: 0,
       installedManifest,
+      hostTrustedSystem,
       authRefreshTimerId: null,
       authRetryTimerId: null,
       authDelivered: false,
+      authSession: 0,
+      authRequestPending: false,
       speakerState: "idle",
       requestedLocationRate: null,
       runtimeId: `rt-${++this.runtimeSeq}`,
@@ -996,7 +1136,15 @@ class LocalMiniappRuntime {
     // window ends early once this app pushes its first display (see
     // LocalDisplayManager.request), or after ~1.5s. Fires once per spawn —
     // including a crash-respawn, since each spawn is a fresh "app is starting".
-    localDisplayManager.onMount(packageName, installedManifest?.name ?? packageName)
+    // An invisible transient action wake is not the app starting for the user.
+    if (userVisible) localDisplayManager.onMount(packageName, installedManifest?.name ?? packageName)
+  }
+
+  /** A transiently woken context became normal user-visible activity. */
+  public onUserActivated(packageName: string): void {
+    const app = this.connectedApps.get(packageName)
+    if (!app) return
+    localDisplayManager.onMount(packageName, app.installedManifest?.name ?? packageName)
   }
 
   /**
@@ -1052,6 +1200,57 @@ class LocalMiniappRuntime {
   }
 
   /**
+   * Managed miniapp settings: the layers a miniapp's configuration is merged from (`miniappConfiguration.ts`). Its
+   * files go in the miniapp's blob store; a change is pushed to the miniapp if it is connected.
+   */
+  public readonly configuration: MiniappConfiguration = createMiniappConfiguration({
+    store: () => (require("./fleet/fleetStorage") as typeof import("./fleet/fleetStorage")).getFleetStore(),
+    account: () => {
+      const session = cloudClientService.getCoreSession()
+      return session?.mentraUserId ? {coreUrl: session.coreUrl, mentraUserId: session.mentraUserId} : null
+    },
+    fetchFile: (sha256) => cloudClientService.core.fleet.configurationFile(sha256),
+    files: {
+      has: (packageName, key) => this.blobStore.hasBlob(packageName, key),
+      store: async (packageName, key, bytes, mimeType) => void this.blobStore.storeCachedBytes(packageName, key, bytes, mimeType),
+    },
+    notify: (packageName, recovered) => this.pushConfiguration(packageName, recovered),
+  })
+
+  /** The configuration fields of CONNECT_ACK and CONFIGURATION_UPDATE for the package as installed. */
+  private configurationOf(packageName: string, installedManifest: InstalledMiniappManifest | undefined) {
+    const deployment = variantConfiguration(getMiniappConfiguration(packageName), installedManifest?.variant)
+    const merged = this.configuration.merged(packageName, installedManifest, deployment)
+    if (merged.rejected.deployment || merged.rejected.workspace) {
+      console.warn(`[LocalMiniappRuntime] ${packageName}: configuration left out`, merged.rejected)
+    }
+    if (merged.unsupported.length > 0) {
+      console.warn(`[LocalMiniappRuntime] ${packageName}: settings that need a newer Mentra App`, merged.unsupported)
+    }
+    return {
+      configuration: merged.values,
+      configurationSources: merged.sources,
+      configurationUnsupported: merged.unsupported,
+    }
+  }
+
+  /** Send a connected miniapp its configuration as it is now, naming the files fetched again with no value changed. */
+  public pushConfiguration(packageName: string, recovered?: string[]): void {
+    const app = this.connectedApps.get(packageName)
+    if (!app || !this.handshookApps.has(packageName)) return
+    this.sendToMiniapp(packageName, {
+      type: MiniappResponseType.CONFIGURATION_UPDATE,
+      ...this.configurationOf(packageName, app.installedManifest),
+      ...(recovered?.length ? {configurationFiles: recovered} : {}),
+    })
+  }
+
+  /** Every connected miniapp's configuration, after the deployment's changed. */
+  public pushAllConfiguration(): void {
+    for (const packageName of this.connectedApps.keys()) this.pushConfiguration(packageName)
+  }
+
+  /**
    * Attach (or update) the installedManifest for an already-registered app.
    * Used when the manifest is fetched asynchronously (dev miniapps) after the
    * miniapp has already CONNECTed — preserves existing subscriptions.
@@ -1097,6 +1296,7 @@ class LocalMiniappRuntime {
 
   public unregisterApp(packageName: string): void {
     console.log(`${LOG_TAG}: unregisterApp(${packageName})`)
+    this.clearActionState(packageName)
     const releasedMicGateOverride = micStateCoordinator.clearMiniappGateOverrides(packageName)
     // Backstop for a miniapp that crashed or was killed mid-call: the microphone profile and the
     // PCM claim must not outlive the app that asked for them.
@@ -1119,9 +1319,11 @@ class LocalMiniappRuntime {
     // Close all camera consumers before restoring FOV. A shared publisher may
     // remain active for another subscriber; a rejected FOV release then stops
     // renewing the departed owner's lease and ASG restores it once idle.
+    this.closeCameraSessions(packageName)
     const cameraCleanup = Promise.allSettled([
       this.leaveMeetingForApp(packageName),
       phonePhotoCoordinator.stopWarmUpForApp(packageName),
+      phonePhotoCoordinator.releaseCaptures(packageName),
       phoneStreamCoordinator.stop(packageName),
       phoneVideoCoordinator.stopForApp(packageName),
     ]).then((results) => {
@@ -1156,8 +1358,8 @@ class LocalMiniappRuntime {
     // an interrupted sentence cannot advance and reclaim playback.
     this.cancelSpeech(packageName)
 
-    // Stop audio for this app
-    audioPlaybackService.stopForApp(packageName)
+    // Stop audio for this app, including a prewarmed stream that never played.
+    audioPlaybackService.stopForApp(packageName, {includeUnstarted: true})
 
     // Tear down this app's blob state: abort in-flight uploads + close readers
     // so a crashed/closed miniapp doesn't leak partial files or file handles.
@@ -1263,6 +1465,7 @@ class LocalMiniappRuntime {
         void this.handleAuthRefresh(packageName, payload, requestId)
         break
       case MiniappRequestType.SUBSCRIBE:
+      case MiniappRequestType.SUBSCRIBE_V2:
         this.handleSubscribe(packageName, payload, requestId)
         break
       case MiniappRequestType.DISPLAY:
@@ -1396,16 +1599,16 @@ class LocalMiniappRuntime {
       }
 
       case MiniappRequestType.SHARE:
-        this.handleShare(packageName, payload, requestId)
+        void this.systemActions.handleShare(packageName, payload, requestId)
         break
       case MiniappRequestType.OPEN_URL:
-        this.handleOpenUrl(packageName, payload)
+        void this.systemActions.handleOpenUrl(packageName, payload)
         break
       case MiniappRequestType.COPY_CLIPBOARD:
         this.handleCopyClipboard(packageName, payload, requestId)
         break
       case MiniappRequestType.DOWNLOAD:
-        this.handleDownload(packageName, payload, requestId)
+        void this.systemActions.handleDownload(packageName, payload, requestId)
         break
       case MiniappRequestType.SCAN_QR:
         void this.handleScanQr(packageName, payload, requestId)
@@ -1437,9 +1640,22 @@ class LocalMiniappRuntime {
           this.blobStore.handleSetFromUrl(packageName, payload, requestId),
         )
         break
+      case MiniappRequestType.BLOB_UPLOAD:
+        this.enqueueBlobRequest(packageName, requestId, () =>
+          this.blobStore.handleUpload(packageName, payload, requestId),
+        )
+        break
       case MiniappRequestType.BLOB_IMPORT:
         this.enqueueBlobRequest(packageName, requestId, () =>
           this.blobStore.handleImport(packageName, payload, requestId),
+        )
+        break
+      case MiniappRequestType.BLOB_COPY:
+        this.enqueueBlobRequest(packageName, requestId, () => this.blobStore.handleCopy(packageName, payload, requestId))
+        break
+      case MiniappRequestType.BLOB_SET_CACHED:
+        this.enqueueBlobRequest(packageName, requestId, () =>
+          this.blobStore.handleSetCached(packageName, payload, requestId),
         )
         break
       case MiniappRequestType.BLOB_GET:
@@ -1495,8 +1711,25 @@ class LocalMiniappRuntime {
       case MiniappRequestType.PHOTO:
         void this.handlePhoto(packageName, payload, requestId)
         break
+      case MiniappRequestType.PHOTO_CAPTURE:
+      case MiniappRequestType.PHOTO_CAPTURE_STAGE:
+      case MiniappRequestType.PHOTO_RELEASE:
+        void this.handlePhotoCapture(packageName, requestType, payload, requestId)
+        break
+      case MiniappRequestType.CAMERA_OPEN:
+      case MiniappRequestType.CAMERA_SESSION_CAPTURE:
+      case MiniappRequestType.CAMERA_SESSION_READY:
+      case MiniappRequestType.CAMERA_CLOSE:
+        void this.handleCameraSession(packageName, requestType, payload, requestId)
+        break
       case MiniappRequestType.CAMERA_WARM_UP:
         void this.handleCameraWarmUp(packageName, payload, requestId)
+        break
+      case MiniappRequestType.CAMERA_WARM_UP_RELEASE:
+        void phonePhotoCoordinator
+          .releaseWarmUp(packageName, String(payload.warmUpId ?? ""))
+          .catch((error) => console.warn(`${LOG_TAG}: warm-up release failed for ${packageName}`, error))
+          .finally(() => this.sendResult(packageName, requestId, true))
         break
       case MiniappRequestType.VIDEO_RECORDING_START:
         void this.handleVideoRecordingStart(packageName, payload, requestId)
@@ -1594,6 +1827,15 @@ class LocalMiniappRuntime {
       case MiniappRequestType.MINIAPPS_STOP:
         void this.handleMiniappsStop(packageName, payload, requestId)
         break
+      case MiniappRequestType.MINIAPPS_INSTALL:
+        void this.handleMiniappsInstall(packageName, payload, requestId)
+        break
+      case MiniappRequestType.MINIAPPS_INSTALL_CHECK:
+        this.handleMiniappsInstallCheck(packageName, payload, requestId)
+        break
+      case MiniappRequestType.MINIAPPS_UNINSTALL:
+        void this.handleMiniappsUninstall(packageName, payload, requestId)
+        break
       case MiniappRequestType.ACTION_INVOKE:
         void this.handleActionInvoke(packageName, payload, requestId)
         break
@@ -1608,6 +1850,37 @@ class LocalMiniappRuntime {
           message: "Dashboard API is deferred in v1",
         })
         break
+
+      case MiniappRequestType.TRANSCRIPTION_FINISH: {
+        const app = this.connectedApps.get(packageName)
+        if (
+          !app?.transcriptionListeners
+            .routes()
+            .some((route) => route.processing === "localOnly" || route.source === "local") ||
+          !app.installedManifest?.permissions?.some((p) => p.type === "MICROPHONE")
+        ) {
+          this.sendResult(packageName, requestId, false, undefined, {
+            code: MiniappErrorCode.PERMISSION_DENIED,
+            message: "An active local microphone transcription subscription is required",
+          })
+          break
+        }
+        if (!app.transcriptionListeners.routes().some((route) =>
+          (route.processing === "localOnly" || route.source === "local") &&
+          this.resolvedTranscriptionEngineFor(packageName, route) === "sherpa")) {
+          this.sendResult(packageName, requestId, true, null)
+          break
+        }
+        void this.finishLocalUtterance().then(
+          (text) => this.sendResult(packageName, requestId, true, text),
+          (error) =>
+            this.sendResult(packageName, requestId, false, undefined, {
+              code: MiniappErrorCode.INTERNAL,
+              message: error instanceof Error ? error.message : String(error),
+            }),
+        )
+        break
+      }
 
       case MiniappRequestType.TRANSCRIPTION_CONFIG:
         this.handleTranscriptionConfig(packageName, payload, requestId)
@@ -1625,6 +1898,19 @@ class LocalMiniappRuntime {
         break
       case MiniappRequestType.READY:
         // MentraJSRouter observes READY to open the UI; nothing to do here.
+        break
+
+      case MiniappRequestType.TELEMETRY_CAPTURE:
+        // A miniapp's own event (`session.telemetry.capture`). It is this package's because it came over this
+        // package's bridge, whatever the payload says; the Fleet collector applies the limits. One-shot: no reply.
+        fleetEvents.telemetry({
+          packageName,
+          ...(this.connectedApps.get(packageName)?.installedManifest?.version
+            ? {versionName: this.connectedApps.get(packageName)!.installedManifest!.version}
+            : {}),
+          event: payload.event,
+          properties: payload.properties,
+        })
         break
 
       default:
@@ -1679,8 +1965,12 @@ class LocalMiniappRuntime {
     // retry timer can't fire against this new connection and so the retry loop
     // below re-arms from scratch.
     existing.authDelivered = false
+    existing.authSession = ++this.authSessionSeq
     this.clearMiniappAuthDeliveryRetry(packageName)
-    const authPromise = this.requestMiniappAuth(packageName)
+    // A connect is an open, so the token is minted now rather than taken from the cache: it must carry
+    // whatever the user has acquired since the last one. If this mint fails, the retries in
+    // deliverInitialMiniappAuth fall back to the cache-first path.
+    const authPromise = this.requestMiniappAuth(packageName, {fresh: true})
 
     // Send CONNECT_ACK in this turn, before any await. A 1.5s auth wait let a
     // concurrent unregister (dev respawn, tray stop, glasses-not-ready teardown)
@@ -1695,29 +1985,40 @@ class LocalMiniappRuntime {
         capabilities,
         permissions: declaredPermissions,
         visibility: this.currentVisiblePackage() === packageName ? "foreground" : "background",
-        configuration: getMiniappConfiguration(packageName),
-        hostFeatures: {captureAudio: true, initReady: true, transcriptionListeners: true},
+        ...this.configurationOf(packageName, existing.installedManifest),
+        // The SDK's HostFeatures. miniappInstall: system-list miniapps may call session.miniapps.install({url});
+        // the Mentra Apps before it answer NOT_PERMITTED.
+        // telemetry: `session.telemetry.capture` reaches the workspace's Fleet Management (Phase 12).
+        // videoPassthrough: the relay's native passthrough codecs exist on Android only.
+        // Every request type this runtime implements; the SDK refuses any other with "needs a newer Mentra App".
+        requestTypes: Object.values(MiniappRequestType),
+        hostFeatures: {captureAudio: true, initReady: true, transcriptionListeners: true, miniappInstall: true, telemetry: true, videoPassthrough: Platform.OS === "android"},
       },
       requestId,
     )
     this.deliverInitialMiniappAuth(packageName, authPromise, 0)
     this.sendCloudStatusToMiniapp(packageName)
+    this.configuration.ensureFiles(packageName)
 
     // Handshake complete — unblock any launcher.waitForConnect() callers.
     this.handshookApps.add(packageName)
     this.flushConnectWaiters(packageName)
   }
 
-  private async requestMiniappAuth(packageName: string, opts?: {minTtlMs?: number}): Promise<MiniappAuthToken | null> {
+  private async requestMiniappAuth(
+    packageName: string,
+    opts?: {minTtlMs?: number; fresh?: boolean},
+  ): Promise<MiniappAuthToken | null> {
     // Core owns miniapp-backend token minting. A Runtime-only deployment has
     // no such capability, so fail once instead of entering the retry loop.
     if (!cloudClientService.hasCore()) return null
-    const authPackageName = getDevAppSourcePackage(packageName) ?? packageName
-    const devAttestation = getDevAppAttestation(packageName) ?? undefined
-    return cloudClientService.getMiniappAuthToken(authPackageName, {
-      ...opts,
-      ...(devAttestation ? {devAttestation} : {}),
-    })
+    // A local or development build may claim any package name, so its token says it is a local build: a backend
+    // accepts it only where it allows local builds, and it never names a workspace. Every other context gets its
+    // package's ordinary token.
+    return cloudClientService.getMiniappAuthToken(
+      packageName,
+      isLocalBuildContext(packageName) ? {...opts, localBuild: true} : opts,
+    )
   }
 
   private async handleAuthRefresh(
@@ -1743,15 +2044,31 @@ class LocalMiniappRuntime {
     }
   }
 
-  private async refreshMiniappAuth(packageName: string, opts?: {minTtlMs?: number}): Promise<MiniappAuthToken | null> {
+  private async refreshMiniappAuth(
+    packageName: string,
+    opts?: {minTtlMs?: number; fresh?: boolean},
+  ): Promise<MiniappAuthToken | null> {
+    const session = this.connectedApps.get(packageName)?.authSession
     const auth = await this.requestMiniappAuth(packageName, opts)
     if (!auth) return null
+    // The miniapp that asked may have reconnected or been replaced while the mint was out. Its successor has
+    // its own token on the way, so this one is neither delivered nor handed back to a requester that could be
+    // that successor: the SDK would apply it over the newer token.
+    if (!this.currentAuthApp(packageName, session)) {
+      throw new Error("The miniapp reconnected or stopped while its auth token was being refreshed")
+    }
     this.scheduleMiniappAuthRefresh(packageName, auth)
     this.sendToMiniapp(packageName, {
       type: MiniappResponseType.AUTH_UPDATE,
       auth,
     })
     return auth
+  }
+
+  /** The app registered under `packageName`, if it is still in the auth session a token request started under. */
+  private currentAuthApp(packageName: string, session: number | undefined): ConnectedMiniapp | undefined {
+    const app = this.connectedApps.get(packageName)
+    return app && app.authSession === session ? app : undefined
   }
 
   private authRefreshOptions(payload: Record<string, unknown>): {minTtlMs?: number} | undefined {
@@ -1766,13 +2083,34 @@ class LocalMiniappRuntime {
     this.clearMiniappAuthRefresh(packageName)
 
     const refreshAt = auth.expiresAt - MINIAPP_AUTH_REFRESH_HEADROOM_MS
-    const delay = Math.max(MINIAPP_AUTH_REFRESH_MIN_DELAY_MS, refreshAt - Date.now())
+    this.armMiniappAuthRefresh(packageName, Math.max(MINIAPP_AUTH_REFRESH_MIN_DELAY_MS, refreshAt - Date.now()), 0)
+  }
+
+  /**
+   * Arm the refresh timer. A refresh that fails (Core or the network is down at that moment) arms it again with the
+   * same backoff as the first token's delivery, until a new token lands, the miniapp reconnects or it stops; the
+   * miniapp must not be left holding a token that runs out.
+   */
+  private armMiniappAuthRefresh(packageName: string, delay: number, attempt: number): void {
+    const app = this.connectedApps.get(packageName)
+    if (!app) return
+    const session = app.authSession
     app.authRefreshTimerId = BgTimer.setTimeout(() => {
-      const current = this.connectedApps.get(packageName)
+      const current = this.currentAuthApp(packageName, session)
       if (!current) return
       current.authRefreshTimerId = null
-      void this.refreshMiniappAuth(packageName).catch((err) => {
+      // Fresh: the cached token is the one being replaced and has no more than the headroom left, so asking
+      // for it again would hand the miniapp the same token and re-arm this timer for the minimum delay.
+      void this.refreshMiniappAuth(packageName, {fresh: true}).catch((err) => {
         console.warn(`${LOG_TAG}: miniapp auth refresh failed for ${packageName}: ${(err as Error)?.message ?? err}`)
+        // Nothing else (a foreground refresh, a miniapp request) has armed the timer in the meantime.
+        const stillCurrent = this.currentAuthApp(packageName, session)
+        if (!stillCurrent || stillCurrent.authRefreshTimerId !== null) return
+        this.armMiniappAuthRefresh(
+          packageName,
+          Math.min(MINIAPP_AUTH_RETRY_MAX_MS, MINIAPP_AUTH_RETRY_BASE_MS * 2 ** attempt),
+          attempt + 1,
+        )
       })
     }, delay)
   }
@@ -1789,13 +2127,19 @@ class LocalMiniappRuntime {
    * Deliver the miniapp's FIRST auth token, retrying until it lands. Called from
    * {@link handleConnect} when the initial mint didn't resolve in the CONNECT_ACK
    * window. `inFlight` lets attempt 0 reuse the mint the handshake already
-   * started (avoids a redundant duplicate request); later attempts mint fresh.
+   * started (avoids a redundant duplicate request); that request is fresh (see
+   * {@link handleConnect}). Later attempts take the default, cache-first path: a
+   * still-valid cached token reaches the miniapp at once while Core is
+   * unreachable, and with no usable cached token the default path mints. The
+   * foreground edge and the scheduled refresh are fresh and pick up anything
+   * newer.
    *
    * A `null` result means auth is fundamentally unavailable (no miniappAuth hook)
    * — permanent, so we do NOT retry. A REJECTION means a transient failure
    * (typically the cloud client isn't connection-ready yet) — retry with backoff.
-   * Either way we bail if the app has since disconnected or already got a token
-   * (e.g. via {@link redriveMiniappAuthDelivery} on cloud-connect).
+   * Either way we bail if the app has since disconnected, reconnected (a later CONNECT
+   * delivers its own token; see {@link ConnectedMiniapp.authSession}) or already got a
+   * token (e.g. via {@link redriveMiniappAuthDelivery} on cloud-connect).
    */
   private deliverInitialMiniappAuth(
     packageName: string,
@@ -1804,11 +2148,15 @@ class LocalMiniappRuntime {
   ): void {
     const app = this.connectedApps.get(packageName)
     if (!app || app.authDelivered) return
+    const session = app.authSession
+    app.authRequestPending = true
     const mint = inFlight ?? this.requestMiniappAuth(packageName)
     void mint
       .then((auth) => {
-        const current = this.connectedApps.get(packageName)
-        if (!current || current.authDelivered) return
+        const current = this.currentAuthApp(packageName, session)
+        if (!current) return
+        current.authRequestPending = false
+        if (current.authDelivered) return
         if (!auth) return // no auth hook — permanent, don't spin
         current.authDelivered = true
         this.clearMiniappAuthDeliveryRetry(packageName)
@@ -1821,6 +2169,10 @@ class LocalMiniappRuntime {
             (err as Error)?.message ?? err
           }`,
         )
+        // A later CONNECT (or a replacement) owns its own delivery and retries.
+        const current = this.currentAuthApp(packageName, session)
+        if (!current) return
+        current.authRequestPending = false
         this.scheduleInitialMiniappAuthRetry(packageName, attempt)
       })
   }
@@ -1854,7 +2206,7 @@ class LocalMiniappRuntime {
    */
   private redriveMiniappAuthDelivery(): void {
     for (const [packageName, app] of this.connectedApps) {
-      if (app.authDelivered) continue
+      if (app.authDelivered || app.authRequestPending) continue
       // Only apps that finished their CONNECT handshake are in the mint-retry
       // state; skip anything still mid-handshake (handleConnect owns that).
       if (!this.handshookApps.has(packageName)) continue
@@ -1913,18 +2265,15 @@ class LocalMiniappRuntime {
     if (!app) return
 
     const rawStreams = (payload.subscriptions ?? payload.streams) as
-      | (string | {stream: string; rate?: string; forceLocal?: boolean; includeCloud?: boolean; engine?: string})[]
-      | undefined
+      (string | ({rate?: string} & TranscriptionStreamEntry))[] | undefined
     // Normalize: objects like {stream: "location_stream", rate: "realtime"} → extract stream name
     // "location_stream" is the rate-bearing alias for "location_update".
     // The strictest rate wins when multiple `location_stream` entries appear
     // in one SUBSCRIBE — the same rule we apply across apps.
     let requestedLocationRate: string | null = null
-    const forceLocalTranscriptionStreams = new Set<string>()
-    const cloudTranscriptionStreams = new Set<string>()
-    const forceLocalTranslationStreams = new Set<string>()
-    const cloudTranslationStreams = new Set<string>()
-    const transcriptionEngines = new Map<string, TranscriptionEngine>()
+    // What each transcription stream's entries ask for: `{stream, processing}`,
+    // or `{stream, forceLocal, includeCloud}` from SDKs before `processing`.
+    const streamProcessing = new Map<string, Set<SpeechProcessing>>()
     const streams = rawStreams?.map((s) => {
       if (typeof s === "object" && s !== null) {
         if (s.stream === "location_stream") {
@@ -1933,29 +2282,10 @@ class LocalMiniappRuntime {
           }
           return "location_update"
         }
-        if (s.forceLocal === true && s.stream.startsWith("transcription:")) {
-          forceLocalTranscriptionStreams.add(s.stream)
-          // Contract A: record the requested on-device engine (default
-          // "auto") for forceLocal transcription streams. Validation below
-          // rejects unknown values; resolution happens in the coordinator.
-          transcriptionEngines.set(
-            s.stream,
-            s.engine === "sherpa" || s.engine === "apple" ? s.engine : "auto",
-          )
-        }
-        if (s.stream.startsWith("transcription:") && (s.forceLocal !== true || s.includeCloud === true)) {
-          cloudTranscriptionStreams.add(s.stream)
-        }
-        if (s.forceLocal === true && s.stream.startsWith("translation:")) {
-          forceLocalTranslationStreams.add(s.stream)
-        }
-        if (s.stream.startsWith("translation:") && (s.forceLocal !== true || s.includeCloud === true)) {
-          cloudTranslationStreams.add(s.stream)
-        }
+        if (s.stream.startsWith("transcription:")) addStreamProcessing(streamProcessing, s)
         return s.stream
       }
-      if (s.startsWith("transcription:")) cloudTranscriptionStreams.add(s)
-      if (s.startsWith("translation:")) cloudTranslationStreams.add(s)
+      if (s.startsWith("transcription:")) addStreamProcessing(streamProcessing, {stream: s})
       return s
     }) as string[] | undefined
     if (!Array.isArray(streams)) {
@@ -1965,56 +2295,35 @@ class LocalMiniappRuntime {
       })
       return
     }
+    let transcriptionListeners: TranscriptionListenerRegistration[]
+    let translationListeners: TranslationListener[]
+    try {
+      transcriptionListeners = transcriptionRegistrations(payload.transcriptionListeners, streams, streamProcessing,
+        (rawStreams ?? []).filter((entry): entry is TranscriptionStreamEntry => typeof entry === "object" && entry !== null))
+      translationListeners = translationRegistrations(payload.translationListeners, rawStreams ?? [])
+    } catch (error) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: error instanceof Error ? error.message : "Invalid speech subscription",
+      })
+      return
+    }
 
-    for (const subscription of rawStreams ?? []) {
-      const stream = typeof subscription === "string" ? subscription : subscription.stream
-      const isTranslation = stream.startsWith("translation:")
-      const forceLocal = typeof subscription === "object" && subscription.forceLocal === true
-      const includeCloud = typeof subscription === "object" && subscription.includeCloud === true
-      if (isTranslation && forceLocal) {
-        const pair = translationPairFromStream(stream)
-        if (!pair || pair.target === "*") {
-          this.sendResult(packageName, requestId, false, undefined, {
-            code: MiniappErrorCode.INVALID_ARGUMENT,
-            message: "forceLocal translation requires a concrete target language",
-          })
-          return
-        }
-      }
-      if (isTranslation && forceLocal && !isFeatureEnabled("onDeviceSpeech")) {
+    for (const stream of streams) {
+      if (stream === "wake_word" && !isFeatureEnabled("onDeviceSpeech")) {
         this.sendResult(packageName, requestId, false, undefined, {
           code: MiniappErrorCode.NOT_IMPLEMENTED,
           message: "On-device speech is disabled by this deployment",
         })
         return
       }
-      if (isTranslation && (!forceLocal || includeCloud) && !isFeatureEnabled("cloudSpeech")) {
+    }
+    for (const {processing} of [...transcriptionListeners, ...translationListeners]) {
+      const disabled = speechProcessingDisabled(processing)
+      if (disabled) {
         this.sendResult(packageName, requestId, false, undefined, {
           code: MiniappErrorCode.NOT_IMPLEMENTED,
-          message: "Cloud speech is disabled by this deployment",
-        })
-        return
-      }
-      if (!stream.startsWith("transcription:")) continue
-      if (forceLocal && !isFeatureEnabled("onDeviceSpeech")) {
-        this.sendResult(packageName, requestId, false, undefined, {
-          code: MiniappErrorCode.NOT_IMPLEMENTED,
-          message: "On-device speech is disabled by this deployment",
-        })
-        return
-      }
-      if ((!forceLocal || includeCloud) && !isFeatureEnabled("cloudSpeech")) {
-        this.sendResult(packageName, requestId, false, undefined, {
-          code: MiniappErrorCode.NOT_IMPLEMENTED,
-          message: "Cloud speech is disabled by this deployment",
-        })
-        return
-      }
-      const engine = typeof subscription === "object" ? subscription.engine : undefined
-      if (engine !== undefined && engine !== "auto" && engine !== "sherpa" && engine !== "apple") {
-        this.sendResult(packageName, requestId, false, undefined, {
-          code: MiniappErrorCode.INVALID_ARGUMENT,
-          message: `transcription engine must be "auto", "sherpa", or "apple" (got ${JSON.stringify(engine)})`,
+          message: disabled,
         })
         return
       }
@@ -2028,7 +2337,7 @@ class LocalMiniappRuntime {
     const declaredTypes = new Set((app.installedManifest?.permissions ?? []).map((p) => p.type?.toUpperCase()))
 
     const permissionForStream = (s: string): string | null => {
-      if (s === "audio_chunk" || s === "vad") return "MICROPHONE"
+      if (s === "audio_chunk" || s === "vad" || s === "wake_word") return "MICROPHONE"
       if (s.startsWith("transcription") || s.startsWith("translation")) return "MICROPHONE"
       if (s === "location_update") return "LOCATION"
       if (s === "phone_notification") return "READ_NOTIFICATIONS"
@@ -2055,52 +2364,12 @@ class LocalMiniappRuntime {
     // Add new subscriptions
     const previousSubscriptions = app.subscriptions
     app.subscriptions = new Set(streams)
-    app.forceLocalTranscriptionStreams = new Set(
-      [...forceLocalTranscriptionStreams].filter((stream) => app.subscriptions.has(stream)),
-    )
-    app.cloudTranscriptionStreams = new Set(
-      [...cloudTranscriptionStreams].filter((stream) => app.subscriptions.has(stream)),
-    )
-    app.forceLocalTranslationStreams = new Set(
-      [...forceLocalTranslationStreams].filter((stream) => app.subscriptions.has(stream)),
-    )
-    app.cloudTranslationStreams = new Set(
-      [...cloudTranslationStreams].filter((stream) => app.subscriptions.has(stream)),
-    )
-    app.transcriptionEngines = new Map(
-      [...transcriptionEngines].filter(([stream]) => app.subscriptions.has(stream)),
-    )
+    // A miniapp that subscribes to the model status again gets it again.
+    if (!app.subscriptions.has(MiniappStreamType.TRANSCRIPTION_MODEL_STATUS))
+      app.lastTranscriptionModelStatus = undefined
     this.replaceStreamSubscribers(packageName, previousSubscriptions, app.subscriptions)
-
-    if (Array.isArray(payload.transcriptionListeners)) {
-      const registrations = payload.transcriptionListeners
-        .filter((value): value is TranscriptionListenerRegistration => {
-          if (typeof value !== "object" || value === null) return false
-          const r = value as Partial<TranscriptionListenerRegistration>
-          return (
-            typeof r.id === "string" &&
-            typeof r.stream === "string" &&
-            r.stream.startsWith("transcription:") &&
-            app.subscriptions.has(r.stream) &&
-            (r.forceLocal === undefined || typeof r.forceLocal === "boolean")
-          )
-        })
-        .map(({id, stream, forceLocal}) => ({id, stream, forceLocal}))
-      app.transcriptionListeners ??= new TranscriptionSubscriptions()
-      app.transcriptionListeners.replace(registrations, cloudClientService.getAudioPosition())
-    } else {
-      // Older bundles expose one registration per stream. The runtime can still
-      // trim app joins/resubscriptions without sending them new payload fields.
-      app.transcriptionListeners ??= new TranscriptionSubscriptions()
-      app.transcriptionListeners.replace(
-        [...app.cloudTranscriptionStreams].map((stream) => ({
-          id: `legacy:${stream}`,
-          stream,
-          legacy: true,
-        })),
-        cloudClientService.getAudioPosition(),
-      )
-    }
+    app.transcriptionListeners.replace(transcriptionListeners, cloudClientService.getAudioPosition())
+    app.translationListeners = translationListeners
 
     this.recomputeMicRequirements()
     this.updateCloudSubscriptions()
@@ -2115,7 +2384,7 @@ class LocalMiniappRuntime {
 
     // Fire initial snapshot values for stateful streams so miniapps don't have
     // to wait for the first change event.
-    this.emitInitialSnapshots(packageName, streams)
+    this.emitInitialSnapshots(packageName, streams, previousSubscriptions)
   }
 
   private async handleCalendarListEvents(
@@ -2154,7 +2423,11 @@ class LocalMiniappRuntime {
    * immediately on subscribe. Other streams (button press, transcription, etc.)
    * are pure event streams with no "current value" to snapshot.
    */
-  private emitInitialSnapshots(packageName: string, streams: string[]): void {
+  private emitInitialSnapshots(
+    packageName: string,
+    streams: string[],
+    previous: ReadonlySet<string> = new Set(),
+  ): void {
     // Read the engine glasses store directly (was a host glassesStatus hook).
     const gs = useGlassesStore.getState()
     const glassesState = {
@@ -2166,7 +2439,18 @@ class LocalMiniappRuntime {
     const isSimulated = (glassesState.deviceModel || "").toLowerCase().includes("simulated")
 
     for (const stream of streams) {
-      if (stream === "glasses_battery") {
+      if (stream === MiniappStreamType.WAKE_WORD) {
+        // The current state once per subscription; changes follow as events.
+        if (previous.has(stream)) continue
+        this.sendToMiniapp(packageName, {
+          type: MiniappResponseType.EVENT,
+          streamType: MiniappStreamType.WAKE_WORD,
+          data: wakeWordService.currentStatus(),
+        })
+      } else if (stream === MiniappStreamType.TRANSCRIPTION_MODEL_STATUS) {
+        // Usually already sent by the subscription update; this only fills a gap.
+        this.sendTranscriptionModelStatus(packageName)
+      } else if (stream === "glasses_battery") {
         // Simulated glasses have no real battery; mirror the phone's battery
         // so miniapps see a sensible value during development.
         if (isSimulated) {
@@ -2355,6 +2639,14 @@ class LocalMiniappRuntime {
       })
       return
     }
+    // The player opens local files too: a file URL must be one of this miniapp's own blobs.
+    if (!this.systemActions.allowsMediaUrl(packageName, audioUrl)) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "play_audio: audioUrl must be an http(s) or data: URL, or a file from this miniapp's blob storage",
+      })
+      return
+    }
 
     const audioRequestId = requestId || `local_${Date.now()}`
     const volume = typeof payload.volume === "number" ? payload.volume : 1.0
@@ -2458,8 +2750,22 @@ class LocalMiniappRuntime {
       return
     }
 
+    const jitterMs = payload.jitterMs
+    if (
+      jitterMs !== undefined &&
+      (typeof jitterMs !== "number" || !Number.isFinite(jitterMs) || jitterMs < 80 || jitterMs > 500)
+    ) {
+      this.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.INVALID_ARGUMENT,
+        message: "speaker stream jitterMs must be between 80 and 500",
+      })
+      return
+    }
+
     const streamId = `spkstream_${Date.now()}_${++this.speakerStreamCounter}`
-    this.setSpeakerState(packageName, "loading")
+    const prewarm = payload.prewarm === true
+    // A prewarmed stream is silent until its first write, so the speaker stays idle.
+    if (!prewarm) this.setSpeakerState(packageName, "loading")
     try {
       await audioPlaybackService.openStream({
         streamId,
@@ -2467,14 +2773,19 @@ class LocalMiniappRuntime {
         sampleRate,
         channels,
         volume,
+        ...(typeof jitterMs === "number" ? {jitterMs} : {}),
+        prewarm,
         stopOtherAudio: payload.stopOtherAudio !== false,
-        onEnded: (endedId, success, error, durationMs) => {
+        onEnded: (endedId, success, error, durationMs, started) => {
           const current = this.connectedApps.get(packageName)
           // Ignore completion from an app incarnation replaced by a crash
           // respawn. Its abort may finish after the new app has registered and
           // must not overwrite that app's speaker state.
           if (current !== app) return
           if (current.activeSpeakerStreamId === endedId) current.activeSpeakerStreamId = undefined
+          if (current.preparedSpeakerStreamId === endedId) current.preparedSpeakerStreamId = undefined
+          // A prewarmed stream that never played leaves the speaker as it was.
+          if (!started && success) return
           if (success) {
             this.setSpeakerState(packageName, "stopped", {durationMs: durationMs ?? undefined})
           } else {
@@ -2507,9 +2818,10 @@ class LocalMiniappRuntime {
       return
     }
     app.activeSpeakerStreamId = streamId
+    app.preparedSpeakerStreamId = prewarm ? streamId : undefined
     // Optimistic "playing", same as play(): the chunk player starts as soon
     // as the first write lands. Microtask so "loading" flushes first.
-    queueMicrotask(() => this.setSpeakerState(packageName, "playing"))
+    if (!prewarm) queueMicrotask(() => this.setSpeakerState(packageName, "playing"))
     this.sendResult(packageName, requestId, true, {streamId})
   }
 
@@ -2551,6 +2863,11 @@ class LocalMiniappRuntime {
     }
     try {
       const result = await audioPlaybackService.writeStreamChunk(streamId, base64)
+      const app = this.connectedApps.get(packageName)
+      if (app?.preparedSpeakerStreamId === streamId) {
+        app.preparedSpeakerStreamId = undefined
+        this.setSpeakerState(packageName, "playing")
+      }
       this.sendResult(packageName, requestId, true, result)
     } catch (error) {
       this.sendResult(packageName, requestId, false, undefined, {
@@ -2633,7 +2950,9 @@ class LocalMiniappRuntime {
     const voice = ((payload.voice_id ?? payload.voice) as string) || "default"
     const audioRequestId = requestId || `tts_${Date.now()}`
     const volume = typeof payload.volume === "number" ? payload.volume : 1.0
-    const stopOtherAudio = payload.stopOtherAudio !== false
+    // Opt-in barge-in: cut off this miniapp's own speech, said and queued, and
+    // other audio. Otherwise the sentence waits for the miniapp's earlier ones.
+    const stopOtherAudio = payload.stopOtherAudio === true
     const voiceSettings =
       payload.voice_settings && typeof payload.voice_settings === "object"
         ? (payload.voice_settings as Record<string, unknown>)
@@ -2641,9 +2960,7 @@ class LocalMiniappRuntime {
     const speed = typeof voiceSettings?.speed === "number" ? voiceSettings.speed : undefined
     const run: SpeechRun = {id: audioRequestId, cancelled: false}
 
-    this.cancelSpeech(packageName)
-    this.speechRuns.set(packageName, run)
-    this.setSpeakerState(packageName, "loading")
+    if (stopOtherAudio) this.cancelSpeech(packageName)
 
     let terminalSent = false
     const sendPlaybackResult = (
@@ -2686,8 +3003,20 @@ class LocalMiniappRuntime {
             }
           : undefined,
       )
+      if (ownsSpeakerState) this.startNextSpeech(packageName)
     }
     run.onCancelled = () => sendPlaybackResult(true, null, null, "tts playback stopped", false)
+
+    if (this.speechRuns.has(packageName)) {
+      await new Promise<void>((resolve) => {
+        run.start = resolve
+        this.queuedSpeech.set(packageName, [...(this.queuedSpeech.get(packageName) ?? []), run])
+      })
+      // Cancelled while queued: onCancelled already settled speak().
+      if (run.cancelled) return
+    }
+    this.speechRuns.set(packageName, run)
+    this.setSpeakerState(packageName, "loading")
 
     try {
       const voiceExplicit = payload.voice_id !== undefined || payload.voice !== undefined
@@ -2695,10 +3024,11 @@ class LocalMiniappRuntime {
         !voiceExplicit || voice === "default" || ttsModelManager.getAvailableLanguages().some((l) => l.code === voice)
 
       const modelId = typeof payload.model_id === "string" ? payload.model_id : undefined
-      const forceLocal = payload.forceLocal === true
+      // `processing` wins; SDKs before it send only `forceLocal`.
+      const processing = readSpeechProcessing(payload)
       const cloudConnected = cloudClientService.isConnected()
       console.log(
-        `${LOG_TAG}: TTS decision for ${packageName}: cloudConnected=${cloudConnected}, runtimeTts=yes, offlineVoice=${offlineSupportsVoice}, forceLocal=${forceLocal}`,
+        `${LOG_TAG}: TTS decision for ${packageName}: cloudConnected=${cloudConnected}, runtimeTts=yes, offlineVoice=${offlineSupportsVoice}, processing=${processing}`,
       )
 
       const playOfflineTts = async (reason?: string): Promise<boolean> => {
@@ -2816,16 +3146,17 @@ class LocalMiniappRuntime {
 
       const playCloudTts = async (fallbackToOffline: boolean): Promise<boolean> => {
         if (run.cancelled) return true
-        let cloudAudio: TtsSynthesisResult
+        let audioUrl: string
         try {
           const source = await cloudClientService.tts.speak(cloudText, {
+            // Every cloud speech request skips a repeat readiness check for 30 s.
+            reusePreflight: true,
+            format: CLOUD_SPEECH_FORMAT,
             ...(voiceExplicit && voice !== "default" ? {voice_id: voice} : {}),
             ...(modelId ? {model_id: modelId} : {}),
             ...(voiceSettings ? {voice_settings: voiceSettings} : {}),
           })
-          if (run.cancelled) return true
-          // Never hand the streaming URL to the media player; see CloudTtsAudio.
-          cloudAudio = await downloadCloudTtsAudio(source.audioUrl, cloudTtsDownloadTimeoutMs(cloudText))
+          audioUrl = source.audioUrl
         } catch (cloudErr) {
           if (run.cancelled) return true
           const error = cloudErr instanceof Error ? cloudErr.message : String(cloudErr)
@@ -2836,40 +3167,35 @@ class LocalMiniappRuntime {
           sendPlaybackResult(false, error, null, "tts failed")
           return true
         }
+        if (run.cancelled) return true
 
-        const generated = cloudAudio
-        if (run.cancelled) {
-          await Promise.resolve(generated.cleanup?.())
-          return true
-        }
-
+        // Stream the synthesis into the native PCM player as it arrives, the
+        // same way on both platforms; the audio never crosses into JavaScript.
         run.playbackRequestId = audioRequestId
-        await Promise.resolve(
-          audioPlaybackService.play(
-            {
-              requestId: audioRequestId,
-              audioUrl: generated.audioUrl,
-              startupTimeoutMs: 5000,
-              appId: packageName,
-              volume,
-              stopOtherAudio,
-            },
-            (_respId, success, error, duration, completionReason) => {
-              if (run.playbackRequestId === audioRequestId) run.playbackRequestId = undefined
-              void Promise.resolve(generated.cleanup?.()).catch((cleanupError) => {
-                console.warn(`${LOG_TAG}: cloud TTS cleanup failed`, cleanupError)
+        void audioPlaybackService.playPcmUrl(
+          {
+            requestId: audioRequestId,
+            appId: packageName,
+            url: audioUrl,
+            sampleRate: CLOUD_SPEECH_SAMPLE_RATE,
+            volume,
+            jitterMs: CLOUD_SPEECH_JITTER_MS,
+            stopOtherAudio,
+            suppressCloudUplink: SUPPRESS_CLOUD_UPLINK_DURING_SPEECH,
+          },
+          (_respId, success, error, duration, completionReason) => {
+            if (run.playbackRequestId === audioRequestId) run.playbackRequestId = undefined
+            // A refused request (HTTP error) played nothing, so offline speech
+            // can still say it. A connection lost mid-sentence already played
+            // part of it; report that instead of starting over in another voice.
+            if (!success && fallbackToOffline && !run.cancelled && cloudSpeechRefused(error)) {
+              void playOfflineTts("cloud tts request refused").then((started) => {
+                if (!started) sendPlaybackResult(false, error, duration, "tts failed")
               })
-              if (!success && fallbackToOffline) {
-                void playOfflineTts("cloud tts playback failed").then((started) => {
-                  if (!started) {
-                    sendPlaybackResult(false, error, duration, "tts failed")
-                  }
-                })
-                return
-              }
-              sendPlaybackResult(success, error, duration, "tts failed", completionReason === "completed")
-            },
-          ),
+              return
+            }
+            sendPlaybackResult(success, error, duration, "tts failed", completionReason === "completed")
+          },
         )
         queueMicrotask(() => {
           if (this.speechRuns.get(packageName) === run) this.setSpeakerState(packageName, "playing")
@@ -2877,28 +3203,38 @@ class LocalMiniappRuntime {
         return true
       }
 
-      if (forceLocal) {
+      if (processing === "localOnly") {
         if (await playOfflineTts()) {
           return
         }
         if (run.cancelled) return
-        const message = "tts unavailable: forceLocal requested but offline TTS model is not available"
+        const message = "tts unavailable: localOnly requested but offline TTS model is not available"
         sendPlaybackResult(false, message, null, message, false, MiniappErrorCode.TTS_LOCAL_UNAVAILABLE)
         return
       }
 
-      if (cloudConnected && (await playCloudTts(true))) {
-        return
-      }
+      if (processing === "preferLocal") {
+        // On-device first; the cloud when the offline model is missing or can't say it.
+        if (await playOfflineTts()) {
+          return
+        }
+        if (await playCloudTts(false)) {
+          return
+        }
+      } else {
+        if (cloudConnected && (await playCloudTts(true))) {
+          return
+        }
 
-      // Offline is the disconnected-cloud fallback. If the model is not
-      // available, preserve the old behavior by trying cloud as a last resort.
-      if (await playOfflineTts(cloudConnected ? undefined : "cloud disconnected")) {
-        return
-      }
+        // Offline is the disconnected-cloud fallback. If the model is not
+        // available, preserve the old behavior by trying cloud as a last resort.
+        if (await playOfflineTts(cloudConnected ? undefined : "cloud disconnected")) {
+          return
+        }
 
-      if (await playCloudTts(false)) {
-        return
+        if (await playCloudTts(false)) {
+          return
+        }
       }
 
       const message = "tts unavailable: no cloud TTS URL or offline TTS model"
@@ -2910,13 +3246,28 @@ class LocalMiniappRuntime {
     }
   }
 
+  /** Starts the miniapp's next queued sentence, once the one it was saying has ended. */
+  private startNextSpeech(packageName: string): void {
+    const queue = this.queuedSpeech.get(packageName)
+    const next = queue?.shift()
+    if (!queue?.length) this.queuedSpeech.delete(packageName)
+    if (!next) return
+    // Owns the speaker from now, so a sentence asked for meanwhile queues behind it.
+    this.speechRuns.set(packageName, next)
+    next.start?.()
+  }
+
+  /** Cuts off the miniapp's speech: the sentence it is saying and every one queued behind it. */
   private cancelSpeech(packageName: string): void {
-    const run = this.speechRuns.get(packageName)
-    if (!run) return
-    run.cancelled = true
+    const runs = [this.speechRuns.get(packageName), ...(this.queuedSpeech.get(packageName) ?? [])]
     this.speechRuns.delete(packageName)
-    if (run.playbackRequestId) audioPlaybackService.cancelPlayback(run.playbackRequestId)
-    run.onCancelled?.()
+    this.queuedSpeech.delete(packageName)
+    for (const run of runs) {
+      if (!run) continue
+      run.cancelled = true
+      if (run.playbackRequestId) audioPlaybackService.cancelPlayback(run.playbackRequestId)
+      run.onCancelled?.()
+    }
   }
 
   private async handleRgbLed(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
@@ -3021,7 +3372,7 @@ class LocalMiniappRuntime {
   private readonly blobStore = new BlobStore({
     sendResult: (packageName, requestId, ok, result, error) =>
       this.sendResult(packageName, requestId, ok, result, error),
-    getUserId: () => cloudClientService.getMentraUserId(),
+    getPartition: (packageName) => resolveMiniappDataPartition(packageName),
   })
 
   /**
@@ -3034,9 +3385,20 @@ class LocalMiniappRuntime {
   )
   private readonly blobRequestQueues = new Map<string, Promise<void>>()
 
+  /** session.system share, download and openUrl; a file URL must name one of the miniapp's own blobs. */
+  private readonly systemActions = new MiniappSystemActions({
+    sendResult: (packageName, requestId, ok, result, error) =>
+      this.sendResult(packageName, requestId, ok, result, error),
+    ownFilesDirectory: (packageName) => this.blobStore.ownFilesDirectory(packageName),
+    isHostLink: (url) => getConfigValues().isHostLink?.(url) === true,
+  })
+
   private readonly simpleStorage = new LocalMiniappStorage({
     backend: localMiniappStorageBackend,
-    getUserId: () => cloudClientService.resolveMentraUserId(),
+    getPartition: async (packageName) => {
+      await cloudClientService.resolveMentraUserId()
+      return resolveMiniappDataPartition(packageName)
+    },
   })
 
   /**
@@ -3566,7 +3928,10 @@ class LocalMiniappRuntime {
 
     // A voice call gets a microphone profile tuned for close-talk speech, so which app may ask for
     // one is a product decision, not a permission a manifest can grant itself.
-    if (useCase === "voice_call" && !VOICE_CALL_PACKAGES.includes(packageName)) {
+    if (
+      useCase === "voice_call" &&
+      !isVoiceCallPackage(packageName, this.connectedApps.get(packageName)?.installedManifest?.variant?.of)
+    ) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.PERMISSION_DENIED,
         message: `${packageName} is not allowed to acquire a voice_call microphone session`,
@@ -3592,7 +3957,9 @@ class LocalMiniappRuntime {
       const message = err instanceof Error ? err.message : "mic acquire error"
       console.warn(`${LOG_TAG}: mic_acquire failed for ${packageName}:`, message)
       this.sendResult(packageName, requestId, false, undefined, {
-        code: message.startsWith(MIC_SOURCE_CONFLICT) ? MiniappErrorCode.MIC_SOURCE_CONFLICT : MiniappErrorCode.INTERNAL,
+        code: message.startsWith(MIC_SOURCE_CONFLICT)
+          ? MiniappErrorCode.MIC_SOURCE_CONFLICT
+          : MiniappErrorCode.INTERNAL,
         message,
       })
     }
@@ -3641,63 +4008,8 @@ class LocalMiniappRuntime {
   }
 
   // ---------------------------------------------------------------------------
-  // System utilities (share, open URL, clipboard, download)
+  // System utilities (share, open URL and download are in MiniappSystemActions)
   // ---------------------------------------------------------------------------
-
-  private async handleShare(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
-    const {text, title, base64, mimeType, filename, url} = payload as {
-      text?: string
-      title?: string
-      base64?: string
-      mimeType?: string
-      filename?: string
-      url?: string
-    }
-    try {
-      if (base64) {
-        // File share via base64 — write to temp file then share
-        const tempFile = new File(Paths.cache, filename || "shared_file")
-        tempFile.write(base64, {encoding: "base64"})
-        await Share.open({
-          url: tempFile.uri,
-          type: mimeType || "application/octet-stream",
-          filename: filename,
-          title: title,
-        })
-      } else if (url) {
-        await Share.open({url, title, message: text})
-      } else {
-        await Share.open({message: text || "", title})
-      }
-      this.sendResult(packageName, requestId, true, {success: true})
-    } catch (error: any) {
-      // react-native-share throws when user dismisses the share sheet
-      if (error?.message?.includes("User did not share")) {
-        this.sendResult(packageName, requestId, true, {success: false, cancelled: true})
-      } else {
-        console.error(`${LOG_TAG}: share error:`, error)
-        this.sendResult(packageName, requestId, true, {success: false})
-      }
-    }
-  }
-
-  private async handleOpenUrl(packageName: string, payload: Record<string, unknown>): Promise<void> {
-    const url = payload.url as string | undefined
-    if (!url || typeof url !== "string") {
-      console.warn(`${LOG_TAG}: open_url missing url`)
-      return
-    }
-    // Block dangerous schemes
-    if (url.startsWith("javascript:") || url.startsWith("file:")) {
-      console.warn(`${LOG_TAG}: open_url blocked dangerous scheme: ${url}`)
-      return
-    }
-    try {
-      await Linking.openURL(url)
-    } catch (error) {
-      console.error(`${LOG_TAG}: open_url error:`, error)
-    }
-  }
 
   private async handleCopyClipboard(
     packageName: string,
@@ -3718,46 +4030,6 @@ class LocalMiniappRuntime {
         code: MiniappErrorCode.INTERNAL,
         message: error?.message || "Clipboard error",
       })
-    }
-  }
-
-  private async handleDownload(
-    packageName: string,
-    payload: Record<string, unknown>,
-    requestId?: string,
-  ): Promise<void> {
-    const {base64, url, mimeType, filename} = payload as {
-      base64?: string
-      url?: string
-      mimeType?: string
-      filename?: string
-    }
-    const name = filename || "download"
-    try {
-      let file: File
-      if (base64) {
-        file = new File(Paths.cache, name)
-        file.write(base64, {encoding: "base64"})
-      } else if (url) {
-        file = await File.downloadFileAsync(url, new File(Paths.cache, name), {idempotent: true})
-      } else {
-        console.warn(`${LOG_TAG}: download missing base64 or url`)
-        return
-      }
-      // Open share sheet so user can choose where to save
-      await Share.open({
-        url: file.uri,
-        type: mimeType || "application/octet-stream",
-        filename: name,
-      })
-      this.sendResult(packageName, requestId, true, {success: true})
-    } catch (error: any) {
-      if (error?.message?.includes("User did not share")) {
-        this.sendResult(packageName, requestId, true, {success: true, cancelled: true})
-      } else {
-        console.error(`${LOG_TAG}: download error:`, error)
-        this.sendResult(packageName, requestId, true, {success: false})
-      }
     }
   }
 
@@ -3814,49 +4086,269 @@ class LocalMiniappRuntime {
     return false
   }
 
-  private async handlePhoto(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
-    // Manifest CAMERA permission gate.
-    const app = this.connectedApps.get(packageName)
-    const hasCameraPermission = app?.installedManifest?.permissions?.some((p) => p.type === "CAMERA")
-    if (!hasCameraPermission) {
-      logPermissionNotDeclared(packageName, "CAMERA", "to take a photo", `{"type": "CAMERA"}`)
-      this.sendResult(packageName, requestId, false, undefined, {
-        code: MiniappErrorCode.PERMISSION_NOT_DECLARED,
-        message: `CAMERA permission not declared in miniapp.json. Add {"type": "CAMERA"} to the "permissions" array.`,
-        permission: "CAMERA",
-        operation: MiniappRequestType.PHOTO,
-      })
-      return
-    }
-
+  /**
+   * The directory holding `packageName`'s own files (its blobs), as a file:// URI: what its screen's origin serves
+   * under /.mentra/files/. Null while no account is known.
+   */
+  public ownFilesDirectoryUri(packageName: string): string | null {
     try {
-      const result = await phonePhotoCoordinator.takePhoto(packageName, {
-        size: payload.size as "low" | "medium" | "high" | "max" | "small" | "large" | "full" | undefined,
-        mode: payload.mode as "photo" | "text" | undefined,
-        transferMethod: payload.transferMethod as "auto" | "direct" | "ble" | undefined,
-        compress: parsePhotoCompression(payload.compress),
-        sound: payload.sound as boolean | undefined,
-        saveToGallery: payload.saveToGallery as boolean | undefined,
-        exposureTimeNs: payload.exposureTimeNs as number | undefined,
-        iso: payload.iso as number | null | undefined,
-        aeExposureDivisor: payload.aeExposureDivisor as number | undefined,
-        isoCap: payload.isoCap as number | undefined,
-        noiseReduction: payload.noiseReduction as boolean | undefined,
-        edgeEnhancement: payload.edgeEnhancement as boolean | undefined,
-        zsl: payload.zsl as boolean | undefined,
-        mfnr: payload.mfnr as boolean | undefined,
-        ispDigitalGain: payload.ispDigitalGain as number | undefined,
-        ispAnalogGain: payload.ispAnalogGain as string | undefined,
-      })
-      this.sendResult(packageName, requestId, true, result)
-    } catch (err) {
-      this.sendResult(packageName, requestId, false, undefined, {
-        code: (err as {code?: string}).code || MiniappErrorCode.INTERNAL,
-        message: err instanceof Error ? err.message : "Photo request failed",
-        stage: (err as {stage?: string}).stage,
-        transport: (err as {transport?: string}).transport,
-      })
+      return this.blobStore.ownFilesDirectory(packageName).uri
+    } catch {
+      return null
     }
+  }
+
+  /**
+   * Take a photo that stays on the phone and hand it to the miniapp as a cached blob:
+   * it reads the bytes with `session.blob` under `key`, and its screen shows it from `url`.
+   */
+  private async takeLocalPhoto(packageName: string, opts: PhotoOpts): Promise<MiniappPhotoTaken> {
+    return this.keepPhotoForMiniapp(packageName, await phonePhotoCoordinator.takeLocalPhoto(packageName, opts))
+  }
+
+  /**
+   * Hand a photo file on the phone to the miniapp as a cached blob (see takeLocalPhoto), and its
+   * thumbnail as another under `photo/<id>/thumbnail`. The thumbnail goes first: a cached write may
+   * evict older ones to make room, and the photo is the one that must reach the miniapp.
+   */
+  private async keepPhotoForMiniapp(packageName: string, photo: LocalPhotoTaken): Promise<MiniappPhotoTaken> {
+    const key = `photo/${photo.requestId}`
+    try {
+      const thumbnail = photo.thumbnail && this.keepThumbnailForMiniapp(packageName, key, photo.thumbnail)
+      const blob = this.blobStore.storeCachedFile(packageName, key, photo.fileUri, photo.mimeType)
+      // The screen's own origin serves the file.
+      const url = blob.url
+      return {
+        requestId: photo.requestId,
+        key: blob.key,
+        ...(url ? {url} : {}),
+        mimeType: blob.mimeType,
+        size: blob.bytes,
+        ...(thumbnail ? {thumbnail} : {}),
+      }
+    } catch (err) {
+      // The photo was taken but can't reach the miniapp; don't leave it in the cache folder.
+      this.blobStore.discardFile(photo.fileUri)
+      if (photo.thumbnail) this.blobStore.discardFile(photo.thumbnail.fileUri)
+      throw new PhotoError(
+        "PHOTO_STORE_FAILED",
+        `Could not store the photo for the miniapp: ${err instanceof Error ? err.message : String(err)}`,
+        "save",
+      )
+    }
+  }
+
+  /** A photo's thumbnail stored with it; without one (it couldn't be stored) the photo still goes. */
+  private keepThumbnailForMiniapp(
+    packageName: string,
+    photoKey: string,
+    thumbnail: LocalPhotoThumbnail,
+  ): MiniappPhotoThumbnail | undefined {
+    try {
+      const blob = this.blobStore.storeCachedFile(
+        packageName,
+        `${photoKey}/thumbnail`,
+        thumbnail.fileUri,
+        thumbnail.mimeType,
+      )
+      const url = blob.url
+      return {
+        key: blob.key,
+        ...(url ? {url} : {}),
+        width: thumbnail.width,
+        height: thumbnail.height,
+        mimeType: blob.mimeType,
+      }
+    } catch (err) {
+      console.warn(`${LOG_TAG}: could not store the thumbnail of ${photoKey} for ${packageName}`, err)
+      this.blobStore.discardFile(thumbnail.fileUri)
+      return undefined
+    }
+  }
+
+  /** The manifest's CAMERA permission, or an error answer naming the operation. */
+  private cameraPermitted(packageName: string, requestId: string | undefined, operation: string): boolean {
+    const app = this.connectedApps.get(packageName)
+    if (app?.installedManifest?.permissions?.some((p) => p.type === "CAMERA")) return true
+    logPermissionNotDeclared(packageName, "CAMERA", "to take a photo", `{"type": "CAMERA"}`)
+    this.sendResult(packageName, requestId, false, undefined, {
+      code: MiniappErrorCode.PERMISSION_NOT_DECLARED,
+      message: `CAMERA permission not declared in miniapp.json. Add {"type": "CAMERA"} to the "permissions" array.`,
+      permission: "CAMERA",
+      operation,
+    })
+    return false
+  }
+
+  private photoOpts(payload: Record<string, unknown>): PhotoOpts {
+    return {
+      size: payload.size as PhotoOpts["size"],
+      mode: payload.mode as "photo" | "text" | undefined,
+      transferMethod: payload.transferMethod as "auto" | "direct" | "ble" | undefined,
+      compress: parsePhotoCompression(payload.compress),
+      sound: payload.sound as boolean | undefined,
+      saveToGallery: payload.saveToGallery as boolean | undefined,
+      exposureTimeNs: payload.exposureTimeNs as number | undefined,
+      iso: payload.iso as number | null | undefined,
+      aeExposureDivisor: payload.aeExposureDivisor as number | undefined,
+      isoCap: payload.isoCap as number | undefined,
+      noiseReduction: payload.noiseReduction as boolean | undefined,
+      edgeEnhancement: payload.edgeEnhancement as boolean | undefined,
+      zsl: payload.zsl as boolean | undefined,
+      mfnr: payload.mfnr as boolean | undefined,
+      ispDigitalGain: payload.ispDigitalGain as number | undefined,
+      ispAnalogGain: payload.ispAnalogGain as string | undefined,
+      preview: payload.preview === true,
+      // Call pauses its stream to take a full-size photo; a stream frame must not replace it.
+      streamFrame: !acsMeetingService.photoPauseHeld(),
+    }
+  }
+
+  private async handlePhoto(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
+    if (!this.cameraPermitted(packageName, requestId, MiniappRequestType.PHOTO)) return
+    try {
+      const opts = this.photoOpts(payload)
+      // A request for local delivery gets the photo as one of the miniapp's own files and never
+      // touches the cloud. Miniapps built before local delivery don't ask, and keep the cloud URL.
+      const result =
+        payload.delivery === "local"
+          ? await this.takeLocalPhoto(packageName, opts)
+          : await phonePhotoCoordinator.takePhoto(packageName, opts)
+      this.sendResult(packageName, requestId, true, result)
+      // The photo reached the miniapp. A call with no request ID has nobody to answer, so nothing was delivered.
+      if (requestId) fleetEvents.photo({operationId: result.requestId, stage: "delivered"})
+    } catch (err) {
+      this.sendPhotoError(packageName, requestId, err, "Photo request failed")
+    }
+  }
+
+  /** `camera.capture()`: start a capture, answer one of its stages, or release it. */
+  private async handlePhotoCapture(
+    packageName: string,
+    type: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const photoId = typeof payload.photoId === "string" ? payload.photoId : ""
+    try {
+      if (type === MiniappRequestType.PHOTO_CAPTURE) {
+        if (!this.cameraPermitted(packageName, requestId, type)) return
+        phonePhotoCoordinator.capturePhoto(packageName, this.photoOpts(payload), photoId || undefined)
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      const capture = phonePhotoCoordinator.capture(packageName, photoId)
+      if (type === MiniappRequestType.PHOTO_RELEASE) {
+        await capture.release()
+        this.sendResult(packageName, requestId, true)
+      } else if (payload.stage === "captured") {
+        this.sendResult(packageName, requestId, true, await capture.captured)
+      } else if (payload.stage === "preview") {
+        this.sendResult(packageName, requestId, true, await capture.preview)
+      } else {
+        this.sendResult(packageName, requestId, true, await this.keepPhotoForMiniapp(packageName, await capture.photo()))
+        if (requestId) fleetEvents.photo({operationId: photoId, stage: "delivered"})
+      }
+    } catch (err) {
+      this.sendPhotoError(packageName, requestId, err, "Photo capture failed")
+    }
+  }
+
+  /**
+   * `camera.open()`: the Bluetooth SDK's camera session over this miniapp's captures. From open to
+   * close the session holds the glasses fast link and the warm camera; every photo (`capture`, queued
+   * or not) goes through it as an ordinary capture by photo ID, and `ready` paces photos taken back to back.
+   * The miniapp closing closes its sessions and gives the link back.
+   */
+  private async handleCameraSession(
+    packageName: string,
+    type: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const cameraId = typeof payload.cameraId === "string" ? payload.cameraId : ""
+    const sessions = this.cameraSessions.get(packageName) ?? new Map<string, MiniappCameraSession>()
+    try {
+      if (type === MiniappRequestType.CAMERA_OPEN) {
+        if (!this.cameraPermitted(packageName, requestId, type)) return
+        if (!cameraId) throw new Error("A camera session needs a cameraId")
+        // One open camera per miniapp: the camera's warm-up, like the camera itself, is the miniapp's one.
+        if (sessions.size > 0) throw new Error("The camera is already open: close it before opening it again")
+        const defaults = this.photoOpts(payload)
+        const camera = openCameraSession(
+          (options: PhotoOpts & {photoId?: string}, released) =>
+            phonePhotoCoordinator.capturePhoto(packageName, options, options.photoId, released),
+          defaults as PhotoOpts & {photoId?: string},
+          `miniapp ${packageName}`,
+          async () => {
+            const warmUpId = `camera-${cameraId}`
+            await phonePhotoCoordinator.holdWarmUp(packageName, warmUpId, {
+              size: defaults.size,
+              mode: defaults.mode,
+              exposureTimeNs: defaults.exposureTimeNs,
+              zsl: defaults.zsl,
+              mfnr: defaults.mfnr,
+              streamFrame: defaults.streamFrame,
+            })
+            return {release: () => phonePhotoCoordinator.releaseWarmUp(packageName, warmUpId)}
+          },
+        )
+        sessions.set(cameraId, {camera})
+        this.cameraSessions.set(packageName, sessions)
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      const entry = sessions.get(cameraId)
+      if (type === MiniappRequestType.CAMERA_CLOSE) {
+        sessions.delete(cameraId)
+        await entry?.camera.close()
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      if (!entry) throw new Error(`No camera session ${cameraId}`)
+      if (type === MiniappRequestType.CAMERA_SESSION_READY) {
+        await entry.camera.ready()
+        this.sendResult(packageName, requestId, true)
+        return
+      }
+      const photoId = typeof payload.photoId === "string" ? payload.photoId : undefined
+      await entry.camera.capture({
+        ...this.photoOverrides(payload),
+        ...(payload.queue === true ? {queue: true} : {}),
+        photoId,
+      })
+      this.sendResult(packageName, requestId, true)
+    } catch (err) {
+      this.sendPhotoError(packageName, requestId, err, "Camera session failed")
+    }
+  }
+
+  /** A camera session photo's own options: only those it sets, over the session's. */
+  private photoOverrides(payload: Record<string, unknown>): Partial<PhotoOpts> {
+    const opts = this.photoOpts(payload)
+    const overrides: Partial<PhotoOpts> = {}
+    for (const key of Object.keys(opts) as Array<keyof PhotoOpts>) {
+      // `preview` and the stream-frame rule belong to the session.
+      if (key === "preview" || key === "streamFrame") continue
+      if (payload[key] !== undefined) (overrides as Record<string, unknown>)[key] = opts[key]
+    }
+    return overrides
+  }
+
+  /** A miniapp closed: its camera sessions stop taking photos and give the link back once their photos are released. */
+  private closeCameraSessions(packageName: string): void {
+    const sessions = this.cameraSessions.get(packageName)
+    this.cameraSessions.delete(packageName)
+    for (const {camera} of sessions?.values() ?? []) void camera.close()
+  }
+
+  private sendPhotoError(packageName: string, requestId: string | undefined, err: unknown, fallback: string) {
+    this.sendResult(packageName, requestId, false, undefined, {
+      code: (err as {code?: string}).code || MiniappErrorCode.INTERNAL,
+      message: err instanceof Error ? err.message : fallback,
+      stage: (err as {stage?: string}).stage,
+      transport: (err as {transport?: string}).transport,
+    })
   }
 
   private async handleCameraWarmUp(
@@ -3879,13 +4371,27 @@ class LocalMiniappRuntime {
     }
 
     try {
+      // A current Miniapp SDK holds its warm-up until it releases it; a 3.4 one asks for a duration.
+      if (payload.hold === true && typeof payload.warmUpId === "string") {
+        await phonePhotoCoordinator.holdWarmUp(packageName, payload.warmUpId, {
+          size: payload.size as PhotoOpts["size"],
+          mode: payload.mode as "photo" | "text" | undefined,
+          exposureTimeNs: payload.exposureTimeNs as number | undefined,
+          zsl: payload.zsl as boolean | undefined,
+          mfnr: payload.mfnr as boolean | undefined,
+          streamFrame: !acsMeetingService.photoPauseHeld(),
+        })
+        this.sendResult(packageName, requestId, true)
+        return
+      }
       await phonePhotoCoordinator.warmUpCamera(packageName, {
-        size: payload.size as "low" | "medium" | "high" | "max" | undefined,
+        size: payload.size as PhotoOpts["size"],
         mode: payload.mode as "photo" | "text" | undefined,
         exposureTimeNs: payload.exposureTimeNs as number | undefined,
         durationMs: payload.durationMs as number | undefined,
         zsl: payload.zsl as boolean | undefined,
         mfnr: payload.mfnr as boolean | undefined,
+        streamFrame: !acsMeetingService.photoPauseHeld(),
       })
       this.sendResult(packageName, requestId, true)
     } catch (err) {
@@ -4065,6 +4571,7 @@ class LocalMiniappRuntime {
         sound: payload.sound as boolean | undefined,
         ingest: payload.ingest as "srt" | "whip" | "rtmp" | undefined,
         captureAudio: normalizeCaptureAudio(payload.captureAudio),
+        ...(payload.videoPassthrough === true && Platform.OS === "android" ? {videoPassthrough: true} : {}),
       })
       this.sendResult(packageName, requestId, true, result)
     } catch (err) {
@@ -4087,7 +4594,9 @@ class LocalMiniappRuntime {
 
   /** True when the installed manifest of a connected miniapp declares `permission`. */
   public hasManifestPermission(packageName: string, permission: string): boolean {
-    return this.connectedApps.get(packageName)?.installedManifest?.permissions?.some((p) => p.type === permission) ?? false
+    return (
+      this.connectedApps.get(packageName)?.installedManifest?.permissions?.some((p) => p.type === permission) ?? false
+    )
   }
 
   /**
@@ -4280,7 +4789,8 @@ class LocalMiniappRuntime {
     // Other joiners are not required to: without a session the BLE LC3 uplink is simply not
     // selected and the audio rides the WHIP capture path, exactly as it did before.
     const glassesSession = micSessionManager.hasGlassesSession(packageName)
-    if (VOICE_CALL_PACKAGES.includes(packageName) && !glassesSession) {
+    const voiceCall = isVoiceCallPackage(packageName, this.connectedApps.get(packageName)?.installedManifest?.variant?.of)
+    if (voiceCall && !glassesSession) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.MIC_SESSION_REQUIRED,
         message: "acquire a glasses microphone session before joining a meeting",
@@ -4408,8 +4918,7 @@ class LocalMiniappRuntime {
    * Everything is hung off one [SoftapAttempt] registered before the first `await`, because the
    * cancellable part of this starts immediately and the transport only exists halfway through.
    * The attempt is also what `meeting.leave` unwinds: leaving only the ACS call would strand the
-   * glasses publishing into a listener nobody reads, the phone on a hotspot it no longer needs,
-   * and this process pinned to cellular.
+   * glasses publishing into a listener nobody reads, and the phone on a link it no longer needs.
    */
   private async joinSoftapMeeting(
     packageName: string,
@@ -4445,8 +4954,8 @@ class LocalMiniappRuntime {
         reason: error instanceof Error ? error.message : String(error),
         attemptAgeMs: Date.now() - attempt.startedAt,
       })
-      // Unwind whatever the attempt reached — including the preflight-owned agent and cellular
-      // pin, which the transport never sees — before the failure surfaces.
+      // Unwind whatever the attempt reached — including the preflight-owned agent, which the
+      // transport never sees — before the failure surfaces.
       await this.retireSoftapAttempt({attempt}).catch(() => undefined)
       throw error
     }
@@ -4472,7 +4981,7 @@ class LocalMiniappRuntime {
         elapsedMs: 0,
         mediaGeneration: 0,
       },
-      scopedLostUnsub: null,
+      linkLostUnsub: null,
       recovery: null,
       recoveryActive: false,
       recoveryDeadlineAt: null,
@@ -4567,7 +5076,7 @@ class LocalMiniappRuntime {
   /**
    * Narrates preflight work on the first row while it is still pending.
    *
-   * Permissions, mobile data, and the ACS sign-in take most of a minute between them and happen
+   * Permissions and the ACS sign-in take most of a minute between them and happen
    * before the transport exists, so without this the wearer watches five pending rows and
    * concludes the app has hung. No new step and no protocol change: it is the `hotspot` row's
    * detail, which the connecting screen renders as its one sub-line until step 1 starts.
@@ -4622,7 +5131,6 @@ class LocalMiniappRuntime {
       softapTraceFailure("softap_join_refused", {packageName, reason: cleanupError})
       throw new Error("Previous call cleanup has not finished yet. Please try joining again.")
     }
-    attempt.releaseHotspot = acquireGlassesHotspot()
     attempt.ownsResources = true
     this.narrateSoftapPreflight(attempt, "Checking the Nearby devices permission…")
     const permissionStartedAt = Date.now()
@@ -4653,12 +5161,16 @@ class LocalMiniappRuntime {
         awaitFirstFrame: (_report, options) => acsMeetingService.waitForFirstFrame(SOFTAP_FIRST_FRAME_MS, options),
         waitUntilLive: (timeoutMs) => acsMeetingService.waitUntilMediaLive(timeoutMs),
         subsystems: {
-          setHotspotState: async (enabled) => {
-            const status = await this.setGlassesHotspotState(enabled)
-            if (status.state === "enabled") {
-              return {state: status.state, ssid: status.ssid, password: status.password, localIp: status.localIp}
-            }
-            return {state: status.state}
+          holdWifi: async (report, signal) => {
+            // Native SoftAP trace lines carry this call's trace id.
+            await acsMeetingService.beginTrace()
+            const hold = await holdGlassesWifi({consumer: "mentra-call", purpose: "incoming-server", report, signal})
+            attempt.linkLostUnsub?.()
+            attempt.linkLostUnsub = hold.onChange((event) => {
+              if (event.type !== "lost") return
+              this.onSoftapLinkLost(attempt, {code: "SOFTAP_NETWORK_LOST", message: event.reason})
+            })
+            return hold
           },
           isWifiEnabled: async () => {
             // A host that cannot answer reports "on" so the preflight stands aside; the native
@@ -4666,16 +5178,11 @@ class LocalMiniappRuntime {
             const enabled = await acsMeetingService.isWifiEnabled()
             return enabled ?? true
           },
-          joinScopedNetwork: (ssid, passphrase, gateway, report) =>
-            acsMeetingService.joinScopedNetwork(ssid, passphrase, gateway, report),
-          leaveScopedNetwork: () => acsMeetingService.leaveScopedNetwork(),
-          cancelScopedNetworkJoin: () => acsMeetingService.cancelScopedNetworkJoin(),
           probeGateway: async () => {
             const verdict = await acsMeetingService.probeScopedGateway()
             // No native probe means no verdict, and the orchestrator must not read that as "down".
             return verdict ?? {reachable: true, detail: "probe unsupported on this host"}
           },
-          awaitValidatedDefaultNetwork: () => acsMeetingService.awaitValidatedDefaultNetwork(),
           onGlassesStreamStatus: (listener) => {
             const sub = BluetoothSdk.addListener("stream_status", (event) => {
               // The glasses narrate over BLE, which is slow enough that a status from the previous
@@ -4734,41 +5241,9 @@ class LocalMiniappRuntime {
       },
     })
     attempt.transport = transport
-    // A hotspot that vanishes mid-call is a real failure and a normal teardown is not, so both
-    // guards are checked: the attempt must still be the current one (a stale event from a finished
-    // call must never touch the next one) and it must not already be terminating. The unsubscribe
-    // lives on the attempt, so retiring attempt N cannot clear attempt N+1's listener. Teardown
-    // itself is left to the miniapp's terminal path, which calls `meeting.leave` — one owner.
-    attempt.scopedLostUnsub = acsMeetingService.onScopedNetworkLost((error) => {
-      if (this.softapAttempt !== attempt || attempt.cancelled) {
-        console.log("[LocalMiniappRuntime] scoped loss for a superseded SoftAP call; ignoring", error)
-        softapTrace("softap_scoped_loss_dropped", {
-          attempt: attempt.id,
-          code: error.code,
-          cause: attempt.cancelled ? "retired" : "superseded",
-          current: this.softapAttempt?.id ?? "none",
-        })
-        return
-      }
-      if (transport.isTerminating()) {
-        console.log("[LocalMiniappRuntime] scoped loss during teardown; expected", error)
-        softapTrace("softap_scoped_loss_dropped", {attempt: attempt.id, code: error.code, cause: "terminating"})
-        return
-      }
-      console.warn("[LocalMiniappRuntime] SoftAP hotspot lost mid-call", error)
-      softapTraceFailure("softap_scoped_loss_reported", {
-        attempt: attempt.id,
-        code: error.code,
-        reason: error.message,
-        attemptAgeMs: Date.now() - attempt.startedAt,
-      })
-      this.beginSoftapRecovery(attempt, transport, error)
-    })
-
     // Sign in on the phone's current internet *before* the glasses hotspot takes DNS. On device,
     // createCallAgent after the scoped join timed out at 20s and only finished once SoftAP was
-    // released. It also waits for validated mobile data, which is why the wearer is told one
-    // honest thing about the whole window rather than nothing at all.
+    // released. The wearer is told one honest thing about the whole window rather than nothing.
     this.narrateSoftapPreflight(attempt, "Signing in to Teams…")
     const prepareStartedAt = Date.now()
     softapTrace("softap_prepare_agent_begin", {attempt: attempt.id})
@@ -4804,6 +5279,39 @@ class LocalMiniappRuntime {
       attemptAgeMs: Date.now() - attempt.startedAt,
     })
     return state
+  }
+
+  /**
+   * The glasses Wi-Fi link went down mid-call. A real failure, unlike a normal teardown, so both
+   * guards are checked: the attempt must still be the current one (a stale event from a finished
+   * call must never touch the next one) and it must not already be terminating.
+   */
+  private onSoftapLinkLost(attempt: SoftapAttempt, error: {code: string; message: string}): void {
+    const transport = attempt.transport
+    if (!transport) return
+    if (this.softapAttempt !== attempt || attempt.cancelled) {
+      console.log("[LocalMiniappRuntime] scoped loss for a superseded SoftAP call; ignoring", error)
+      softapTrace("softap_scoped_loss_dropped", {
+        attempt: attempt.id,
+        code: error.code,
+        cause: attempt.cancelled ? "retired" : "superseded",
+        current: this.softapAttempt?.id ?? "none",
+      })
+      return
+    }
+    if (transport.isTerminating()) {
+      console.log("[LocalMiniappRuntime] scoped loss during teardown; expected", error)
+      softapTrace("softap_scoped_loss_dropped", {attempt: attempt.id, code: error.code, cause: "terminating"})
+      return
+    }
+    console.warn("[LocalMiniappRuntime] SoftAP hotspot lost mid-call", error)
+    softapTraceFailure("softap_scoped_loss_reported", {
+      attempt: attempt.id,
+      code: error.code,
+      reason: error.message,
+      attemptAgeMs: Date.now() - attempt.startedAt,
+    })
+    this.beginSoftapRecovery(attempt, transport, error)
   }
 
   /**
@@ -5038,9 +5546,8 @@ class LocalMiniappRuntime {
    * Releases everything one attempt could own, in the reverse of the order it was taken.
    *
    * The scoped network and the ACS agent are released unconditionally, not only when the transport
-   * built them: `prepareAgent` signs in and pins this whole process to cellular *before* the
-   * transport exists, so a Cancel during sign-in would otherwise leave both behind. Both releases
-   * are idempotent.
+   * built them: `prepareAgent` signs in *before* the transport exists, so a Cancel during sign-in
+   * would otherwise leave the agent behind. Both releases are idempotent.
    *
    * Failures are collected rather than swallowed. Reporting a clean teardown that did not happen
    * is what lets the next call start on leaked state.
@@ -5049,9 +5556,9 @@ class LocalMiniappRuntime {
     // A cancelled reservation waiting behind another call never acquired any shared resources.
     // Its cleanup must not release the preceding call's native agent or network.
     if (!attempt.ownsResources) return
-    // Terminal intent before the first release, so the scoped network we are about to drop cannot
-    // be reported as a hotspot that walked away.
-    acsMeetingService.beginScopedTeardown()
+    // Stop listening before the first release: the link we are about to give back is not a loss.
+    attempt.linkLostUnsub?.()
+    attempt.linkLostUnsub = null
     const failures: string[] = []
     let endFailure: unknown = null
     const teardownStartedAt = Date.now()
@@ -5107,44 +5614,6 @@ class LocalMiniappRuntime {
         })
       }
     }
-    const scopedFailure = await releaseStep("leaveScopedNetwork", () => acsMeetingService.leaveScopedNetwork())
-    if (scopedFailure) {
-      failures.push(
-        `leaveScopedNetwork: ${scopedFailure instanceof Error ? scopedFailure.message : String(scopedFailure)}`,
-      )
-    }
-    // Stay pinned across this wait. Unpinning onto a leftover glasses AP is what made the next
-    // Start Call's `teams:create` return `Request failed (503)` — Cloudflare, no internet, not a
-    // Teams configuration problem.
-    const defaultNetworkStartedAt = Date.now()
-    let defaultNetworkOk = false
-    try {
-      const network = await acsMeetingService.awaitDefaultNetworkAfterHotspot()
-      defaultNetworkOk = true
-      softapTrace("softap_teardown_step", {
-        attempt: attempt.id,
-        step: "awaitValidatedDefaultNetwork",
-        outcome: "ok",
-        durationMs: Date.now() - defaultNetworkStartedAt,
-        // Null is "this host cannot tell", which is a different fact from an unusable route, and
-        // the cellular pin is dropped on the strength of this answer.
-        network: network?.detail ?? "unknown",
-        usable: network?.usable ?? "unknown",
-      })
-    } catch (error) {
-      console.warn("[LocalMiniappRuntime] default network after SoftAP teardown is unverified", {
-        attempt: attempt.id,
-        error: error instanceof Error ? error.message : String(error),
-      })
-      softapTraceFailure("softap_teardown_step", {
-        attempt: attempt.id,
-        step: "awaitValidatedDefaultNetwork",
-        outcome: "failed",
-        durationMs: Date.now() - defaultNetworkStartedAt,
-        reason: error instanceof Error ? error.message : String(error),
-      })
-    }
-    const defaultNetworkMs = Date.now() - defaultNetworkStartedAt
     const acsLeaveStartedAt = Date.now()
     let acsLeaveOk = false
     try {
@@ -5175,18 +5644,9 @@ class LocalMiniappRuntime {
       })
       failures.push(`ACS leave: ${error instanceof Error ? error.message : String(error)}`)
     }
-    const hadScopedLostListener = Boolean(attempt.scopedLostUnsub)
-    attempt.scopedLostUnsub?.()
-    attempt.scopedLostUnsub = null
-    softapTrace("softap_teardown_step", {
-      attempt: attempt.id,
-      step: "scopedLostListener",
-      outcome: hadScopedLostListener ? "ok" : "not taken",
-    })
     failures.push(
       ...(await this.settleSoftapTeardown(attempt, {
         acsLeave: {ok: acsLeaveOk, durationMs: Date.now() - acsLeaveStartedAt},
-        defaultNetwork: {ok: defaultNetworkOk, durationMs: defaultNetworkMs},
       })),
     )
     if (failures.length > 0) {
@@ -5202,61 +5662,26 @@ class LocalMiniappRuntime {
       failures: failures.join("; "),
       endRefused: Boolean(endFailure),
     })
-    attempt.releaseHotspot?.()
-    attempt.releaseHotspot = undefined
     if (endFailure) throw endFailure
   }
 
   /**
-   * Send one hotspot command, re-sending it once if a session refresh cancelled it.
+   * The last gate, and the point where a timeout stops being treated as consent.
    *
-   * The retry lives inside the unit chained onto [glassesHotspotCommand] rather than around it,
-   * which is what holds the invariant: one logical hotspot operation issues at most two native
-   * commands, and no later operation runs between them. A retry outside the queue would let an
-   * `on` land between the two halves of an `off` and leave the glasses in the opposite state.
+   * Before the next call may start, this device is out of the ACS call, the WHIP listener's port
+   * is released, and the phone has a validated default route again. The first and last already
+   * ran; this waits for the port, which produced the stop-then-start failure when the listener was
+   * still inside its 3s tombstone. The glasses hotspot is the glasses Wi-Fi service's, released
+   * with the call's hold.
    *
-   * Re-sending is free because ASG compares against current state first and answers a same-state
-   * command with its current status instead of cycling the AP.
-   */
-  private setGlassesHotspotState(enabled: boolean) {
-    const send = async () => {
-      try {
-        return await BluetoothSdk.setHotspotState(enabled)
-      } catch (error) {
-        const code = (error as {code?: string} | null | undefined)?.code
-        if (!code || !HOTSPOT_SESSION_REFRESH_CODES.has(code)) throw error
-        softapTrace("softap_hotspot_session_retry", {enabled, code})
-        await new Promise<void>((resolve) => setTimeout(resolve, HOTSPOT_SESSION_RETRY_DELAY_MS))
-        return await BluetoothSdk.setHotspotState(enabled)
-      }
-    }
-    const run = this.glassesHotspotCommand.then(send, send)
-    this.glassesHotspotCommand = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    return run
-  }
-
-  /**
-   * The last two gates, and the point where a timeout stops being treated as consent.
-   *
-   * Four things have to be true before the next call may start: this device is out of the ACS
-   * call, the WHIP listener's port is released, the glasses have acknowledged their hotspot off,
-   * and the phone has a validated default route again. The first and last already ran; this adds
-   * the two that were never waited for at all, and the ones that produced the stop-then-start
-   * failure — the listener was still inside its 3s tombstone and the glasses AP was still up.
-   *
-   * A bound that expires is not success. It means the resource is still held by a call nobody is
-   * in any more, so it is taken by force and re-verified. An ingest port that is still held
-   * refuses the next join. A glasses hotspot that missed its off-ack does not — the next join
-   * wants the AP up and will raise it again.
+   * A bound that expires is not success: the port is still held by a call nobody is in any more,
+   * so it is taken by force and re-verified, and a port still held refuses the next join.
    *
    * @returns failures to record; a non-empty list refuses the next join.
    */
   private async settleSoftapTeardown(
     attempt: SoftapAttempt,
-    earlier: {acsLeave: {ok: boolean; durationMs: number}; defaultNetwork: {ok: boolean; durationMs: number}},
+    earlier: {acsLeave: {ok: boolean; durationMs: number}},
   ): Promise<string[]> {
     const ingestStartedAt = Date.now()
     let ingestClosed = false
@@ -5270,91 +5695,24 @@ class LocalMiniappRuntime {
         reason: error instanceof Error ? error.message : String(error),
       })
     }
-    const ingestMs = Date.now() - ingestStartedAt
-
-    const hotspotStartedAt = Date.now()
-    let hotspotOff = false
-    let hotspotReason = ""
-    try {
-      // Idempotent by design — the command asks for "disabled" rather than toggling — so sending
-      // it again after the transport's own stop costs nothing and is the only way to get an ack
-      // that is bound to a deadline we chose.
-      const status = await withTimeout(
-        this.setGlassesHotspotState(false),
-        SOFTAP_HOTSPOT_OFF_ACK_MS,
-        "hotspot_off_ack_timeout",
-      )
-      hotspotOff = status.state === "disabled"
-      hotspotReason = status.state
-    } catch (error) {
-      hotspotReason = error instanceof Error ? error.message : String(error)
-    }
-    const hotspotMs = Date.now() - hotspotStartedAt
-
     softapTrace("softap_teardown_settled", {
       attempt: attempt.id,
       acsLeaveMs: earlier.acsLeave.durationMs,
       acsLeaveOk: earlier.acsLeave.ok,
-      ingestClosedMs: ingestMs,
+      ingestClosedMs: Date.now() - ingestStartedAt,
       ingestClosed,
-      hotspotOffMs: hotspotMs,
-      hotspotOff,
-      hotspotDetail: hotspotReason,
-      defaultNetworkMs: earlier.defaultNetwork.durationMs,
-      defaultNetworkOk: earlier.defaultNetwork.ok,
     })
-
-    if (ingestClosed && hotspotOff) return []
-    return this.forceSoftapCleanup(attempt, {ingestClosed, hotspotOff, hotspotReason})
-  }
-
-  /**
-   * Take back what the bounded waits could not confirm was released.
-   *
-   * Runs only after a gate timed out, and re-verifies rather than assuming: the whole reason the
-   * barrier exists is that "it has probably finished by now" is what broke restarts.
-   */
-  private async forceSoftapCleanup(
-    attempt: SoftapAttempt,
-    gates: {ingestClosed: boolean; hotspotOff: boolean; hotspotReason: string},
-  ): Promise<string[]> {
+    if (ingestClosed) return []
+    softapTraceFailure("softap_teardown_forced", {attempt: attempt.id, ingestClosed})
     const failures: string[] = []
-    softapTraceFailure("softap_teardown_forced", {
-      attempt: attempt.id,
-      ingestClosed: gates.ingestClosed,
-      hotspotOff: gates.hotspotOff,
-      hotspotDetail: gates.hotspotReason,
-    })
-    if (!gates.ingestClosed) {
-      try {
-        await acsMeetingService.forceCloseIngest()
-        // Re-asked, not assumed: `forceCloseIngest` skips the tombstone, so the latch should be
-        // open immediately. A short bound here is enough and a failure is real.
-        const closed = await acsMeetingService.awaitIngestClosed(SOFTAP_FORCED_VERIFY_MS)
-        if (!closed) failures.push("the video receiver did not release its port")
-      } catch (error) {
-        failures.push(`forced ingest close: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-    if (!gates.hotspotOff) {
-      try {
-        const status = await withTimeout(
-          this.setGlassesHotspotState(false),
-          SOFTAP_HOTSPOT_OFF_ACK_MS,
-          "hotspot_off_ack_timeout",
-        )
-        if (status.state !== "disabled") {
-          console.warn("[LocalMiniappRuntime] glasses hotspot still reported after disable; next join will raise it", {
-            attempt: attempt.id,
-            state: status.state,
-          })
-        }
-      } catch (error) {
-        console.warn("[LocalMiniappRuntime] glasses hotspot off ack missed; next join will raise it", {
-          attempt: attempt.id,
-          reason: error instanceof Error ? error.message : String(error),
-        })
-      }
+    try {
+      await acsMeetingService.forceCloseIngest()
+      // Re-asked, not assumed: `forceCloseIngest` skips the tombstone, so the latch should be
+      // open immediately. A short bound here is enough and a failure is real.
+      const closed = await acsMeetingService.awaitIngestClosed(SOFTAP_FORCED_VERIFY_MS)
+      if (!closed) failures.push("the video receiver did not release its port")
+    } catch (error) {
+      failures.push(`forced ingest close: ${error instanceof Error ? error.message : String(error)}`)
     }
     softapTrace("softap_teardown_forced_done", {
       attempt: attempt.id,
@@ -5373,8 +5731,8 @@ class LocalMiniappRuntime {
       attempt: this.softapAttempt?.id ?? "none",
     })
     try {
-      // A SoftAP call owns the hotspot, the scoped network, and the cellular pin as well as the
-      // ACS call, and retiring the attempt releases all of them. Returning before that finishes is
+      // A SoftAP call holds the glasses Wi-Fi link as well as the ACS call, and retiring the
+      // attempt releases both. Returning before that finishes is
       // what let the next Start race this teardown.
       if (this.softapAttempt) {
         await this.retireSoftapAttempt()
@@ -5544,7 +5902,7 @@ class LocalMiniappRuntime {
     requestId?: string,
   ): Promise<void> {
     const videoSource = payload.videoSource as {type?: string; url?: string} | undefined
-    const whepUrl = videoSource?.type === "whep" ? videoSource.url ?? "" : ""
+    const whepUrl = videoSource?.type === "whep" ? (videoSource.url ?? "") : ""
     if (!whepUrl) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.INVALID_ARGUMENT,
@@ -5906,7 +6264,7 @@ class LocalMiniappRuntime {
     console.log(`${LOG_TAG}: subscribe(${packageName}, [${streams.join(", ")}])`)
 
     // Check microphone permission for mic-requiring streams
-    const micStreams = ["transcription", "translation", "audio_chunk", "vad"]
+    const micStreams = ["transcription", "translation", "audio_chunk", "vad", "wake_word"]
     const needsMic = streams.some((s: string) => micStreams.some((m) => s.startsWith(m) || s === m))
     if (needsMic) {
       const hasMicPermission = app.installedManifest?.permissions?.some((p) => p.type === "MICROPHONE")
@@ -5918,15 +6276,11 @@ class LocalMiniappRuntime {
     // Add new subscriptions
     const previousSubscriptions = app.subscriptions
     app.subscriptions = new Set(streams)
-    app.forceLocalTranscriptionStreams.clear()
-    app.cloudTranscriptionStreams = new Set(streams.filter((stream) => stream.startsWith("transcription:")))
-    app.transcriptionListeners ??= new TranscriptionSubscriptions()
-    app.transcriptionListeners.replace([...app.cloudTranscriptionStreams].map((stream) => ({
-      id: `legacy:${stream}`, stream, legacy: true,
-    })), cloudClientService.getAudioPosition())
-    app.forceLocalTranslationStreams.clear()
-    app.cloudTranslationStreams = new Set(streams.filter((stream) => stream.startsWith("translation:")))
-    app.transcriptionEngines.clear()
+    app.transcriptionListeners.replace(
+      transcriptionRegistrations(undefined, streams, new Map()),
+      cloudClientService.getAudioPosition(),
+    )
+    app.translationListeners = translationRegistrations(undefined, streams)
     this.replaceStreamSubscribers(packageName, previousSubscriptions, app.subscriptions)
 
     this.recomputeMicRequirements()
@@ -5953,9 +6307,14 @@ class LocalMiniappRuntime {
     let anyLc3 = false
     for (const [stream, subscribers] of this.streamSubscribers) {
       if (subscribers.size === 0) continue
-      if (stream === "audio_chunk") anyPcm = true
-      if (stream.startsWith("transcription:") || stream.startsWith("translation:") || stream === "vad") anyLc3 = true
+      // The wake word and voice activity run natively on phone-side PCM.
+      if (stream === "audio_chunk" || stream === "wake_word" || stream === "vad") anyPcm = true
+      if (stream.startsWith("transcription:") || stream.startsWith("translation:")) anyLc3 = true
     }
+    wakeWordService.setSubscribed(this.hasStreamSubscribers("wake_word"), (event) =>
+      this.forwardEvent("wake_word", event),
+    )
+    speechActivityService.setEnabled(this.hasStreamSubscribers("vad"))
     micStateCoordinator.setLocalRequirements({
       pcm: anyPcm,
       lc3: anyLc3,
@@ -5971,92 +6330,238 @@ class LocalMiniappRuntime {
    * are NOT sent — they come from the Bluetooth SDK, not from cloud.
    */
   private updateCloudSubscriptions(): void {
-    const cloudStreams = new Set<string>()
-    const localTranslationStreams = new Set<string>()
-    let transcriptionLang: string | null = null
-    let forceLocalTranscriptionLang: string | null = null
-    let hasForceLocalTranscription = false
-    const transcriptionRequests: {key: string; packageName: string; stream: string; language: string; engine: TranscriptionEngine}[] =
-      []
-    for (const [stream, subscribers] of this.streamSubscribers) {
-      if (subscribers.size === 0) continue
-      // Only transcription / translation need cloud delivery. Location and
-      // notifications are sourced natively on the phone — no cloud hop.
-      if (stream.startsWith("translation:")) {
-        const routes = summarizeTranscriptionRoutes(subscribers, (packageName) =>
-          this.appTranslationRoutesForSubscription(packageName, stream),
-        )
-        if (routes.hasForceLocalSubscriber) localTranslationStreams.add(stream)
-        if (routes.hasCloudSubscriber) cloudStreams.add(stream)
-      }
-      if (stream.startsWith("transcription:")) {
-        const language = stream.substring("transcription:".length)
+    // The on-device recognizer reports its state back synchronously from
+    // setDemand; that report asks for another pass instead of nesting one.
+    if (this.updatingCloudSubscriptions) {
+      this.cloudSubscriptionsDirty = true
+      return
+    }
+    this.updatingCloudSubscriptions = true
+    try {
+      do {
+        this.cloudSubscriptionsDirty = false
+        this.applyCloudSubscriptions()
+      } while (this.cloudSubscriptionsDirty)
+    } finally {
+      this.updatingCloudSubscriptions = false
+    }
+  }
 
-        // Contract A: per-subscriber engine resolution decides whether a
-        // forceLocal subscription counts toward Sherpa (localSttFallback),
-        // the Apple pipeline, or neither. Apple-routed subscribers never
-        // count as Sherpa or cloud subscriptions.
-        let hasSherpaSubscriber = false
-        let hasCloudSubscriber = false
-        for (const packageName of subscribers) {
-          const routes = this.appTranscriptionRoutesForSubscription(packageName, stream)
-          const counts = transcriptionSubscriberCounts(
-            routes,
-            this.resolvedTranscriptionEngineFor(packageName, stream),
-          )
-          if (routes.forceLocal) {
-            transcriptionRequests.push({
-              key: `${packageName}|${stream}`,
-              packageName,
-              stream,
-              language,
-              engine: this.connectedApps.get(packageName)?.transcriptionEngines.get(stream) ?? "auto",
+  private updatingCloudSubscriptions = false
+  private cloudSubscriptionsDirty = false
+
+  private applyCloudSubscriptions(): void {
+    const cloudStreams = new Set<string>()
+    const translationListeners = [...this.connectedApps.values()].flatMap((app) => app.translationListeners)
+    const nativeListeners = translationListeners.filter((listener) => listener.processing !== "preferCloud")
+    const engine = translationEngineFor(nativeListeners)
+    const nativeStreams = nativeListeners.filter((listener) => translationUsesNative(listener, engine)).map(({stream}) => stream)
+    void localTranslationCoordinator.onSubscriptionChange(localTranslationPairs(nativeStreams), engine)
+    const active = this.localTranslationState.active && this.localTranslationState.engine === engine
+    const unavailable = new Map<string, string>()
+    for (const [packageName, app] of this.connectedApps) {
+      for (const listener of app.translationListeners) {
+        if (translationNeedsCloud(listener, active, engine) && isFeatureEnabled("cloudSpeech"))
+          cloudStreams.add(listener.stream)
+        const reason = listener.processing === "preferCloud" ? null
+          : listener.engine !== engine ? "translation-engine-in-use"
+          : localTranslationPairs([listener.stream]).length === 0 ? "concrete-target-required"
+          : !active ? this.localTranslationState.reason : null
+        if (reason) {
+          const key = `${packageName}|${listener.id}`
+          unavailable.set(key, reason)
+          if (this.translationUnavailable.get(key) !== reason) {
+            this.sendToMiniapp(packageName, {
+              type: MiniappResponseType.EVENT, streamType: listener.stream,
+              ...(listener.legacy ? {} : {listenerId: listener.id}),
+              transcriptionRoute: listener.processing === "localOnly" ? "forceLocal" : "default",
+              data: {text: "", isFinal: false, unavailable: true, unavailableReason: reason,
+                source: listener.engine === "local" ? "local" : "cloud"},
             })
           }
-          if (counts.sherpa) hasSherpaSubscriber = true
-          if (counts.cloud) hasCloudSubscriber = true
         }
-        // A stream whose only subscribers are Apple-routed must not activate
-        // Sherpa — not even as a cloud-outage fallback.
-        if ((hasSherpaSubscriber || hasCloudSubscriber) && transcriptionLang === null) {
-          transcriptionLang = language
-        }
-        if (hasSherpaSubscriber) {
-          hasForceLocalTranscription = true
-          if (forceLocalTranscriptionLang === null) forceLocalTranscriptionLang = language
-        }
-        if (hasCloudSubscriber) cloudStreams.add(stream)
       }
     }
-    localTranscriptionCoordinator.onSubscriptionChange(transcriptionRequests)
-    localSttFallbackCoordinator.onSubscriptionChange(
-      transcriptionLang !== null,
-      forceLocalTranscriptionLang ?? transcriptionLang,
-      hasForceLocalTranscription,
+    this.translationUnavailable = unavailable
+    localTranscriptionCoordinator.onSubscriptionChange(
+      [...this.connectedApps].flatMap(([packageName, app]) => app.transcriptionListeners.routes()
+        .filter((route) => route.engine === "apple" || route.engine === "auto")
+        .map((route) => ({
+          key: `${packageName}|${route.id}`, packageName, stream: route.stream,
+          listenerId: route.id, language: route.stream.slice("transcription:".length),
+          engine: route.engine ?? "sherpa",
+        }))),
     )
-    localTranslationCoordinator.onSubscriptionChange(localTranslationPairs(localTranslationStreams))
+    // A transcription stream goes to the cloud only while a listener on it
+    // needs the cloud; on-device transcription runs only while one needs it.
+    this.refreshTranscriptionRouting()
+    let localDemand = false
+    for (const [packageName, app] of this.connectedApps) {
+      const state = this.transcriptionRoutingState(packageName)
+      for (const route of app.transcriptionListeners.routes()) {
+        if (needsCloud(route, route.source, route.target) && isFeatureEnabled("cloudSpeech")) cloudStreams.add(route.stream)
+        if (this.resolvedTranscriptionEngineFor(packageName, route) === "sherpa" &&
+          !this.unavailableTranscriptionListeners.has(`${packageName}|${route.id}`) &&
+          needsLocal(route, route.source, state)) localDemand = true
+      }
+    }
 
     // Mirror the same set as typed AudioSubscription[] and push it to the cloud
     // runtime.
     this.ensureCloudResultsWired()
     const subs = this.buildCloudAudioSubscriptions(cloudStreams)
     const nextKey = this.audioSubscriptionKey(subs)
-    if (!this.cloudAudioSubscriptionSync.begin(nextKey)) return
-    console.log(
-      `${LOG_TAG}: updateCloudSubscriptions streams=[${Array.from(cloudStreams).join(", ")}] cloudSubs=${subs.length}`,
-    )
-    cloudClientService
-      .setSubscriptions(subs)
+    if (this.cloudAudioSubscriptionSync.begin(nextKey)) {
+      console.log(
+        `${LOG_TAG}: updateCloudSubscriptions streams=[${Array.from(cloudStreams).join(", ")}] cloudSubs=${subs.length}`,
+      )
+      cloudClientService
+        .setSubscriptions(subs)
+        .then(() => {
+          this.cloudAudioSubscriptionSync.succeeded(nextKey)
+        })
+        .catch((err) => {
+          // Best-effort: the cloud may not be connected yet. Keep failed writes
+          // retryable; otherwise a reconnect that recomputes the same desired
+          // transcription set gets deduped and local captions never recover.
+          this.cloudAudioSubscriptionSync.failed(nextKey)
+          console.warn(`${LOG_TAG}: cloud setSubscriptions failed: ${(err as Error)?.message ?? err}`)
+        })
+    }
+
+    // On-device transcription always runs the Speech-page model; its language,
+    // not the subscription's, decides what local transcripts are tagged with.
+    localSttFallbackCoordinator.setDemand(localDemand)
+    this.broadcastTranscriptionModelStatus()
+  }
+
+  // ===========================================================================
+  // Transcription routing (cloud or on-device, per listener)
+  // ===========================================================================
+
+  /** When each transcript source last spoke, to switch listeners only where both have settled. */
+  private readonly utterances = new UtteranceTracker()
+  /** Which sources were up at the last routing pass, to notice one starting. */
+  private sourcesUp = {cloud: false, local: false}
+  /** Cloud audio position at the last on-device final. */
+  private localFinalWatermark: AudioPosition | null = null
+  /** Bumped whenever the on-device recognizer starts or stops: a drain holds only for the run it drained. */
+  private localGeneration = 0
+  /** A drain that just completed, for the routing pass it triggers only; and whether one is running. */
+  private localDrain: {generation: number; watermark: AudioPosition | null} | null = null
+  private localDrainRunning = false
+  /** Re-routes once a waiting switch's sources settle, since silence brings no transcript to do it. */
+  private handoffTimer: {id: number; at: number} | null = null
+
+  /** Cloud transcription is allowed by this deployment and connected. */
+  private cloudSpeechUp(): boolean {
+    return isFeatureEnabled("cloudSpeech") && cloudClientService.isConnected()
+  }
+
+  /** What one miniapp's listeners can be transcribed with right now. */
+  private transcriptionRoutingState(packageName: string): TranscriptionRoutingState {
+    return {
+      cloudConnected: this.cloudSpeechUp(),
+      onDevice: isFeatureEnabled("onDeviceSpeech"),
+      localLanguage: localSttFallbackCoordinator.getActiveLanguage(),
+      pickedLanguage: sttModelManager.getBcp47ForLanguage(),
+      hints: this.transcriptionHintsByApp.get(packageName) ?? [],
+    }
+  }
+
+  /**
+   * Moves every transcription listener toward the source it should use now
+   * (see TranscriptionRouting: a planned switch waits for a settled pause and
+   * a drain of the on-device recognizer). Returns true when any listener's
+   * source or target changed, which can change what must run.
+   */
+  private refreshTranscriptionRouting(): boolean {
+    const cloudConnected = this.cloudSpeechUp()
+    const localActive = localSttFallbackCoordinator.isActive()
+    const now = Date.now()
+    // A source that stopped reports nothing more; one that started may be
+    // working on speech it has not reported yet.
+    for (const [source, up] of [
+      ["cloud", cloudConnected],
+      ["local", localActive],
+    ] as const) {
+      if (up && !this.sourcesUp[source]) this.utterances.started(source, now)
+      if (!up) this.utterances.clear(source)
+      if (source === "local" && up !== this.sourcesUp.local) this.localGeneration++
+      this.sourcesUp[source] = up
+    }
+    const drained = this.localDrain !== null && this.localDrain.generation === this.localGeneration
+    let changed = false
+    let needsDrain = false
+    for (const [packageName, app] of this.connectedApps) {
+      const state = this.transcriptionRoutingState(packageName)
+      const routed = app.transcriptionListeners.route({
+        target: (listener) => {
+          if (this.resolvedTranscriptionEngineFor(packageName, listener) !== "apple") return targetSource(listener, state)
+          return targetSource(listener, {...state, hints: [],
+            localLanguage: localTranscriptionCoordinator.isActive() ? listener.stream.slice("transcription:".length) : null})
+        },
+        canDeliver: (source, listener) => source === "cloud" ? cloudConnected
+          : this.resolvedTranscriptionEngineFor(packageName, listener) === "apple"
+            ? localTranscriptionCoordinator.isActive() : localActive,
+        busy: (source, stream) => this.utterances.busy(source, stream, now),
+        drained,
+        plannedWatermark: this.localDrain?.watermark ?? null,
+        forcedWatermark: this.localFinalWatermark,
+      })
+      if (routed.changed) changed = true
+      if (routed.needsDrain) needsDrain = true
+    }
+    if (needsDrain) this.drainLocalRecognizer()
+    this.scheduleHandoff(now)
+    return changed
+  }
+
+  /**
+   * Has the on-device recognizer report everything it has heard and start
+   * over (finishTranscription): the boundary of a planned switch. What it
+   * reports goes to the listeners still on-device. The drain then serves the
+   * switches ready in the routing pass it triggers, and only those: the
+   * recognizer keeps hearing audio, so any later switch drains again. A model
+   * that cannot finish early reports nothing, and the quiet window is the
+   * boundary.
+   */
+  private drainLocalRecognizer(): void {
+    if (this.localDrainRunning) return
+    this.localDrainRunning = true
+    const generation = this.localGeneration
+    const watermark = cloudClientService.getAudioPosition()
+    void this.finishLocalUtterance()
+      .catch((error) => console.warn(`${LOG_TAG}: draining on-device transcription failed`, error))
       .then(() => {
-        this.cloudAudioSubscriptionSync.succeeded(nextKey)
+        this.localDrainRunning = false
+        // Everything the recognizer had is reported; its next words are new speech.
+        this.utterances.clear("local")
+        this.localDrain = {generation, watermark}
+        const changed = this.refreshTranscriptionRouting()
+        this.localDrain = null
+        if (changed) this.updateCloudSubscriptions()
       })
-      .catch((err) => {
-        // Best-effort: the cloud may not be connected yet. Keep failed writes
-        // retryable; otherwise a reconnect that recomputes the same desired
-        // transcription set gets deduped and local captions never recover.
-        this.cloudAudioSubscriptionSync.failed(nextKey)
-        console.warn(`${LOG_TAG}: cloud setSubscriptions failed: ${(err as Error)?.message ?? err}`)
-      })
+  }
+
+  /**
+   * Arms a timer for the moment the next busy source settles while any
+   * listener waits to switch, so the switch (and dropping what it no longer
+   * needs, such as a cloud stream) happens during silence too.
+   */
+  private scheduleHandoff(now: number): void {
+    const waiting = [...this.connectedApps.values()].some((app) => app.transcriptionListeners.switching())
+    const at = waiting ? this.utterances.nextSettle(now) : null
+    if (this.handoffTimer && at !== null && this.handoffTimer.at <= at) return
+    if (this.handoffTimer) BgTimer.clearTimeout(this.handoffTimer.id)
+    this.handoffTimer = null
+    if (at === null) return
+    const id = BgTimer.setTimeout(() => {
+      if (this.handoffTimer?.id !== id) return
+      this.handoffTimer = null
+      if (this.refreshTranscriptionRouting()) this.updateCloudSubscriptions()
+    }, at - now)
+    this.handoffTimer = {id, at}
   }
 
   /**
@@ -6160,7 +6665,8 @@ class LocalMiniappRuntime {
         },
         "cloud",
         d.provider === "soniox" && (d.frameTimelineVersion === 1 || d.tokens.some((token) => token.audioPosition))
-          ? d.tokens : undefined,
+          ? d.tokens
+          : undefined,
       )
     })
 
@@ -6193,7 +6699,6 @@ class LocalMiniappRuntime {
         for (const app of this.connectedApps.values()) {
           app.transcriptionListeners?.observe(cloudClientService.getAudioPosition())
         }
-        this.updateCloudSubscriptions()
         // A miniapp that connected before the cloud client was ready never got
         // its auth token; now that we're connected, mint it without waiting for
         // the retry backoff (or a full manual reconnect).
@@ -6201,6 +6706,17 @@ class LocalMiniappRuntime {
       }
       this.broadcastCloudStatus()
     })
+    // Routing reads isConnected(), which flips after the status event: a disconnect recomputed on the
+    // status still saw the cloud up, and the reconnect attempts that followed changed no status, so
+    // on-device transcription waited minutes for an unrelated event. The connection's own change
+    // hands listeners to the on-device model at once, and back on reconnect.
+    cloudClientService.onConnectionChange(() => this.updateCloudSubscriptions())
+    sttModelManager.onSelectionChanged(() => this.updateCloudSubscriptions())
+    // Routing compares each listener's language with the picked model's, so read
+    // the saved Speech-page choice now, not only once on-device speech is needed.
+    void sttModelManager.getCurrentLanguageFromPreferences()
+    // On-device transcription starting or stopping moves preferLocal and fallback listeners.
+    localSttFallbackCoordinator.onModelStatusChanged(() => this.updateCloudSubscriptions())
 
     useSettingsStore.subscribe(
       (s) => s.getSetting(ISLAND_SETTINGS_KEYS.localSttFallbackActive),
@@ -6208,6 +6724,128 @@ class LocalMiniappRuntime {
         this.broadcastCloudStatus()
       },
     )
+  }
+
+  // ===========================================================================
+  // On-device transcription model status (session.transcription.onModelStatus)
+  // ===========================================================================
+
+  /**
+   * The on-device model state as one miniapp sees it. Its on-device listeners
+   * are the localOnly and preferLocal ones, and every listener while the cloud
+   * is down. The phone runs one model, the one picked on the Speech page, so a
+   * miniapp whose on-device listeners all ask for another language is told
+   * it's unavailable.
+   */
+  private transcriptionModelStatusFor(packageName: string): {
+    language: string
+    state: "downloading" | "loading" | "ready" | "unavailable"
+    progress?: number
+    reason?: string
+  } {
+    const status = localSttFallbackCoordinator.getModelStatus()
+    const language = status.language || sttModelManager.getBcp47ForLanguage()
+    if (!isFeatureEnabled("onDeviceSpeech")) {
+      return {language, state: "unavailable", reason: "On-device speech is disabled by this deployment"}
+    }
+    const cloudConnected = this.cloudSpeechUp()
+    const onDeviceListeners = (this.connectedApps.get(packageName)?.transcriptionListeners.routes() ?? []).filter(
+      (listener) => listener.processing !== "preferCloud" || !cloudConnected,
+    )
+    if (onDeviceListeners.length === 0) {
+      return {language, state: "unavailable", reason: "No on-device transcription subscription"}
+    }
+    // "auto" follows the picked model; any other language must be the picked one.
+    const hints = this.transcriptionHintsByApp.get(packageName) ?? []
+    if (!onDeviceListeners.some((listener) => onDeviceServes(listener, language, hints))) {
+      return {language, state: "unavailable", reason: this.otherLanguageReason(language, onDeviceListeners)}
+    }
+    switch (status.state) {
+      case "downloading":
+        return {language, state: "downloading", progress: status.progress ?? 0}
+      case "ready":
+        return {language, state: "ready"}
+      case "unavailable":
+        return {language, state: "unavailable", reason: status.reason ?? "The on-device speech model is unavailable"}
+      default:
+        // "idle" only lasts until the coordinator picks up this subscription.
+        return {language, state: "loading"}
+    }
+  }
+
+  /**
+   * Why on-device listeners in another language than the picked model's get
+   * nothing: either the phone has a model for their language that isn't the
+   * picked one, or it has no model for it at all.
+   */
+  private otherLanguageReason(language: string, listeners: readonly {stream: string}[]): string {
+    const requested = listeners
+      .map((listener) => listener.stream.slice("transcription:".length))
+      .find((stream) => stream !== "auto")
+    if (!requested) {
+      return `The on-device speech model is ${language}; choose another language on the Speech page`
+    }
+    const model = sttModelManager.findModelForLanguage(requested)
+    if (!model) return `No on-device speech model for ${requested}`
+    return `The on-device speech model is ${language}; choose ${model.displayName} on the Speech page`
+  }
+
+  private sendTranscriptionModelStatus(packageName: string, force = false): void {
+    const app = this.connectedApps.get(packageName)
+    if (!app) return
+    const data = this.transcriptionModelStatusFor(packageName)
+    const key = JSON.stringify(data)
+    if (!force && app.lastTranscriptionModelStatus === key) return
+    app.lastTranscriptionModelStatus = key
+    this.sendToMiniapp(packageName, {
+      type: MiniappResponseType.EVENT,
+      streamType: MiniappStreamType.TRANSCRIPTION_MODEL_STATUS,
+      data,
+    })
+  }
+
+  private broadcastTranscriptionModelStatus(): void {
+    for (const packageName of this.streamSubscribers.get(MiniappStreamType.TRANSCRIPTION_MODEL_STATUS) ?? []) {
+      this.sendTranscriptionModelStatus(packageName)
+    }
+  }
+
+  /** Bumped after each final local transcript reaches miniapps; finishUtterance waits on it. */
+  private localFinalSeq = 0
+  private readonly localFinalWaiters = new Set<() => void>()
+
+  /**
+   * End the current on-device utterance. Resolves with its final text only
+   * after that final transcript has gone out to miniapps, "" when nothing was
+   * pending, or null when no streaming model is active or it can't finish early.
+   */
+  private async finishLocalUtterance(): Promise<string | null> {
+    if (!["android", "ios"].includes(Platform.OS) || typeof BluetoothSdk.finishTranscription !== "function") return null
+    if (!localSttFallbackCoordinator.isActive()) return null
+    const before = this.localFinalSeq
+    const result: unknown = await BluetoothSdk.finishTranscription()
+    if (typeof result !== "string") return null
+    if (result && this.localFinalSeq === before) {
+      // Native emits the final event before resolving, but the event and the
+      // promise reach JavaScript separately; wait briefly for the event.
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          BgTimer.clearTimeout(timer)
+          this.localFinalWaiters.delete(done)
+          resolve()
+        }
+        const timer = BgTimer.setTimeout(done, LocalMiniappRuntime.FINISH_DELIVERY_WAIT_MS)
+        this.localFinalWaiters.add(done)
+      })
+    }
+    return result
+  }
+
+  private static readonly FINISH_DELIVERY_WAIT_MS = 1000
+
+  private noteLocalFinalDelivered(): void {
+    this.localFinalSeq++
+    for (const waiter of [...this.localFinalWaiters]) waiter()
   }
 
   private currentCloudStatus(): CloudClientStatusSnapshot {
@@ -6239,6 +6877,11 @@ class LocalMiniappRuntime {
   // ===========================================================================
   // Stream fan-out
   // ===========================================================================
+
+  /** Whether any miniapp subscribes to `stream`. */
+  public hasStreamSubscribers(stream: string): boolean {
+    return (this.streamSubscribers.get(stream)?.size ?? 0) > 0
+  }
 
   /**
    * Forward a streamed event to all miniapps subscribed to the given stream.
@@ -6287,6 +6930,7 @@ class LocalMiniappRuntime {
           "translation:auto", // legacy alias for *:*
           "translation:*:*", // cloud v3 "all pairs"
           `translation:*:${target}`, // cloud v3 "to <target>"
+          `translation:auto:${target}`,
           `translation:${source}:*`, // cloud v3 "from <source>"
         ]
         for (const pat of patterns) {
@@ -6298,6 +6942,33 @@ class LocalMiniappRuntime {
         const autoSubs = this.streamSubscribers.get("translation:auto")
         if (autoSubs) for (const p of autoSubs) matchedSubs.add(p)
       }
+    }
+
+    if (normalizedStream.startsWith("transcription:") && transcriptionSource) {
+      this.forwardTranscription(normalizedStream, data, transcriptionSource, tokens, matchedSubs, transcriptionProvider)
+      return
+    }
+    if (normalizedStream.startsWith("translation:")) {
+      const event = typeof data === "object" && data !== null ? data : {}
+      const provider = "provider" in event ? event.provider : undefined
+      const native = transcriptionSource === "local"
+      const source = native && provider === "apple-local" ? "local" : "cloud"
+      for (const packageName of matchedSubs) {
+        const app = this.connectedApps.get(packageName)
+        if (!app) continue
+        const legacyRoutes = new Set<string>()
+        for (const listener of app.translationListeners) {
+          if (!translationDelivery(listener, {stream: normalizedStream, native, provider},
+            {ready: this.localTranslationState.active, engine: this.localTranslationState.engine})) continue
+          const route = listener.processing === "localOnly" ? "forceLocal" : "default"
+          if (listener.legacy && legacyRoutes.has(route)) continue
+          legacyRoutes.add(route)
+          this.sendToMiniapp(packageName, {type: MiniappResponseType.EVENT, streamType: normalizedStream,
+            data: {...event, source}, transcriptionRoute: route,
+            ...(listener.legacy ? {} : {listenerId: listener.id})})
+        }
+      }
+      return
     }
 
     // Touch event per-gesture fan-out. SDK-side dispatch is keyed on the
@@ -6324,44 +6995,9 @@ class LocalMiniappRuntime {
       }
     }
 
-    if (normalizedStream.startsWith("transcription:")) {
-      // const known = Array.from(this.streamSubscribers.keys())
-      // console.log(
-      //   `${LOG_TAG}: forwardEvent(${streamType} → ${normalizedStream}) matched=${matchedSubs.size} known=[${known.join(", ")}]`,
-      // )
-    }
-
     if (matchedSubs.size === 0 && !perGestureStream) return
 
     for (const packageName of matchedSubs) {
-      let transcriptionRoute: "default" | "forceLocal" | "all" | undefined
-      if (normalizedStream.startsWith("transcription:") && transcriptionSource) {
-        const routes = this.appTranscriptionRoutesForEvent(packageName, normalizedStream)
-        transcriptionRoute =
-          transcriptionSource === "local" && transcriptionProvider
-            ? (localTranscriptionDeliveryRoute(
-                transcriptionProvider,
-                routes,
-                this.appAppleTranscriptionRouteForEvent(packageName, normalizedStream),
-                cloudClientService.isConnected(),
-              ) ?? undefined)
-            : (transcriptionDeliveryRoute(transcriptionSource, routes, cloudClientService.isConnected()) ?? undefined)
-        if (!transcriptionRoute) continue
-      } else if (normalizedStream.startsWith("translation:") && transcriptionSource) {
-        const routes = this.appTranslationRoutesForEvent(packageName, normalizedStream)
-        transcriptionRoute =
-          transcriptionDeliveryRoute(transcriptionSource, routes, cloudClientService.isConnected()) ?? undefined
-        if (!transcriptionRoute) continue
-      }
-      if (TRANSCRIPT_TIMING_TELEMETRY && normalizedStream.startsWith("transcription:")) {
-        const transcript = data as {text?: string; isFinal?: boolean; __hostReceivedAt?: number} | null
-        const now = Date.now()
-        console.log(
-          `${LOG_TAG}: transcript fanout t=${now} app=${packageName} final=${!!transcript?.isFinal} hostDelta=${
-            transcript?.__hostReceivedAt ? now - transcript.__hostReceivedAt : -1
-          }ms text="${(transcript?.text ?? "").slice(0, 48)}"`,
-        )
-      }
       // While a nav trip is active the Nav SDK's road-snapped fixes are
       // already being forwarded via addLocationListener (see NAV_START handler).
       // Suppress the raw background-GPS forward for that miniapp so the two
@@ -6370,30 +7006,10 @@ class LocalMiniappRuntime {
       if (normalizedStream === MiniappStreamType.LOCATION_UPDATE && this.navigationHandlers.isTripActive(packageName)) {
         continue
       }
-      const listenerRegistry = this.connectedApps.get(packageName)?.transcriptionListeners
-      const audioPosition = cloudClientService.getAudioPosition()
-      if (listenerRegistry && transcriptionSource === "cloud" && tokens !== undefined) {
-        for (const projected of listenerRegistry.project(
-          normalizedStream,
-          tokens ?? [],
-          audioPosition,
-          transcriptionRoute ?? "default",
-        )) {
-          this.sendToMiniapp(packageName, {
-            type: MiniappResponseType.EVENT,
-            streamType: normalizedStream,
-            data: {...(outboundData as object), text: projected.text},
-            transcriptionRoute,
-            ...(projected.listenerId ? {listenerId: projected.listenerId} : {}),
-          })
-        }
-        continue
-      }
       this.sendToMiniapp(packageName, {
         type: MiniappResponseType.EVENT,
         streamType: normalizedStream,
         data: outboundData,
-        ...(transcriptionRoute ? {transcriptionRoute} : {}),
       })
     }
 
@@ -6413,107 +7029,74 @@ class LocalMiniappRuntime {
     }
   }
 
-  private appTranscriptionRoutesForSubscription(
-    packageName: string,
-    stream: string,
-  ): {
-    cloud: boolean
-    forceLocal: boolean
-  } {
-    const app = this.connectedApps.get(packageName)
-    return {
-      cloud: app?.cloudTranscriptionStreams.has(stream) === true,
-      forceLocal: app?.forceLocalTranscriptionStreams.has(stream) === true,
-    }
-  }
-
-  private appTranslationRoutesForSubscription(
-    packageName: string,
-    stream: string,
-  ): {
-    cloud: boolean
-    forceLocal: boolean
-  } {
-    const app = this.connectedApps.get(packageName)
-    return translationRoutesWithCloudFallback(
-      {
-        cloud: app?.cloudTranslationStreams.has(stream) === true,
-        forceLocal: app?.forceLocalTranslationStreams.has(stream) === true,
-      },
-      this.localTranslationCloudFallback,
-    )
-  }
-
   /**
-   * Route flags for a CONCRETE `translation:<source>:<target>` event against
-   * one app: the event matches any of the wildcard patterns the app may have
-   * subscribed under, so union the route flags across all matching patterns.
+   * Sends one transcript to each listener that hears its stream and currently
+   * gets its text from its source, tagged with that source. Then records where
+   * the source is in its utterance: a final can complete a listener's switch
+   * that waited for it.
    */
-  private appTranslationRoutesForEvent(
-    packageName: string,
+  private forwardTranscription(
     stream: string,
-  ): {
-    cloud: boolean
-    forceLocal: boolean
-  } {
-    const app = this.connectedApps.get(packageName)
-    let cloud = false
-    let forceLocal = false
-    for (const pattern of translationRoutePatterns(stream)) {
-      if (app?.cloudTranslationStreams.has(pattern)) cloud = true
-      if (app?.forceLocalTranslationStreams.has(pattern)) forceLocal = true
-    }
-    return translationRoutesWithCloudFallback({cloud, forceLocal}, this.localTranslationCloudFallback)
-  }
-
-  private appTranscriptionRoutesForEvent(
-    packageName: string,
-    stream: string,
-  ): {
-    cloud: boolean
-    forceLocal: boolean
-  } {
-    const app = this.connectedApps.get(packageName)
-    const autoStream = `${MiniappStreamType.TRANSCRIPTION}:auto`
-    return {
-      cloud:
-        app?.cloudTranscriptionStreams.has(stream) === true || app?.cloudTranscriptionStreams.has(autoStream) === true,
-      forceLocal:
-        app?.forceLocalTranscriptionStreams.has(stream) === true ||
-        app?.forceLocalTranscriptionStreams.has(autoStream) === true,
-    }
-  }
-
-  /**
-   * Contract A: the engine a forceLocal transcription stream resolves to.
-   * An explicit "apple" request is Apple even before the coordinator's probe
-   * lands (it must never count as a Sherpa subscription); an unresolved
-   * "auto" keeps the historical Sherpa route until resolution publishes.
-   */
-  private resolvedTranscriptionEngineFor(packageName: string, stream: string): "apple" | "sherpa" {
-    const requested = this.connectedApps.get(packageName)?.transcriptionEngines.get(stream)
-    if (requested === "apple") return "apple"
-    return this.resolvedTranscriptionEngines.get(`${packageName}|${stream}`) ?? "sherpa"
-  }
-
-  /**
-   * Whether an incoming Apple `local_transcription` event may reach this
-   * miniapp for `stream`: the app must hold a forceLocal subscription on the
-   * concrete stream or `transcription:auto`, and that subscription must have
-   * resolved to the Apple engine.
-   */
-  private appAppleTranscriptionRouteForEvent(packageName: string, stream: string): boolean {
-    const app = this.connectedApps.get(packageName)
-    const autoStream = `${MiniappStreamType.TRANSCRIPTION}:auto`
-    for (const candidate of [stream, autoStream]) {
-      if (
-        app?.forceLocalTranscriptionStreams.has(candidate) === true &&
-        this.resolvedTranscriptionEngineFor(packageName, candidate) === "apple"
-      ) {
-        return true
+    data: unknown,
+    source: TranscriptionEventSource,
+    tokens: TranscriptionData["tokens"] | undefined,
+    packageNames: Set<string>,
+    provider: "apple-speech" | "sherpa" = "sherpa",
+  ): void {
+    const transcript = (data ?? {}) as {text?: string; isFinal?: boolean; __hostReceivedAt?: number}
+    const isFinal = transcript.isFinal === true
+    // A switch that waited only on an utterance that went stale happens before this transcript.
+    let moved = this.refreshTranscriptionRouting()
+    const audioPosition = cloudClientService.getAudioPosition()
+    for (const packageName of packageNames) {
+      const app = this.connectedApps.get(packageName)
+      if (!app) continue
+      const deliveries = app.transcriptionListeners.deliveries(
+        stream,
+        source,
+        transcript.text ?? "",
+        tokens,
+        audioPosition,
+        (listener) => source !== "local" ||
+          (!this.unavailableTranscriptionListeners.has(`${packageName}|${listener.id}`) &&
+            (this.resolvedTranscriptionEngineFor(packageName, listener) === "apple") === (provider === "apple-speech")),
+      )
+      if (TRANSCRIPT_TIMING_TELEMETRY && deliveries.length > 0) {
+        const now = Date.now()
+        console.log(
+          `${LOG_TAG}: transcript fanout t=${now} app=${packageName} source=${source} final=${isFinal} hostDelta=${
+            transcript.__hostReceivedAt ? now - transcript.__hostReceivedAt : -1
+          }ms text="${(transcript.text ?? "").slice(0, 48)}"`,
+        )
+      }
+      for (const delivery of deliveries) {
+        this.sendToMiniapp(packageName, {
+          type: MiniappResponseType.EVENT,
+          streamType: stream,
+          data: {...transcript, text: delivery.text, source, ...(source === "local" ? {provider} : {})},
+          transcriptionRoute: delivery.route,
+          ...(delivery.listenerId ? {listenerId: delivery.listenerId} : {}),
+        })
       }
     }
-    return false
+    if (source === "local" && provider === "apple-speech") return
+    if (source === "local" && isFinal) {
+      this.localFinalWatermark = audioPosition ?? this.localFinalWatermark
+      this.noteLocalFinalDelivered()
+    }
+    this.utterances.note(source, stream, isFinal, Date.now())
+    if (this.refreshTranscriptionRouting()) moved = true
+    if (moved) this.updateCloudSubscriptions()
+  }
+
+  /**
+   * Provider identity is per listener, including mixed engines on one stream.
+   */
+  private resolvedTranscriptionEngineFor(packageName: string, listener: TranscriptionListenerRegistration): "apple" | "sherpa" {
+    if (listener.engine === "apple") return "apple"
+    if (listener.engine !== "auto") return "sherpa"
+    // Pending auto resolution is not permission to substitute a different engine.
+    return this.resolvedTranscriptionEngines.get(`${packageName}|${listener.id}`) ?? "apple"
   }
 
   /**
@@ -6522,16 +7105,21 @@ class LocalMiniappRuntime {
    * miniapp's transcription handler sees it. `transcriptionRoute: "forceLocal"`
    * keeps the SDK's route filter from dropping it for local listeners.
    */
-  private emitLocalTranscriptionUnavailable(packageName: string, stream: string, reason: string): void {
+  private emitLocalTranscriptionUnavailable(packageName: string, stream: string, reason: string, listenerId?: string): void {
+    const listener = this.connectedApps.get(packageName)?.transcriptionListeners.routes()
+      .find((route) => route.id === listenerId)
+    if (!listener) return
     this.sendToMiniapp(packageName, {
       type: MiniappResponseType.EVENT,
       streamType: stream,
-      transcriptionRoute: "forceLocal",
+      transcriptionRoute: listener.processing === "localOnly" ? "forceLocal" : "default",
+      ...(listener.legacy ? {} : {listenerId}),
       data: {
         type: "transcription",
         text: "",
         isFinal: false,
         provider: "apple-speech",
+        source: "local",
         unavailable: true,
         unavailableReason: reason,
       },
@@ -6643,29 +7231,43 @@ class LocalMiniappRuntime {
   /** Outstanding action invocations, keyed by host-generated callId. */
   private actionCalls = new Map<
     string,
-    {callerPackageName: string; targetPackageName: string; callerRequestId?: string; timer: number}
+    {
+      targetPackageName: string
+      timer: number
+      resolve: (value: unknown) => void
+      reject: (error: Error & {code?: string}) => void
+      releaseWake?: () => Promise<void>
+    }
   >()
   private actionCallSeq = 0
+  /** Bumped by cleanup(): an install requested before sign-out or a deployment switch never activates. */
+  private installSessionEpoch = 0
+
+  /** Changes at cleanup: an install started earlier belongs to the ended session. */
+  public installSession(): number {
+    return this.installSessionEpoch
+  }
 
   private interopApps(): ClientApp[] {
     return useAppStatusStore.getState().apps
   }
 
   private isSystemPackage(packageName: string): boolean {
+    // A local or development build never gets system privileges, whatever name it claims.
+    if (isLocalBuildContext(packageName) || !SYSTEM_MINIAPP_PACKAGE_SET.has(packageName)) return false
     const app = this.interopApps().find((candidate) => candidate.packageName === packageName)
-    if (SYSTEM_MINIAPP_PACKAGE_SET.has(packageName)) {
-      if (app?.offline) return true
-      if (app?.local && app.version) {
-        return appRegistry.getReleaseIdentity(packageName, app.version)?.source === "bundled_asset"
-      }
-      return false
-    }
-    return app?.isMiniappDev === true
+    if (app?.offline) return true
+    if (!app?.local || !app.version) return false
+    // The bundled release, or a compatible update of it from a Mentra host.
+    const identity = appRegistry.getReleaseIdentity(packageName, app.version)
+    return identity?.source === "bundled_asset" || isHostTrustedSystemMiniapp(packageName, identity)
   }
 
   private async startInteropApp(packageName: string): Promise<boolean> {
     const app = this.interopApps().find((a) => a.packageName === packageName)
     if (!app) return false
+    // An update in progress refuses every launch path, not only Home taps.
+    if (useAppStatusStore.getState().updatingPackages.has(packageName)) return false
     if (app.local) {
       await miniappLauncher.ensureConnected(packageName)
       return true
@@ -6675,10 +7277,6 @@ class LocalMiniappRuntime {
 
   private stopInteropApp(packageName: string): Promise<void> {
     return useAppStatusStore.getState().stop(packageName)
-  }
-
-  private wakeInteropApp(packageName: string): Promise<void> {
-    return miniappLauncher.ensureConnected(packageName)
   }
 
   /** Emit an interop audit event (best-effort — never let telemetry break a call). */
@@ -6727,7 +7325,8 @@ class LocalMiniappRuntime {
       version: app.version ?? "",
       running: app.running,
       compatibility,
-      actions: app.actions ?? [],
+      system: isSystemMiniappPackage(app.packageName),
+      actions: projectSystemActions(app.actions ?? []),
     }
   }
 
@@ -6770,7 +7369,7 @@ class LocalMiniappRuntime {
       return
     }
     // Pre-flight the hardware gate so the caller gets a precise reason rather
-    // than a generic rejection (start()'s own gate would otherwise alert + abort).
+    // than a generic rejection (start()'s own gate would refuse it silently).
     if (app.compatibility && app.compatibility.isCompatible === false) {
       this.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.APP_NOT_COMPATIBLE,
@@ -6797,12 +7396,14 @@ class LocalMiniappRuntime {
       // launch or the background context failed to spawn — don't report success.
       const started = await this.startInteropApp(target)
       if (started) {
+        // `session.miniapps.open` also brings the phone UI forward.
+        if (payload.foreground === true && app.local) await useAppStatusStore.getState().setForeground(target)
         this.sendResult(packageName, requestId, true)
         this.auditInterop({caller: packageName, op: "start", target, ok: true})
       } else {
         this.sendResult(packageName, requestId, false, undefined, {
           code: MiniappErrorCode.INTERNAL,
-          message: `start of ${target} was rejected by the host (gated or failed to spawn)`,
+          message: `start of ${target} was rejected by the host (gated, updating, or failed to spawn)`,
         })
         this.auditInterop({
           caller: packageName,
@@ -6853,6 +7454,173 @@ class LocalMiniappRuntime {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Installing miniapps (system-list miniapps only)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Installing and uninstalling miniapps: only a miniapp on the system list, running the release the host installed
+   * for it. Both the live context's provenance and the installed release count: a development build, or another
+   * context that only reuses a system package's name, may not, and neither may any other miniapp.
+   */
+  private requireSystemListCaller(
+    packageName: string,
+    requestId: string | undefined,
+    op: InteropAuditEvent["op"],
+    target?: string,
+  ): boolean {
+    if (
+      SYSTEM_MINIAPP_PACKAGE_SET.has(packageName) &&
+      this.connectedApps.get(packageName)?.hostTrustedSystem === true &&
+      this.isSystemPackage(packageName)
+    ) {
+      return true
+    }
+    this.sendResult(packageName, requestId, false, undefined, {
+      code: MiniappErrorCode.NOT_PERMITTED,
+      message: "Installing miniapps is restricted to the Mentra App's system miniapps",
+    })
+    this.auditInterop({caller: packageName, op, target, ok: false, errorCode: MiniappErrorCode.NOT_PERMITTED})
+    return false
+  }
+
+  /** The host's compatibility policy for installs and updates. */
+  public currentInstallCompatibilityPolicy(): MiniappCompatibilityPolicy {
+    const defaultWearable = useSettingsStore.getState().getSetting(ISLAND_SETTINGS_KEYS.defaultWearable) as
+      | DeviceTypes
+      | undefined
+    return {
+      hostVersion: getConfigValues().hostVersion,
+      hardwareCapabilities: getModelCapabilities(defaultWearable || DeviceTypes.NONE),
+    }
+  }
+
+  private evaluateInstallCompatibility(payload: Record<string, unknown>): MiniappInstallCompatibility {
+    return checkMiniappInstallCompatibility(
+      {
+        minHostVersion: typeof payload.minHostVersion === "string" ? payload.minHostVersion.trim() : undefined,
+        hardwareRequirements: payload.hardwareRequirements,
+      },
+      this.currentInstallCompatibilityPolicy(),
+    )
+  }
+
+  /**
+   * Install the miniapp at a miniapp URL through `installMiniapp`, headlessly: the system miniapp asks the person
+   * first, in its own conversation. It registers the URL like every install.
+   */
+  private async handleMiniappsInstall(
+    callerPackageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    if (!this.requireSystemListCaller(callerPackageName, requestId, "install")) return
+    const fail = (code: MiniappErrorCode, message: string, reason?: InstallMiniappErrorCode) => {
+      this.sendResult(callerPackageName, requestId, false, undefined, {code, message, ...(reason ? {reason} : {})})
+      this.auditInterop({caller: callerPackageName, op: "install", ok: false, errorCode: code})
+    }
+    const url = typeof payload.url === "string" ? payload.url.trim() : ""
+    if (!url) {
+      fail(MiniappErrorCode.INVALID_ARGUMENT, "install requires the miniapp's url")
+      return
+    }
+    // The package the caller agreed to; the URL must serve exactly that one.
+    const expected = payload.packageName === undefined ? undefined : payload.packageName
+    if (expected !== undefined && (typeof expected !== "string" || !expected.trim())) {
+      fail(MiniappErrorCode.INVALID_ARGUMENT, "install's packageName must be a package name")
+      return
+    }
+    try {
+      const {status, packageName, version} = await installMiniapp(url, {
+        source: "system",
+        ...(expected !== undefined ? {expectedPackageName: expected.trim()} : {}),
+      })
+      this.sendResult(callerPackageName, requestId, true, {status, packageName, version})
+      this.auditInterop({caller: callerPackageName, op: "install", target: packageName, ok: true})
+    } catch (error) {
+      if (error instanceof InstallMiniappError) fail(MiniappErrorCode.INSTALL_FAILED, error.message, error.code)
+      else fail(MiniappErrorCode.INSTALL_FAILED, (error as Error)?.message ?? "miniapp installation failed")
+    }
+  }
+
+  private handleMiniappsInstallCheck(
+    callerPackageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): void {
+    if (!this.requireSystemListCaller(callerPackageName, requestId, "install")) return
+    this.sendResult(callerPackageName, requestId, true, this.evaluateInstallCompatibility(payload))
+  }
+
+  /**
+   * Why a system miniapp may not uninstall `target`, or null. It may uninstall a miniapp installed from a miniapp URL,
+   * by the person or a system miniapp. A miniapp this build bundles, one a workspace manages (its deployment manifest
+   * or a Fleet assignment), a release QR's and a development build stay: they belong to the build, the workspace or
+   * the person.
+   */
+  private uninstallRefusal(target: string): {code: MiniappErrorCode; message: string} | null {
+    if (isSystemMiniappPackage(target)) {
+      return {code: MiniappErrorCode.NOT_PERMITTED, message: `${target} is bundled with the Mentra App`}
+    }
+    const version = appRegistry.getActiveReleaseVersion(target)
+    if (!version) return {code: MiniappErrorCode.APP_NOT_FOUND, message: `${target} is not installed`}
+    const identity = appRegistry.getReleaseIdentity(target, version)
+    const fromUrlOnly = appRegistry.getInstallReasons(target).every((reason) => reason === "explicit")
+    if (identity?.source !== "url" || !fromUrlOnly || appRegistry.isDevelopmentBuild(target)) {
+      return {code: MiniappErrorCode.NOT_PERMITTED, message: `${target} wasn't installed from a miniapp URL`}
+    }
+    return null
+  }
+
+  private async handleMiniappsUninstall(
+    callerPackageName: string,
+    payload: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<void> {
+    const target = typeof payload.packageName === "string" ? payload.packageName : undefined
+    if (!this.requireSystemListCaller(callerPackageName, requestId, "uninstall", target)) return
+    const fail = (code: MiniappErrorCode, message: string) => {
+      this.sendResult(callerPackageName, requestId, false, undefined, {code, message})
+      this.auditInterop({caller: callerPackageName, op: "uninstall", target, ok: false, errorCode: code})
+    }
+    if (!target) {
+      fail(MiniappErrorCode.INVALID_ARGUMENT, "uninstall requires a packageName")
+      return
+    }
+    const refused = this.uninstallRefusal(target)
+    if (refused) {
+      fail(refused.code, refused.message)
+      return
+    }
+    const session = this.installSessionEpoch
+    const late: {refusal?: {code: MiniappErrorCode; message: string}} = {}
+    try {
+      const app = this.interopApps().find((candidate) => candidate.packageName === target)
+      if (app?.running) await this.stopInteropApp(target)
+      // Checked again inside the serialized uninstall: a Fleet assignment, a workspace release or a development build
+      // may have arrived while the miniapp stopped, and nothing is removed once the engine session has ended.
+      const result = await useAppStatusStore.getState().uninstall(target, undefined, {
+        beforeRemove: () => {
+          late.refusal =
+            session === this.installSessionEpoch
+              ? (this.uninstallRefusal(target) ?? undefined)
+              : {code: MiniappErrorCode.INTERNAL, message: `The uninstall of ${target} was cancelled`}
+          if (late.refusal) throw new Error(late.refusal.message)
+        },
+      })
+      if (result.is_error()) throw result.error
+      this.sendResult(callerPackageName, requestId, true)
+      this.auditInterop({caller: callerPackageName, op: "uninstall", target, ok: true})
+    } catch (error) {
+      if (late.refusal) fail(late.refusal.code, late.refusal.message)
+      else fail(MiniappErrorCode.INTERNAL, (error as Error)?.message ?? "miniapp uninstall failed")
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Declared actions
+  // ---------------------------------------------------------------------------
+
   /** True iff `value` serializes larger than the action payload cap. */
   private actionPayloadTooLarge(value: unknown): boolean {
     try {
@@ -6863,21 +7631,207 @@ class LocalMiniappRuntime {
     }
   }
 
+  private actionError(
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ): Error & {code: string; details?: Record<string, unknown>} {
+    return Object.assign(new Error(message), {code, ...(details ? {details} : {})})
+  }
+
   /**
-   * session.actions.invoke → wake the target headlessly, deliver an ACTION_CALL,
-   * and correlate its ACTION_RESULT back to the caller's pending request.
+   * The action broker shared by `session.actions.invoke` and host scheduling.
+   * A transient action runs in an invisible, invocation-scoped wake; a
+   * persistent one starts the target as normal user activity. Host-audience
+   * actions, and every action of a background-only miniapp, are reachable only
+   * from the host.
    */
+  private async invokeDeclaredAction(
+    callerPackageName: string,
+    target: string,
+    actionId: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    allowHostAudience: boolean,
+  ): Promise<unknown> {
+    if (this.actionPayloadTooLarge(params)) {
+      throw this.actionError(MiniappErrorCode.PAYLOAD_TOO_LARGE, "action params exceeded the 256 KB cap")
+    }
+
+    // Background-only packages stay out of every user/miniapp-facing list. The
+    // host resolves their installed declarations without exposing them.
+    const backgroundOnly = !isMiniappAvailable(target)
+    const app =
+      backgroundOnly && allowHostAudience
+        ? (await appRegistry.getInstalledMiniapps({includeBackgroundOnly: true})).find(
+            (candidate) => candidate.packageName === target,
+          )
+        : this.interopApps().find((candidate) => candidate.packageName === target)
+    if (!app) throw this.actionError(MiniappErrorCode.APP_NOT_FOUND, `Miniapp not found: ${target}`)
+    if (app.compatibility && app.compatibility.isCompatible === false) {
+      islandNotifications.emit({
+        kind: "version_incompatible",
+        packageName: target,
+        reason: `${target} is not compatible with the connected glasses`,
+        metadata: {missingRequired: app.compatibility.missingRequired ?? [], via: "miniapps.invoke"},
+        timestamp: Date.now(),
+      })
+      throw this.actionError(
+        MiniappErrorCode.APP_NOT_COMPATIBLE,
+        `${target} is not compatible with the connected glasses`,
+      )
+    }
+
+    const action = (app.actions ?? []).find((candidate) => candidate.id === actionId)
+    if (
+      !action ||
+      (action.audience === "host" && !allowHostAudience) ||
+      (backgroundOnly && (!allowHostAudience || action.audience !== "host" || action.lifecycle !== "transient"))
+    ) {
+      throw this.actionError(MiniappErrorCode.ACTION_NOT_FOUND, `${target} does not declare action "${actionId}"`)
+    }
+
+    // A routed action runs on the miniapp's backend: nothing on the phone needs to wake.
+    if (action.route) return this.invokeRoutedAction(target, actionId, action.route, params, timeoutMs)
+
+    let releaseWake: (() => Promise<void>) | undefined
+    try {
+      if (action.lifecycle === "transient") {
+        if (!app.local) {
+          throw this.actionError(
+            MiniappErrorCode.WAKE_FAILED,
+            `transient action wake is unavailable for non-local miniapp ${target}`,
+          )
+        }
+        releaseWake = await this.transientActionWakes.acquire(target)
+      } else if (!(await this.startInteropApp(target))) {
+        throw this.actionError(MiniappErrorCode.WAKE_FAILED, `failed to start ${target}`)
+      }
+    } catch (error) {
+      if ((error as {code?: string}).code) throw error
+      throw this.actionError(MiniappErrorCode.WAKE_FAILED, (error as Error)?.message ?? `failed to wake ${target}`)
+    }
+
+    // The wake waited for CONNECT, but the target could have dropped in the gap
+    // before delivery — fail fast rather than arming a timer for a call that
+    // sendToMiniapp would silently drop.
+    if (!this.connectedApps.has(target)) {
+      await releaseWake?.()
+      throw this.actionError(
+        MiniappErrorCode.WAKE_FAILED,
+        `${target} disconnected before the action could be delivered`,
+      )
+    }
+
+    const callId = `act-${Date.now().toString(36)}-${this.actionCallSeq++}`
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = BgTimer.setTimeout(() => {
+        void this.finalizeActionCall(
+          callId,
+          false,
+          undefined,
+          this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`),
+        )
+      }, timeoutMs)
+      this.actionCalls.set(callId, {targetPackageName: target, timer, resolve, reject, releaseWake})
+      this.sendToMiniapp(target, {
+        type: MiniappResponseType.ACTION_CALL,
+        callId,
+        actionId,
+        params,
+        callerPackageName,
+      })
+    })
+  }
+
+  /**
+   * Run a routed action at its route on the miniapp's backend (its `backendUrl` setting), with the person's miniapp
+   * token for that package, as Mentra's Core does for the Mentra MCP. The backend answers `{result}` or
+   * `{error: {code, message}}`; its message comes back to the caller.
+   */
+  private async invokeRoutedAction(
+    target: string,
+    actionId: string,
+    route: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const version = await appRegistry.getActiveVersion(target)
+    if (!version) throw this.actionError(MiniappErrorCode.APP_NOT_FOUND, `Miniapp not found: ${target}`)
+    const manifest = appRegistry.getMiniappManifest(target, version) as InstalledMiniappManifest | null
+    const backendUrl = this.configurationOf(target, manifest ?? undefined).configuration.backendUrl
+    if (typeof backendUrl !== "string" || !backendUrl.trim()) {
+      throw this.actionError(MiniappErrorCode.INTERNAL, `${target} names no backend for action "${actionId}"`)
+    }
+    // The build the call runs decides the token, as at launch (`MiniappLauncher`): a development build may claim any
+    // package name, so its backend gets a local build's token, whether or not a context of it ever ran.
+    if (!cloudClientService.hasCore()) {
+      throw this.actionError(MiniappErrorCode.NOT_CONNECTED, `no Mentra sign-in to call ${target}'s backend`)
+    }
+    const auth = await cloudClientService.getMiniappAuthToken(target, {localBuild: version.startsWith("dev-")})
+    const controller = new AbortController()
+    const timer = BgTimer.setTimeout(() => controller.abort(), timeoutMs)
+    let response: Response
+    try {
+      response = await fetch(`${backendUrl.trim().replace(/\/+$/, "")}${route}`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "Authorization": `Bearer ${auth.token}`},
+        body: JSON.stringify(params ?? {}),
+        signal: controller.signal,
+      })
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw this.actionError(MiniappErrorCode.ACTION_TIMEOUT, `action "${actionId}" timed out after ${timeoutMs}ms`)
+      }
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        `${target}'s backend could not be reached: ${(error as Error)?.message}`,
+      )
+    } finally {
+      BgTimer.clearTimeout(timer)
+    }
+    const body = (await response.json().catch(() => null)) as {result?: unknown; error?: unknown} | null
+    const error = body?.error
+    if (!response.ok || error !== undefined || !body || !("result" in body)) {
+      const message = typeof error === "string" ? error : (error as {message?: unknown} | undefined)?.message
+      throw this.actionError(
+        MiniappErrorCode.INTERNAL,
+        typeof message === "string" && message ? message : `${target}'s backend answered ${response.status}`,
+      )
+    }
+    if (this.actionPayloadTooLarge(body.result)) {
+      throw this.actionError(MiniappErrorCode.PAYLOAD_TOO_LARGE, "action result exceeded the 256 KB cap")
+    }
+    return body.result
+  }
+
+  /** The host invokes a miniapp's action, host-only actions included. The host is not represented as a miniapp. */
+  public invokeActionFromHost(
+    targetPackageName: string,
+    actionId: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 10 * 60_000,
+  ): Promise<unknown> {
+    const boundedTimeout = Math.min(Math.max(timeoutMs, 6_000), 15 * 60_000)
+    return this.invokeDeclaredAction(HOST_ACTION_CALLER, targetPackageName, actionId, params, boundedTimeout, true)
+  }
+
+  /** `session.actions.invoke` adapter around the shared broker. */
   private async handleActionInvoke(
     callerPackageName: string,
     payload: Record<string, unknown>,
     requestId?: string,
   ): Promise<void> {
-    const targetForGate = payload.targetPackageName as string | undefined
-    if (!this.requireSystemCaller(callerPackageName, requestId, "invoke", targetForGate)) return
-
     const target = payload.targetPackageName as string | undefined
+    if (!this.requireSystemCaller(callerPackageName, requestId, "invoke", target)) return
     const actionId = payload.actionId as string | undefined
-    const params = (payload.params as Record<string, unknown> | undefined) ?? {}
+    if (!target || !actionId) {
+      this.sendResult(callerPackageName, requestId, false, undefined, {
+        code: !target ? MiniappErrorCode.APP_NOT_FOUND : MiniappErrorCode.ACTION_NOT_FOUND,
+        message: !target ? "invoke requires a targetPackageName" : "invoke requires an actionId",
+      })
+      return
+    }
     // Floor the timeout at 6s so the host never rejects with ACTION_TIMEOUT before
     // the target SDK's handler-registration window closes. A freshly-woken miniapp
     // buffers an undelivered ACTION_CALL for HANDLER_WAIT_MS (5s in @mentra/miniapp's
@@ -6886,135 +7840,92 @@ class LocalMiniappRuntime {
     // with no caller left to receive its result. 6s = that 5s buffer + 1s for the
     // ACTION_RESULT/NO_ACTION_HANDLER reply to travel back. Keep these in sync.
     const timeoutMs = Math.min(Math.max(Number(payload.timeoutMs) || 30_000, 6_000), 120_000)
-
-    if (this.actionPayloadTooLarge(params)) {
-      this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.PAYLOAD_TOO_LARGE,
-        message: "action params exceeded the 256 KB cap",
-      })
-      return
-    }
-
-    const app = target ? this.interopApps().find((a) => a.packageName === target) : undefined
-    if (!target || !app) {
-      this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.APP_NOT_FOUND,
-        message: `Miniapp not found: ${target ?? "(missing targetPackageName)"}`,
-      })
-      return
-    }
-    if (!actionId) {
-      this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.ACTION_NOT_FOUND,
-        message: "invoke requires an actionId",
-      })
-      return
-    }
-    if (app.compatibility && app.compatibility.isCompatible === false) {
-      this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.APP_NOT_COMPATIBLE,
-        message: `${target} is not compatible with the connected glasses`,
-      })
-      islandNotifications.emit({
-        kind: "version_incompatible",
-        packageName: target,
-        reason: `${target} is not compatible with the connected glasses`,
-        metadata: {missingRequired: app.compatibility.missingRequired ?? [], via: "miniapps.invoke"},
-        timestamp: Date.now(),
-      })
-      return
-    }
-    // Declared-action gate — only once the host populates app.actions (Phase 2);
-    // until then app.actions is undefined and we fall through to NO_ACTION_HANDLER.
-    if (!(app.actions ?? []).some((a) => a.id === actionId)) {
-      this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.ACTION_NOT_FOUND,
-        message: `${target} does not declare action "${actionId}"`,
-      })
-      return
-    }
-
-    // Headless wake + wait for CONNECT (idempotent / fast if already connected).
+    const params = (payload.params as Record<string, unknown> | undefined) ?? {}
     try {
-      await this.wakeInteropApp(target)
-    } catch (e) {
+      const result = await this.invokeDeclaredAction(callerPackageName, target, actionId, params, timeoutMs, false)
+      this.sendResult(callerPackageName, requestId, true, result ?? null)
+      this.auditInterop({caller: callerPackageName, op: "invoke", target, actionId, ok: true})
+    } catch (error) {
+      const code = (error as {code?: string}).code ?? MiniappErrorCode.INTERNAL
+      // A target's own error carries its extra fields through to the caller.
       this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.WAKE_FAILED,
-        message: (e as Error)?.message ?? `failed to wake ${target}`,
+        ...((error as {details?: Record<string, unknown>}).details ?? {}),
+        code,
+        message: (error as Error)?.message ?? "action invocation failed",
       })
-      return
+      this.auditInterop({caller: callerPackageName, op: "invoke", target, actionId, ok: false, errorCode: code})
     }
-
-    // The wake waited for CONNECT, but the target could have dropped in the gap
-    // before delivery — fail fast rather than arming a timer for a call that
-    // sendToMiniapp would silently drop (the caller would otherwise wait the
-    // full invoke timeout for an ACTION_CALL that was never delivered).
-    if (!this.connectedApps.has(target)) {
-      this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.WAKE_FAILED,
-        message: `${target} disconnected before the action could be delivered`,
-      })
-      this.auditInterop({
-        caller: callerPackageName,
-        op: "invoke",
-        target,
-        actionId,
-        ok: false,
-        errorCode: MiniappErrorCode.WAKE_FAILED,
-      })
-      return
-    }
-
-    // Deliver the call and arm the handler timeout; ACTION_RESULT resolves it.
-    const callId = `act-${Date.now().toString(36)}-${this.actionCallSeq++}`
-    const timer = BgTimer.setTimeout(() => {
-      this.actionCalls.delete(callId)
-      this.sendResult(callerPackageName, requestId, false, undefined, {
-        code: MiniappErrorCode.ACTION_TIMEOUT,
-        message: `action "${actionId}" timed out after ${timeoutMs}ms`,
-      })
-    }, timeoutMs)
-    this.actionCalls.set(callId, {callerPackageName, targetPackageName: target, callerRequestId: requestId, timer})
-    this.sendToMiniapp(target, {
-      type: MiniappResponseType.ACTION_CALL,
-      callId,
-      actionId,
-      params,
-      callerPackageName,
-    })
-    this.auditInterop({caller: callerPackageName, op: "invoke", target, actionId, ok: true})
   }
 
-  /** Target → host: forward an ACTION_RESULT back to the caller's pending invoke. */
+  /** The target's context is gone: fail its pending invocations and forget its wake leases. */
+  private clearActionState(packageName: string): void {
+    this.transientActionWakes.forget(packageName)
+    for (const [callId, pending] of this.actionCalls) {
+      if (pending.targetPackageName !== packageName) continue
+      void this.finalizeActionCall(
+        callId,
+        false,
+        undefined,
+        this.actionError(MiniappErrorCode.WAKE_FAILED, `${packageName} disconnected during action execution`),
+      )
+    }
+  }
+
+  private async finalizeActionCall(
+    callId: string,
+    ok: boolean,
+    result?: unknown,
+    error?: Error & {code?: string},
+  ): Promise<void> {
+    const pending = this.actionCalls.get(callId)
+    if (!pending) return
+    this.actionCalls.delete(callId)
+    BgTimer.clearTimeout(pending.timer)
+    try {
+      await pending.releaseWake?.()
+    } catch (releaseError) {
+      console.warn(`${LOG_TAG}: failed to release transient action wake`, releaseError)
+    }
+    if (ok) pending.resolve(result ?? null)
+    else pending.reject(error ?? this.actionError(MiniappErrorCode.INTERNAL, "action handler error"))
+  }
+
+  /** Target → host: resolve the correlated action invocation. */
   private handleActionResult(targetPackageName: string, payload: Record<string, unknown>): void {
     const callId = payload.callId as string | undefined
     if (!callId) return
     const pending = this.actionCalls.get(callId)
-    if (!pending) return
     // Only the invoked target may resolve this call. callIds are guessable
     // (timestamp + seq), so a different connected miniapp must not be able to
     // spoof a result/error for someone else's invoke.
-    if (pending.targetPackageName !== targetPackageName) return
-    this.actionCalls.delete(callId)
-    BgTimer.clearTimeout(pending.timer)
+    if (!pending || pending.targetPackageName !== targetPackageName) return
 
     if (payload.ok === true) {
       const result = payload.result
       if (this.actionPayloadTooLarge(result)) {
-        this.sendResult(pending.callerPackageName, pending.callerRequestId, false, undefined, {
-          code: MiniappErrorCode.PAYLOAD_TOO_LARGE,
-          message: "action result exceeded the 256 KB cap",
-        })
+        void this.finalizeActionCall(
+          callId,
+          false,
+          undefined,
+          this.actionError(MiniappErrorCode.PAYLOAD_TOO_LARGE, "action result exceeded the 256 KB cap"),
+        )
         return
       }
-      this.sendResult(pending.callerPackageName, pending.callerRequestId, true, result ?? null)
-    } else {
-      const error = (payload.error as ({code: string; message: string} & Record<string, unknown>) | undefined) ?? {
-        code: MiniappErrorCode.INTERNAL,
-        message: "action handler error",
-      }
-      this.sendResult(pending.callerPackageName, pending.callerRequestId, false, undefined, error)
+      void this.finalizeActionCall(callId, true, result)
+      return
     }
+
+    const payloadError = payload.error as ({code?: string; message?: string} & Record<string, unknown>) | undefined
+    void this.finalizeActionCall(
+      callId,
+      false,
+      undefined,
+      this.actionError(
+        payloadError?.code ?? MiniappErrorCode.INTERNAL,
+        payloadError?.message ?? "action handler error",
+        payloadError,
+      ),
+    )
   }
 
   private sendResult(
@@ -7174,6 +8085,10 @@ class LocalMiniappRuntime {
 
   public cleanup(): void {
     console.log(`${LOG_TAG}: cleanup()`)
+    // Installs already in flight belong to the ending session: they must
+    // not activate afterwards, and the updates they offered go.
+    this.installSessionEpoch += 1
+    clearRunningUpdateOffers()
     this.visibilityUnsubscribe?.()
     this.visibilityUnsubscribe = null
     this.appStateSubscription?.remove()

@@ -294,6 +294,66 @@ const GlassesDisplayMirror: React.FC<GlassesDisplayMirrorProps> = ({
                 return <Image key={key} source={{uri}} style={frameStyle} resizeMode="contain" />
               }
 
+              if (element?.type === "rich_text") {
+                const raw = parseText(typeof element.text === "string" ? element.text : "")
+                const dimLevel =
+                  typeof elementStyle.dimLevel === "number" && Number.isFinite(elementStyle.dimLevel)
+                    ? Math.max(1, Math.min(14, elementStyle.dimLevel))
+                    : 7
+                const dimOpacity = Math.max(0.25, Math.min(0.85, dimLevel / 15))
+                if (elementStyle.layout === "split_bilingual") {
+                  const secondary = parseText(typeof element.secondary === "string" ? element.secondary : "")
+                  return (
+                    <View key={key} style={frameStyle}>
+                      <View
+                        style={{
+                          flex: 1,
+                          justifyContent: "flex-end",
+                          borderBottomWidth: 1,
+                          borderBottomColor: "rgba(0, 255, 136, 0.28)",
+                          paddingBottom: 3,
+                          overflow: "hidden",
+                        }}>
+                        {secondary ? (
+                          <Text style={[textStyle, styles.cardContent, {opacity: dimOpacity}]} numberOfLines={3}>
+                            {secondary}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={{flex: 1, justifyContent: "flex-start", paddingTop: 3, overflow: "hidden"}}>
+                        {raw ? (
+                          <Text style={[textStyle, styles.cardContent, {opacity: 1}]} numberOfLines={3}>
+                            {raw}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                  )
+                }
+                const spokenChars =
+                  typeof element.spokenChars === "number" && Number.isFinite(element.spokenChars)
+                    ? Math.max(0, Math.min(raw.length, Math.floor(element.spokenChars)))
+                    : 0
+                const spoken = raw.slice(0, spokenChars)
+                const remaining = raw.slice(spokenChars)
+                const upcoming = parseText(typeof element.upcoming === "string" ? element.upcoming : "")
+                return (
+                  <View key={key} style={frameStyle}>
+                    <Text style={[textStyle, styles.cardContent]}>
+                      {spoken ? <Text style={[textStyle, styles.cardContent, {opacity: 1}]}>{spoken}</Text> : null}
+                      {remaining ? (
+                        <Text style={[textStyle, styles.cardContent, {opacity: dimOpacity}]}>{remaining}</Text>
+                      ) : null}
+                    </Text>
+                    {upcoming ? (
+                      <Text style={[textStyle, styles.cardContent, {opacity: dimOpacity, marginTop: 4}]}>
+                        {upcoming}
+                      </Text>
+                    ) : null}
+                  </View>
+                )
+              }
+
               if (element?.type === "text") {
                 const text = parseText(typeof element.text === "string" ? element.text : "")
                 return (

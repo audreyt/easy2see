@@ -126,10 +126,10 @@ export async function findApp(client, bundleId, appId) {
     }
     return app
   }
-  return exactlyOne(
-    await client.request(query("/v1/apps", {"filter[bundleId]": bundleId, "limit": "2"})),
-    `app ${bundleId}`,
-  )
+  // filter[bundleId] also returns apps whose bundle ID only starts with it
+  // (com.mentra.mentra.<suffix>), so keep the exact match.
+  const apps = await collectPaginatedData(client, query("/v1/apps", {"filter[bundleId]": bundleId, "limit": "200"}))
+  return exactlyOne({data: apps.filter((app) => app.attributes?.bundleId === bundleId)}, `app ${bundleId}`)
 }
 
 export async function findBuild(client, {appId, buildNumber, marketingVersion}) {
@@ -515,6 +515,10 @@ export async function assignBuildToGroup(client, {appId, buildId, groupName, exp
   const relationship = `/v1/betaGroups/${group.id}/relationships/builds`
   const existing = await collectPaginatedData(client, query(relationship, {limit: "200"}))
   if (existing.some((build) => build.id === buildId)) return {group, reused: true}
+  // A group with access to all builds (automatic distribution) receives every
+  // build itself, and App Store Connect refuses adding one to it (422): right
+  // after processing, the build may not be listed there yet.
+  if (group.attributes?.hasAccessToAllBuilds === true) return {group, reused: true}
   await client.request(relationship, {
     method: "POST",
     body: JSON.stringify({data: [{type: "builds", id: buildId}]}),
@@ -553,19 +557,32 @@ export async function setBetaBuildWhatsNew(client, {buildId, locale = "en-US", w
   return {localization: localization.data, reused: false}
 }
 
+// An App Store version's name is whatever was typed in App Store Connect, and
+// the console accepts "3.3" for a 3.3.0 bundle (3.3.0 was submitted that way).
+// Version names are therefore matched as numbers, and readers report the
+// three-part form the bundle and the release records use.
+export function canonicalMarketingVersion(versionString) {
+  const parts = String(versionString).split(".")
+  if (parts.length > 3 || !parts.every((part) => /^(0|[1-9]\d*)$/.test(part))) return versionString
+  while (parts.length < 3) parts.push("0")
+  return parts.join(".")
+}
+
 // App Store versions are listed through the app; there is no top-level
 // /v1/appStoreVersions collection (that request answers 403, seen on the
-// first live 3.1.1 submission read-back, run 34891948855).
+// first live 3.1.1 submission read-back, run 34891948855). The versionString
+// filter is exact, so the versions are listed and matched here instead.
 export async function findAppStoreVersion(client, {appId, versionString}) {
-  const response = await client.request(
-    query(`/v1/apps/${encodeURIComponent(appId)}/appStoreVersions`, {
-      "filter[platform]": "IOS",
-      "filter[versionString]": versionString,
-      "limit": "2",
-    }),
+  const versions = await collectPaginatedData(
+    client,
+    query(`/v1/apps/${encodeURIComponent(appId)}/appStoreVersions`, {"filter[platform]": "IOS", "limit": "200"}),
   )
-  if (!Array.isArray(response?.data) || response.data.length === 0) return null
-  return exactlyOne(response, `iOS App Store version ${versionString}`)
+  const expected = canonicalMarketingVersion(versionString)
+  const matches = versions.filter(
+    (version) => canonicalMarketingVersion(version.attributes?.versionString) === expected,
+  )
+  if (matches.length === 0) return null
+  return exactlyOne({data: matches}, `iOS App Store version ${versionString}`)
 }
 
 const PUBLIC_APP_STORE_STATES = new Set(["READY_FOR_DISTRIBUTION", "READY_FOR_SALE"])
@@ -629,7 +646,7 @@ export async function appStoreInventory(client, {app}) {
     current = {
       versionId: currentVersion.id,
       buildId: build.id,
-      marketingVersion: currentVersion.attributes.versionString,
+      marketingVersion: canonicalMarketingVersion(currentVersion.attributes.versionString),
       buildNumber,
       state: currentVersion.attributes?.appStoreState || currentVersion.attributes?.appVersionState,
     }
@@ -658,6 +675,10 @@ const SUBMITTED_APP_STORE_STATES = new Set([
   "READY_FOR_SALE",
 ])
 
+// Submitted with an earlier build, but still cancellable: a new submission of
+// the same version replaces that build.
+const REPLACEABLE_APP_STORE_STATES = new Set(["WAITING_FOR_REVIEW", "IN_REVIEW"])
+
 export async function productionSubmissionStatus(client, {appId, versionString, buildId}) {
   const version = await findAppStoreVersion(client, {appId, versionString})
   if (!version) return {version: null, state: "ABSENT", attachedBuildId: null, promoted: false}
@@ -666,11 +687,20 @@ export async function productionSubmissionStatus(client, {appId, versionString, 
   const state = version.attributes?.appStoreState || version.attributes?.appVersionState
   if (!state) throw new Error(`App Store version ${versionString} has no state`)
   // A version still editable (prepare, developer rejected, App Review
-  // rejected) may carry an earlier build: the submission replaces it. Only a
-  // version already in the review or release flow must carry this build.
+  // rejected) may carry an earlier build: the submission replaces it. So may
+  // one waiting for or in review: the submission (deliver's
+  // reject_if_possible) cancels that review first. One approved or released
+  // must already carry this build.
   if (SUBMITTED_APP_STORE_STATES.has(state) && attachedBuildId !== buildId) {
+    if (REPLACEABLE_APP_STORE_STATES.has(state)) {
+      return {version, state, attachedBuildId, promoted: false, replacing: true}
+    }
+    const fix =
+      state === "PENDING_DEVELOPER_RELEASE"
+        ? " To submit this build instead, reject that build in App Store Connect (Developer Reject), then rerun this job."
+        : " A new build needs a new version (bun run release:prepare-next-family)."
     throw new Error(
-      `Submitted App Store version ${versionString} is attached to build ${attachedBuildId ?? "none"}, not ${buildId}`,
+      `Submitted App Store version ${versionString} is ${state} with build ${attachedBuildId ?? "none"}, not ${buildId}.${fix}`,
     )
   }
   return {version, state, attachedBuildId, promoted: SUBMITTED_APP_STORE_STATES.has(state)}
@@ -898,7 +928,7 @@ async function main() {
       const {appendFileSync} = await import("node:fs")
       appendFileSync(
         process.env.GITHUB_OUTPUT,
-        `promoted=${status.promoted}\nstate=${status.state}\nversion_id=${status.version?.id || ""}\nbuild_id=${build.id}\n`,
+        `promoted=${status.promoted}\nreplacing=${status.replacing === true}\nstate=${status.state}\nversion_id=${status.version?.id || ""}\nbuild_id=${build.id}\n`,
       )
     }
     console.log(`App Store version ${args["app-version"]} is ${status.state} with build ${args["build-number"]}`)

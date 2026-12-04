@@ -1,6 +1,6 @@
 #!/usr/bin/env zx
 
-import {runXcode, signingOnlyFailure} from '../ci/pr-ios/xcode-attempt.mjs';
+import {compilationCacheSettings, runXcode, signingOnlyFailure} from '../ci/pr-ios/xcode-attempt.mjs';
 import { setBuildEnv } from './set-build-env.mjs';
 import { withRetry, isSPMOrSentryTransientError, writeSummary } from './release-utils.mjs';
 import {
@@ -10,10 +10,11 @@ import {
 } from './release-bundle-config.mjs';
 import { validateIosSdkAnalyticsMetadata } from './release-sdk-metadata.mjs';
 import { getBuildNumber } from './build-number.mjs';
-import { cp, mkdir } from 'fs/promises';
+import { cp, mkdir, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
 import path from 'path';
 import os from 'os';
+import { createRequire } from 'module';
 
 // Expo's export:embed command sets production mode after the CLI starts, which
 // is too late for its Babel transform to inline inherited EXPO_PUBLIC_* values.
@@ -64,9 +65,9 @@ function loadASCConfig() {
 console.log('\n━━━ Step 1: Reading version from .env ━━━');
 await setBuildEnv();
 
-const version = process.env.EXPO_PUBLIC_MENTRAOS_VERSION;
+const version = process.env.MENTRA_APP_IDENTITY;
 if (!version) {
-  console.error('EXPO_PUBLIC_MENTRAOS_VERSION not found in .env');
+  console.error('MENTRA_APP_IDENTITY not found in .env');
   process.exit(1);
 }
 
@@ -123,6 +124,11 @@ console.log(`Passing ${archiveBuildSettings.length - 1} build variables as Xcode
 // the unique line "13B07F951A680F5B00A75B9A /* Release */" in pbxproj.
 // Static libs and Debug configs are untouched.
 const isCIForSigning = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
+// The app this build is (MENTRA_APP_TRACK; the iOS bundle ID is the Android
+// package), and its App Store profile: match's for the Mentra App, the one
+// release-ios.yml installs for the dev app.
+const bundleId = createRequire(import.meta.url)('./android-package-name.cjs').resolveAndroidPackageName();
+const appStoreProfile = process.env.MENTRA_IOS_APPSTORE_PROFILE || `match AppStore ${bundleId}`;
 if (isCIForSigning) {
   const pbxprojPath = path.resolve('ios/Mentra.xcodeproj/project.pbxproj');
   let pbxproj = await (await import('fs/promises')).readFile(pbxprojPath, 'utf-8');
@@ -147,11 +153,11 @@ if (isCIForSigning) {
 \t\t\t\tCODE_SIGN_STYLE = Manual;
 \t\t\t\tCODE_SIGN_IDENTITY = "Apple Distribution";
 \t\t\t\t"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
-\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "match AppStore com.mentra.mentra";`,
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "${appStoreProfile}";`,
   );
   pbxproj = before + updatedAfter;
   await (await import('fs/promises')).writeFile(pbxprojPath, pbxproj);
-  console.log('Patched pbxproj: Mentra Release → Manual signing with match profile');
+  console.log(`Patched pbxproj: Mentra Release → Manual signing with ${appStoreProfile}`);
 }
 
 // ── Step 3.5: Resolve Mapbox SPM + make archive retry the build-order race ─────
@@ -233,11 +239,15 @@ await withRetry(
     if (process.env.MENTRA_CI_KEYCHAIN) {
       args.push(`OTHER_CODE_SIGN_FLAGS=--keychain ${process.env.MENTRA_CI_KEYCHAIN} --timestamp=none`);
     }
+    // MentraOS's coordinated workflow restores and saves build/CompilationCache
+    // (MENTRA_NATIVE_BUILD_CACHE); elsewhere the store stays on the Mac.
     if (process.env.MENTRA_NATIVE_BUILD_CACHE === 'true') {
       args.push('COMPILATION_CACHE_ENABLE_CACHING=YES',
-        `COMPILATION_CACHE_CAS_PATH=${path.resolve('build/CompilationCache')}`,
-        '-showBuildTimingSummary');
+        `COMPILATION_CACHE_CAS_PATH=${path.resolve('build/CompilationCache')}`);
+    } else {
+      args.push(...compilationCacheSettings);
     }
+    args.push('-showBuildTimingSummary');
     // Keep the first transient diagnostic even if later parallel compile logs
     // push it out of runXcode's bounded tail.
     let transientEvidence = '';
@@ -270,9 +280,36 @@ console.log('\n━━━ Step 5: Exporting IPA ━━━');
 const exportPath = path.resolve('build/ios-export');
 // Clean previous export to avoid picking up stale IPAs
 await $`rm -rf ${exportPath}`;
-const exportOptionsPlist = isCIForSigning
-  ? path.resolve('ci/ios-export/ExportOptions-Match.plist')
-  : path.resolve('ci/ios-export/ExportOptions.plist');
+// CI exports with the profile it archived with; a laptop signs automatically.
+let exportOptionsPlist = path.resolve('ci/ios-export/ExportOptions.plist');
+if (isCIForSigning) {
+  exportOptionsPlist = path.resolve('build/ExportOptions-CI.plist');
+  await mkdir(path.dirname(exportOptionsPlist), { recursive: true });
+  await writeFile(exportOptionsPlist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>teamID</key>
+	<string>T5XXXL6N36</string>
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>${bundleId}</key>
+		<string>${appStoreProfile}</string>
+	</dict>
+	<key>uploadBitcode</key>
+	<false/>
+	<key>uploadSymbols</key>
+	<true/>
+	<key>destination</key>
+	<string>export</string>
+</dict>
+</plist>
+`);
+}
 
 // NOTE: -exportArchive does NOT take -derivedDataPath (xcodebuild errors:
 // "The flag -scheme, -testProductsPath, or -xctestrun is required when
@@ -346,7 +383,7 @@ if (!ascConfig || !ascConfig.ASC_API_KEY_ID || !ascConfig.ASC_API_ISSUER_ID || !
     // Print a clear warning so the user can investigate.
     console.warn('\n⚠️  TestFlight upload failed — continuing because the signed IPA');
     console.warn('   was still published to the GitHub release.');
-    console.warn('   Common cause: EXPO_PUBLIC_MENTRAOS_VERSION matches a previously');
+    console.warn('   Common cause: the release identity matches a previously');
     console.warn('   approved/closed TestFlight train. Bump it to enable TestFlight.');
     console.warn('   Original error:', err?.message || err);
     testflightStatus = 'failure';
@@ -354,7 +391,7 @@ if (!ascConfig || !ascConfig.ASC_API_KEY_ID || !ascConfig.ASC_API_ISSUER_ID || !
     // otherwise show the first line of the error.
     const msg = String(err?.message || err || '');
     if (/closed for new build submissions|must contain a higher version|Invalid Pre-Release Train/i.test(msg)) {
-      testflightDetail = 'version closed (bump EXPO_PUBLIC_MENTRAOS_VERSION)';
+      testflightDetail = 'version closed (bump the release identity)';
     } else {
       testflightDetail = msg.split('\n')[0].slice(0, 200);
     }

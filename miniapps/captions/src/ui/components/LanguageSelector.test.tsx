@@ -1,0 +1,38 @@
+import {GlobalRegistrator} from "@happy-dom/global-registrator"
+import {afterAll, beforeAll, expect, mock, test} from "bun:test"
+import {act} from "react"
+import {createRoot} from "react-dom/client"
+
+import {LanguageSelector} from "./LanguageSelector"
+
+beforeAll(() => {
+  GlobalRegistrator.register()
+  ;(globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true
+})
+afterAll(() => GlobalRegistrator.unregister())
+
+test.each([
+  {picks: ["Français"], language: "fr-FR", hints: []},
+  {picks: ["Chinese (Traditional)", "English"], language: "zh-TW", hints: ["en-US"]},
+])("a resent copy of the saved settings keeps $language and hints until Save", async ({picks, language, hints}) => {
+  const onSave = mock(async (_language: string, _hints: string[]) => {})
+  const root = createRoot(document.body.appendChild(document.createElement("div")))
+  const render = () =>
+    root.render(<LanguageSelector currentLanguage="auto" currentHints={[]} onSave={onSave} onCancel={() => {}} />)
+  const press = (text: string) => {
+    const button = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes(text))
+    if (!button) throw new Error(`Missing language picker button: ${text}`)
+    button.click()
+  }
+
+  try {
+    await act(render)
+    for (const pick of picks) await act(() => press(pick))
+    await act(render) // the background's resync: equal settings, a new hints array
+    await act(async () => press("Save"))
+
+    expect(onSave).toHaveBeenCalledWith(language, hints)
+  } finally {
+    await act(() => root.unmount())
+  }
+})

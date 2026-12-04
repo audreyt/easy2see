@@ -1,14 +1,20 @@
 import {useState, useEffect} from "react"
 
-import {RecordingNotice, TranslationSettings} from "../hooks/useSettings"
+import {GeminiApiKeyStatus} from "../hooks/useGeminiKeyStatus"
+import {RecordingNotice, TranslationEngine, TranslationSettings} from "../hooks/useSettings"
 import {DisplayPreview} from "../hooks/useTranslations"
 
 interface SettingsProps {
   settings: TranslationSettings | null
   displayPreview: DisplayPreview | null
   recording?: RecordingNotice | null
+  geminiKeyStatus?: GeminiApiKeyStatus | null
+  geminiKeySaving?: boolean
+  onSaveGeminiKey?: (key: string) => void
+  onClearGeminiKey?: () => void
   accentColor?: string
   accentForeground?: string
+  onUpdateTranslationEngine: (engine: TranslationEngine) => Promise<boolean>
   onUpdateDisplayLines: (lines: number) => Promise<boolean>
   onUpdateDisplayWidth: (width: number) => Promise<boolean>
   onUpdateWordBreaking: (enabled: boolean) => Promise<boolean>
@@ -21,8 +27,13 @@ export function Settings({
   settings,
   displayPreview,
   recording = null,
+  geminiKeyStatus = null,
+  geminiKeySaving = false,
+  onSaveGeminiKey,
+  onClearGeminiKey,
   accentColor = "#2089F3",
   accentForeground = "#FFFFFF",
+  onUpdateTranslationEngine,
   onUpdateDisplayLines,
   onUpdateDisplayWidth,
   onUpdateWordBreaking,
@@ -30,6 +41,10 @@ export function Settings({
   onUpdateGlassesDisplayMode,
   onUpdateSaveRecording,
 }: SettingsProps) {
+  const [translationEngine, setTranslationEngine] = useState<TranslationEngine>(
+    settings?.translationEngine ?? "local",
+  )
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState("")
   const [displayLines, setDisplayLines] = useState(settings?.displayLines || 3)
   const [displayWidth, setDisplayWidth] = useState(settings?.displayWidth || 1)
   const [wordBreaking, setWordBreaking] = useState(settings?.wordBreaking ?? false)
@@ -42,6 +57,7 @@ export function Settings({
   // Sync local state with props when settings change (e.g., from SSE update or initial load)
   useEffect(() => {
     if (settings) {
+      setTranslationEngine(settings.translationEngine ?? "local")
       setDisplayLines(settings.displayLines)
       setDisplayWidth(settings.displayWidth)
       setWordBreaking(settings.wordBreaking)
@@ -50,6 +66,31 @@ export function Settings({
       setSaveRecording(settings.saveRecording ?? false)
     }
   }, [settings])
+
+  const handleTranslationEngineChange = async (engine: TranslationEngine) => {
+    setTranslationEngine(engine)
+    const success = await onUpdateTranslationEngine(engine)
+    if (!success) {
+      setTranslationEngine(settings?.translationEngine ?? "local")
+    }
+  }
+
+  const handleSaveGeminiKey = () => {
+    const trimmed = geminiKeyDraft.trim()
+    if (!trimmed) return
+    setGeminiKeyDraft("")
+    onSaveGeminiKey?.(trimmed)
+  }
+
+  const handleClearGeminiKey = () => {
+    setGeminiKeyDraft("")
+    onClearGeminiKey?.()
+  }
+
+  const geminiKeyBadge =
+    geminiKeyStatus?.source === "keychain"
+        ? {label: "Active (Saved)", tone: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"}
+        : {label: "Not configured", tone: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"}
 
   const handleDisplayLinesChange = async (lines: number) => {
     setDisplayLines(lines) // Optimistic update
@@ -136,6 +177,101 @@ export function Settings({
               Translation will appear here
             </p>
           )}
+        </div>
+      </div>
+
+      {/* Translation Engine */}
+      <div className="space-y-4">
+        <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+          Translation Engine
+        </h2>
+
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-zinc-800 space-y-3">
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                {engine: "auto", label: "Gemini Live (Cloud)"},
+                {engine: "tibetan_in", label: "Tibetan Input (Cloud)"},
+                {engine: "local", label: "On-Device"},
+              ] as const
+            ).map(({engine, label}) => (
+              <button
+                key={engine}
+                type="button"
+                onClick={() => void handleTranslationEngineChange(engine)}
+                className={`py-2.5 px-2 rounded-xl text-sm font-medium font-['Red_Hat_Display'] transition-colors ${
+                  translationEngine === engine
+                    ? "shadow-sm"
+                    : "bg-gray-50 text-gray-900 hover:bg-gray-100 dark:bg-zinc-800 dark:text-zinc-50 dark:hover:bg-zinc-700"
+                }`}
+                style={translationEngine === engine ? {backgroundColor: accentColor, color: accentForeground} : {}}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-gray-600 dark:text-zinc-400 font-['Red_Hat_Display'] leading-relaxed">
+            {translationEngine === "auto"
+              ? "Audio is sent to Gemini cloud processing, with Apple on-device fallback for supported languages."
+              : translationEngine === "tibetan_in"
+                ? "Audio is sent to Gemini cloud processing for spoken Tibetan (བོད་སྐད) translation."
+                : "Apple speech and translation run on this device. Language models may need downloading."}
+          </p>
+
+          {/* Divider */}
+          <div className="h-px bg-gray-100 dark:bg-zinc-800 w-full" />
+
+          {/* Gemini API Key (iOS Keychain runtime configuration) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+                Gemini API Key
+              </span>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold font-['Red_Hat_Display'] ${geminiKeyBadge.tone}`}>
+                {geminiKeyBadge.label}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                placeholder={
+                  geminiKeyStatus?.configured ? "Paste new key to override…" : "Paste Gemini API key…"
+                }
+                value={geminiKeyDraft}
+                onChange={(e) => setGeminiKeyDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleSaveGeminiKey()
+                }}
+                aria-label="Gemini API Key"
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-sm text-gray-900 dark:text-zinc-50 placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 font-['Red_Hat_Display']"
+              />
+              <button
+                type="button"
+                disabled={geminiKeySaving || !geminiKeyDraft.trim()}
+                onClick={handleSaveGeminiKey}
+                className="px-3.5 py-2 rounded-xl text-sm font-semibold font-['Red_Hat_Display'] transition-colors disabled:opacity-40 flex-shrink-0"
+                style={{backgroundColor: accentColor, color: accentForeground}}>
+                {geminiKeySaving ? "Saving…" : "Save"}
+              </button>
+              {geminiKeyStatus?.source === "keychain" && (
+                <button
+                  type="button"
+                  disabled={geminiKeySaving}
+                  onClick={handleClearGeminiKey}
+                  className="px-3 py-2 rounded-xl text-sm font-medium font-['Red_Hat_Display'] bg-gray-100 hover:bg-gray-200 text-gray-700 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 transition-colors disabled:opacity-40 flex-shrink-0">
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display'] leading-snug">
+              Stored privately in this device&apos;s iOS Keychain. Required for Gemini Live and Tibetan translation.
+            </p>
+          </div>
         </div>
       </div>
 

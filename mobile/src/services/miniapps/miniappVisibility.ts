@@ -4,14 +4,25 @@ import {appRegistry} from "@mentra/engine-host-internal"
 import {
   linkLingoPackageName,
   mentraCallPackageName,
+  miniappDeveloperPackageName,
   shouldHideMiniapp as shouldHideByPolicy,
 } from "@/constants/miniapps"
+import {isMiniappDevelopmentAllowed} from "@/services/deployment/miniappDevelopmentPolicy"
 import {deploymentStore} from "@/services/deployment/store"
 import type {ActiveDeployment} from "@/services/deployment/types"
 
 /** LinkLingo is available only while the local Super Mode setting is enabled. */
 export const isSuperModeMiniappAllowed = (packageName: string): boolean =>
   packageName !== linkLingoPackageName || engine.settings.get(SETTINGS.super_mode.key) === true
+
+/**
+ * Miniapp Developer is a launcher entry (Home and All Apps) only while its
+ * setting is on. Its tools stay reachable from Settings either way. This is a
+ * launcher gate, not the Home `hidden` flag: All Apps deliberately ignores
+ * `hidden`, so that flag alone left the shortcut in the drawer.
+ */
+export const isHiddenFromLaunchers = (packageName: string): boolean =>
+  packageName === miniappDeveloperPackageName && engine.settings.get(SETTINGS.miniapp_dev_mode.key) !== true
 
 export function isDeploymentManagedCall(deployment: ActiveDeployment = deploymentStore.getActive()): boolean {
   return (
@@ -35,14 +46,18 @@ export const shouldSkipMiniappInstall = (packageName: string): boolean => {
 
 /**
  * Also gate cached home/All Apps entries on the verified workspace release. A
- * scanned developer Call stands in for it only in super mode, matching the
- * engine's `isDevMiniappAllowed`.
+ * developer Call (a scanned dev build or a release-QR install) stands in for it
+ * where development is allowed, matching the engine's policy.
  */
 export const shouldHideMiniapp = (packageName: string, version?: string, options?: {dev?: boolean}): boolean => {
   if (shouldSkipMiniappInstall(packageName)) return true
   const deployment = deploymentStore.getActive()
   if (packageName !== mentraCallPackageName || deployment.kind !== "workspace") return false
-  if (options?.dev || version?.startsWith("dev-")) return engine.settings.get(SETTINGS.super_mode.key) !== true
+  const developerBuild =
+    options?.dev ||
+    version?.startsWith("dev-") ||
+    (version !== undefined && appRegistry.getReleaseIdentity(packageName, version)?.source === "direct_download")
+  if (developerBuild) return !isMiniappDevelopmentAllowed(deployment)
   const entry = deployment.manifest.miniapps.managed.find((item) => item.packageName === packageName)
   if (!entry || (version !== undefined && version !== entry.version)) return true
   const identity = appRegistry.getReleaseIdentity(packageName, entry.version)

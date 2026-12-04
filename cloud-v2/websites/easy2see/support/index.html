@@ -6,14 +6,14 @@
     <title data-zh="Easy2See 支援">Easy2See Support</title>
     <meta
       name="description"
-      content="Get help with Easy2See: setup with or without glasses, preparing models, requirements, and how to contact support." data-zh="取得 Easy2See 的協助：有眼鏡與沒有眼鏡的設定、準備模型、需求，以及如何聯絡支援。" />
+      content="Get help with Easy2See: setup with or without glasses, translation modes, preparing models, requirements, and how to report an issue." data-zh="取得 Easy2See 的協助：有眼鏡與沒有眼鏡的設定、翻譯模式、準備模型、需求，以及如何回報問題。" />
     <meta name="theme-color" content="#faf8f3" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1d1719" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
     <link rel="canonical" href="https://easy2see.app/support/" />
     <link rel="icon" href="/assets/easy2see-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/site.css" />
-  
+
     <script>(function(){
 var K='easy2see-lang',d=document.documentElement,s=null,q=null;
 try{q=new URLSearchParams(location.search).get('lang');s=localStorage.getItem(K);}catch(e){}
@@ -52,19 +52,22 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <p class="eyebrow">Support</p>
           <h1>How can we help?</h1>
           <p class="lede">
-            Easy2See is made by Audrey Tang. Its first App Store release is being prepared and it is not yet available
+            Easy2See is an independent fork of MentraOS. Its first App Store release is being prepared and it is not yet available
             to download.
           </p>
         </div>
 
         <div class="prose">
           <div class="note">
-            <h2>Contact support</h2>
+            <h2>Report an issue</h2>
             <p>
-              Email <a href="mailto:au@civic.ai?subject=Easy2See%20support">au@civic.ai</a>. Please tell us your iPhone
-              model, iOS version, and what you were doing when the problem happened.
+              Open an issue on the <a href="https://github.com/audreyt/easy2see/issues">Easy2See GitHub issues page</a>. Please tell us your iPhone model, iOS
+              version, and what you were doing when the problem happened.
             </p>
-            <p>Please do not attach recordings or other sensitive content. We can usually help without them.</p>
+            <p>
+              Issues are public. Please do not include recordings, credentials, API keys, transcripts or other sensitive
+              content. We can usually help without them.
+            </p>
           </div>
 
           <h2>Set up without glasses</h2>
@@ -84,6 +87,14 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             needed for the feature that uses it.
           </p>
 
+          <h2>Translation modes</h2>
+          <p>
+            Translation has two engines. The On-Device engine uses Apple's on-device translation and never sends your
+            input over the network. The Gemini Live engine is opt-in: it needs your own Gemini API key, and the speech or
+            text you translate is sent to Google under Google's own policies. Some languages, such as Tibetan, need the
+            Gemini engine. See the <a href="/privacy/">privacy policy</a>.
+          </p>
+
           <h2>Preparing models</h2>
           <p>
             Some language and speech models are downloaded to your phone before you can use them. Connect to the
@@ -97,6 +108,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             <li>Microphone and speech recognition access for captions and translation.</li>
             <li>Supported display glasses, such as Even G2, for the glasses teleprompter.</li>
             <li>iOS 26 or later with Apple Intelligence available, for AI cues.</li>
+            <li>Your own Gemini API key, only if you want Gemini translation.</li>
           </ul>
 
           <h2>Features</h2>
@@ -114,11 +126,12 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             </li>
             <li>Glasses not found: check that Bluetooth is allowed and that the glasses are charged and nearby.</li>
             <li>No AI cues: they need iOS 26 or later with Apple Intelligence available on your device.</li>
+            <li>Gemini translation fails: check your Gemini API key and connection, or switch to the On-Device engine.</li>
           </ul>
 
           <h2>Deleting your data</h2>
           <p>
-            Easy2See keeps your content on your device. Deleting the app removes its local data. Files you exported or
+            Easy2See stores your content on your device. Deleting the app removes its local data. Input you sent to Google through Gemini translation is handled under Google's policies, so deleting the app does not remove it. Files you exported or
             shared elsewhere stay where you saved them, and you need to delete those yourself.
           </p>
         </div>
@@ -127,7 +140,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
     <footer class="site-footer">
       <div class="column">
-        <p>Easy2See by Audrey Tang. App Store release in preparation.</p>
+        <p>Easy2See. App Store release in preparation.</p>
         <p>
           A <a href="https://github.com/audreyt/easy2see">fork</a> of <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> by Mentra Labs, Inc. and
           contributors, under the
@@ -136,7 +149,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <p>
           <a href="/">Home</a> &middot; <a href="/support/">Support</a> &middot;
           <a href="/privacy/">Privacy</a> &middot;
-          <a href="mailto:au@civic.ai">au@civic.ai</a>
+          <a href="https://github.com/audreyt/easy2see/issues">Issues</a>
         </p>
       </div>
     </footer>
@@ -160,18 +173,17 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <div class="page-head">
           <p class="eyebrow">支援</p>
           <h1>需要什麼協助？</h1>
-          <p class="lede">Easy2See 由唐鳳製作。首個 App Store 版本正在準備中，目前還不能下載。</p>
+          <p class="lede">Easy2See 是 MentraOS 的獨立分支版本。首個 App Store 版本正在準備中，目前還不能下載。</p>
         </div>
 
         <div class="prose">
           <div class="note">
-            <h2>聯絡支援</h2>
+            <h2>回報問題</h2>
             <p>
-              請寄信到
-              <a href="mailto:au@civic.ai?subject=Easy2See%20%E6%94%AF%E6%8F%B4">au@civic.ai</a>。請告訴我們你的 iPhone
+              請到 <a href="https://github.com/audreyt/easy2see/issues">Easy2See 的 GitHub 問題回報頁面</a>開一個 issue。請告訴我們你的 iPhone
               機型、iOS 版本，以及問題發生時你正在做什麼。
             </p>
-            <p>請不要附上錄音或其他敏感內容。沒有這些，我們通常也能幫上忙。</p>
+            <p>Issue 是公開的。請不要附上錄音、憑證、API 金鑰、逐字稿或其他敏感內容。沒有這些，我們通常也能幫上忙。</p>
           </div>
 
           <h2>不使用眼鏡進行設定</h2>
@@ -189,6 +201,13 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             沒有顯示器，無法顯示字幕或提詞器文字。出現提示時請允許藍牙存取，然後在應用程式中配對眼鏡。某些功能也可能要求相機、相片或區域網路的存取權限。每一項都是選用的，只有用到對應功能時才需要。
           </p>
 
+          <h2>翻譯模式</h2>
+          <p>
+            翻譯有兩種引擎。「在裝置上」引擎使用 Apple 的裝置端翻譯，不會透過網路傳送你的輸入。Gemini Live
+            引擎需要你主動選用：它需要你自己的 Gemini API 金鑰，你要翻譯的語音或文字會傳送給 Google，並適用 Google
+            自己的政策。部分語言（例如藏語）需要 Gemini 引擎。請參閱<a href="/privacy/">隱私權政策</a>。
+          </p>
+
           <h2>準備模型</h2>
           <p>
             部分語言與語音模型需要先下載到你的手機才能使用。準備模型時請連上網際網路。下載來自 Apple 與 GitHub
@@ -201,6 +220,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             <li>即時字幕與翻譯需要麥克風與語音辨識的存取權限。</li>
             <li>眼鏡提詞器需要支援的顯示眼鏡，例如 Even G2。</li>
             <li>AI 提示需要 iOS 26 或更新版本，且裝置可使用 Apple Intelligence。</li>
+            <li>你自己的 Gemini API 金鑰，僅在你想使用 Gemini 翻譯時需要。</li>
           </ul>
 
           <h2>功能</h2>
@@ -216,12 +236,13 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             <li>沒有字幕：請到 iOS「設定」，再進入 Easy2See，確認已允許麥克風與語音辨識。</li>
             <li>找不到眼鏡：請確認已允許藍牙，且眼鏡已充電並在附近。</li>
             <li>沒有 AI 提示：需要 iOS 26 或更新版本，且你的裝置可使用 Apple Intelligence。</li>
+            <li>Gemini 翻譯失敗：請檢查你的 Gemini API 金鑰與網路連線，或改用「在裝置上」引擎。</li>
           </ul>
 
           <h2>刪除你的資料</h2>
           <p>
             Easy2See
-            把你的內容留在你的裝置上。刪除應用程式就會移除它的本機資料。你匯出或分享到其他地方的檔案會留在你儲存的位置，需要由你自行刪除。
+            把你的內容儲存在你的裝置上。刪除應用程式就會移除它的本機資料。你透過 Gemini 翻譯傳給 Google 的輸入，由 Google 依其政策處理，刪除應用程式並不會移除它。你匯出或分享到其他地方的檔案會留在你儲存的位置，需要由你自行刪除。
           </p>
         </div>
       </div>
@@ -229,7 +250,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
     <footer class="site-footer">
       <div class="column">
-        <p>Easy2See 由唐鳳製作。App Store 版本籌備中。</p>
+        <p>Easy2See。App Store 版本籌備中。</p>
         <p>
           本專案是 Mentra Labs, Inc. 與貢獻者所開發之
           <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> 的<a href="https://github.com/audreyt/easy2see">分支版本</a>，採用
@@ -238,7 +259,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <p>
           <a href="/">首頁</a> &middot; <a href="/support/">支援</a> &middot;
           <a href="/privacy/">隱私權</a> &middot;
-          <a href="mailto:au@civic.ai">au@civic.ai</a>
+          <a href="https://github.com/audreyt/easy2see/issues">問題回報</a>
         </p>
       </div>
     </footer>

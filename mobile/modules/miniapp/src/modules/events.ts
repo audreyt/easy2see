@@ -33,10 +33,16 @@ import {EventEmitter} from "eventemitter3"
 import {makeRequestId} from "../envelope"
 import {MiniappRequestType, MiniappStreamType} from "../protocol"
 import {MiniappSession} from "../session"
+import {resolveSpeechProcessing, type SpeechProcessing, type SpeechSubscriptionOptions} from "./speechProcessing"
 
 export type UnsubscribeFn = () => void
 
-/** @internal Host-selected delivery target for a transcription event. */
+/**
+ * @internal Delivery class the host tags a transcription event with. Hosts
+ * address each event to the listeners that should get it; SDKs from before
+ * `processing` filter on this tag instead: `"forceLocal"` reaches `localOnly`
+ * listeners, `"default"` the others, `"all"` everyone.
+ */
 export type TranscriptionEventRoute = "default" | "forceLocal" | "all"
 
 // ---------------------------------------------------------------------------
@@ -48,13 +54,9 @@ export interface TranscriptionData {
   text: string
   isFinal: boolean
   language?: string
-  /** Which on-device engine produced this event (forceLocal listeners only). */
-  provider?: "apple-speech" | "sherpa"
-  /**
-   * Contract A: the requested on-device engine cannot serve this stream —
-   * e.g. `engine: "apple"` on Android, or no on-device recognizer. `text` is
-   * empty; `unavailableReason` carries the native verdict. Never a cloud hop.
-   */
+  /** Where the text was transcribed: `"cloud"`, or `"local"` for the phone's on-device model. */
+  source: "cloud" | "local"
+  provider?: string
   unavailable?: boolean
   unavailableReason?: string
 }
@@ -70,6 +72,11 @@ export interface TranslationData {
   utteranceId?: string
   /** Speaker id when the provider reports diarization. */
   speakerId?: string
+  /** Gemini is cloud processing even when delivered by the phone's native bridge. */
+  source?: "cloud" | "local"
+  provider?: string
+  unavailable?: boolean
+  unavailableReason?: string
 }
 
 export interface ButtonPressData {
@@ -159,6 +166,10 @@ export interface NotificationDismissedData {
 export interface VadData {
   /** True while the user is speaking (voice detected), false when silent. */
   status: boolean
+  /** 0 while speaking; on a silence event, how long the audio has already been silent. */
+  silentForMs?: number
+  /** Unix epoch milliseconds of the transition, when the host reports it. */
+  timestamp?: number
 }
 
 export interface TouchData {
@@ -182,16 +193,12 @@ export class EventManager {
   private listenerSeq = 0
   private transcriptionListeners = new Map<
     string,
-    {stream: string; forceLocal: boolean; invoke: (data: unknown, route?: TranscriptionEventRoute) => void}
+    {stream: string; processing: SpeechProcessing; engine?: SpeechSubscriptionOptions["engine"]; invoke: (data: unknown, route?: TranscriptionEventRoute) => void}
   >()
   private retireListeners = new Set<() => void>()
   private readonly emitter = new EventEmitter()
   /** Stream -> ref count. Outbound SUBSCRIBE tracks active streams and routing changes. */
   private readonly refCounts = new Map<string, number>()
-  /** Transcription stream -> refs that require on-device-only processing. */
-  private readonly forceLocalRefCounts = new Map<string, number>()
-  /** Transcription stream -> requested on-device engine -> ref count (Contract A). */
-  private readonly engineRefCounts = new Map<string, Map<"auto" | "sherpa" | "apple", number>>()
 
   constructor(private readonly session: MiniappSession) {}
 
@@ -206,31 +213,30 @@ export class EventManager {
    * the outbound SUBSCRIBE list. Native already knows to deliver UI envelopes
    * via a separate envelope `type`; the EventManager only routes them
    * locally.
+   *
+   * `processing` applies to transcription and translation streams.
    */
-  subscribe(
-    stream: string,
-    handler: (data: unknown) => void,
-    options: {forceLocal?: boolean; engine?: "auto" | "sherpa" | "apple"} = {},
-  ): UnsubscribeFn {
+  subscribe(stream: string, handler: (data: unknown) => void, options: SpeechSubscriptionOptions = {}): UnsubscribeFn {
     const isInternal = stream.startsWith("_")
-    const isSpeechStream =
-      stream.startsWith(`${MiniappStreamType.TRANSCRIPTION}:`) || stream.startsWith(`${MiniappStreamType.TRANSLATION}:`)
-    const forceLocal = options.forceLocal === true && isSpeechStream
-    const engine =
-      stream.startsWith(`${MiniappStreamType.TRANSCRIPTION}:`) &&
-      (options.engine === "sherpa" || options.engine === "apple")
-        ? options.engine
-        : "auto"
     const isTranscription = stream.startsWith(`${MiniappStreamType.TRANSCRIPTION}:`)
-    const listenerId = isTranscription ? `${this.listenerScope}:${++this.listenerSeq}` : undefined
+    const isTranslation = stream.startsWith(`${MiniappStreamType.TRANSLATION}:`)
+    const isSpeech = isTranscription || isTranslation
+    const processing = isSpeech ? resolveSpeechProcessing(options, "events.subscribe(options)") : "preferCloud"
+    const localOnly = processing === "localOnly"
+    const listenerId = isSpeech ? `${this.listenerScope}:${++this.listenerSeq}` : undefined
     let active = true
     const listener = (data: unknown, route?: TranscriptionEventRoute) => {
       if (!active) return
-      if (isSpeechStream) {
-        // Hosts that predate routed speech events omit `route`. Treat those
-        // events as the default/cloud path so a forceLocal listener can
-        // never accidentally receive cloud text.
-        if (forceLocal ? route !== "forceLocal" && route !== "all" : route === "forceLocal") return
+      if (isSpeech) {
+        // The host tags every transcription event with the class it is for.
+        // Hosts that predate routed transcription events omit `route`. Treat
+        // those events as the cloud path so a localOnly listener can never
+        // accidentally receive cloud text.
+        if (localOnly ? route !== "forceLocal" && route !== "all" : route === "forceLocal") return
+        if (localOnly && typeof data === "object" && data !== null) {
+          if ("source" in data && data.source === "cloud") return
+          if ("provider" in data && (data.provider === "gemini-live" || data.provider === "gemini-tibetan-in")) return
+        }
       }
       handler(data)
     }
@@ -239,33 +245,12 @@ export class EventManager {
       active = false
     }
     this.retireListeners.add(retire)
-    if (listenerId) this.transcriptionListeners.set(listenerId, {stream, forceLocal, invoke: listener})
-    let engineWinnerChanged = false
-    if (forceLocal) {
-      const engines = this.engineRefCounts.get(stream) ?? new Map()
-      const winnerBefore =
-        (engines.get("apple") ?? 0) > 0 ? "apple" : (engines.get("sherpa") ?? 0) > 0 ? "sherpa" : "auto"
-      engines.set(engine, (engines.get(engine) ?? 0) + 1)
-      this.engineRefCounts.set(stream, engines)
-      const winnerAfter =
-        (engines.get("apple") ?? 0) > 0 ? "apple" : (engines.get("sherpa") ?? 0) > 0 ? "sherpa" : "auto"
-      engineWinnerChanged = winnerBefore !== winnerAfter
-    }
+    if (listenerId) this.transcriptionListeners.set(listenerId, {stream, processing, engine: options.engine, invoke: listener})
     if (!isInternal) {
       const before = this.refCounts.get(stream) ?? 0
       this.refCounts.set(stream, before + 1)
-      const forceLocalBefore = this.forceLocalRefCounts.get(stream) ?? 0
-      const defaultBefore = before - forceLocalBefore
-      if (forceLocal) this.forceLocalRefCounts.set(stream, forceLocalBefore + 1)
-      if (
-        isTranscription ||
-        before === 0 ||
-        (forceLocal && forceLocalBefore === 0) ||
-        (!forceLocal && defaultBefore === 0) ||
-        engineWinnerChanged
-      ) {
-        this.sendSubscriptionUpdate()
-      }
+      // Every transcription listener is registered with the host by id.
+      if (isSpeech || before === 0) this.sendSubscriptionUpdate()
     }
     return () => {
       if (!active) return
@@ -275,39 +260,12 @@ export class EventManager {
       this.emitter.off(stream, listener)
       if (isInternal) return
       const current = this.refCounts.get(stream) ?? 0
-      const forceLocalCurrent = this.forceLocalRefCounts.get(stream) ?? 0
-      let subscriptionChanged = current <= 1
       if (current <= 1) {
         this.refCounts.delete(stream)
       } else {
         this.refCounts.set(stream, current - 1)
       }
-      if (forceLocal) {
-        if (forceLocalCurrent <= 1) {
-          this.forceLocalRefCounts.delete(stream)
-          subscriptionChanged = true
-        } else {
-          this.forceLocalRefCounts.set(stream, forceLocalCurrent - 1)
-        }
-        const engines = this.engineRefCounts.get(stream)
-        if (engines) {
-          // Winning-engine check before decrementing: removing the last
-          // "apple" ref while "sherpa" refs remain changes the engine the
-          // host must route — that is a subscription change too.
-          const winnerBefore =
-            (engines.get("apple") ?? 0) > 0 ? "apple" : (engines.get("sherpa") ?? 0) > 0 ? "sherpa" : "auto"
-          const count = (engines.get(engine) ?? 0) - 1
-          if (count <= 0) engines.delete(engine)
-          else engines.set(engine, count)
-          if (engines.size === 0) this.engineRefCounts.delete(stream)
-          const winnerAfter =
-            (engines.get("apple") ?? 0) > 0 ? "apple" : (engines.get("sherpa") ?? 0) > 0 ? "sherpa" : "auto"
-          if (winnerBefore !== winnerAfter) subscriptionChanged = true
-        }
-      } else if (current - forceLocalCurrent <= 1) {
-        subscriptionChanged = true
-      }
-      if (isTranscription || subscriptionChanged) this.sendSubscriptionUpdate()
+      if (isSpeech || current <= 1) this.sendSubscriptionUpdate()
     }
   }
 
@@ -318,8 +276,6 @@ export class EventManager {
     this.transcriptionListeners.clear()
     this.emitter.removeAllListeners()
     this.refCounts.clear()
-    this.forceLocalRefCounts.clear()
-    this.engineRefCounts.clear()
     this.sendSubscriptionUpdate()
   }
 
@@ -334,9 +290,10 @@ export class EventManager {
     transcriptionRoute?: TranscriptionEventRoute,
     listenerId?: string,
   ): void {
+    if (stream.startsWith(`${MiniappStreamType.TRANSCRIPTION}:`)) data = withTranscriptionSource(data)
     if (listenerId !== undefined) {
       const listener = this.transcriptionListeners.get(listenerId)
-      if (listener && (listener.stream === stream || listener.stream === "transcription:auto"))
+      if (listener && speechStreamMatches(listener.stream, stream))
         listener.invoke(data, transcriptionRoute)
       return
     }
@@ -358,6 +315,7 @@ export class EventManager {
         const [, source, target] = parts
         patterns.add("translation:*:*")
         patterns.add(`translation:*:${target}`)
+        patterns.add(`translation:auto:${target}`)
         patterns.add(`translation:${source}:*`)
       }
       patterns.delete(stream) // exact key already emitted above
@@ -368,34 +326,59 @@ export class EventManager {
   }
 
   private sendSubscriptionUpdate(): void {
-    const subscriptions = Array.from(this.refCounts.keys()).map((stream) => {
-      if (stream === MiniappStreamType.LOCATION_UPDATE) return {stream: "location_stream", rate: "realtime"}
-
-      const forceLocalRefs = this.forceLocalRefCounts.get(stream) ?? 0
-      if (forceLocalRefs === 0) return stream
-
-      const totalRefs = this.refCounts.get(stream) ?? 0
-      // Contract A: the winning engine across forceLocal listeners —
-      // "apple" outranks "sherpa" outranks "auto" so an explicit request is
-      // never silently diluted by a default listener on the same stream.
-      const engines = this.engineRefCounts.get(stream)
-      const engine =
-        (engines?.get("apple") ?? 0) > 0 ? "apple" : (engines?.get("sherpa") ?? 0) > 0 ? "sherpa" : "auto"
-      return {
-        stream,
-        forceLocal: true,
-        engine,
-        ...(totalRefs > forceLocalRefs ? {includeCloud: true} : {}),
-      }
-    })
+    const subscriptions: Array<string | Record<string, unknown>> = []
+    for (const stream of this.refCounts.keys()) {
+      if (stream === MiniappStreamType.LOCATION_UPDATE)
+        subscriptions.push({stream: "location_stream", rate: "realtime"})
+      else if (!stream.startsWith("transcription:") && !stream.startsWith("translation:")) subscriptions.push(stream)
+    }
+    // One entry per transcription stream and processing its listeners ask for.
+    const transcription = new Set<string>()
+    for (const {stream, processing, engine} of this.transcriptionListeners.values()) {
+      const key = `${processing} ${stream} ${engine ?? ""}`
+      if (transcription.has(key)) continue
+      transcription.add(key)
+      subscriptions.push({stream, ...processingOnWire(processing), ...(engine ? {engine} : {})})
+    }
+    const listeners = [...this.transcriptionListeners].map(([id, {stream, processing, engine}]) => ({
+      id, stream, ...processingOnWire(processing), ...(engine ? {engine} : {}),
+    }))
+    const versioned = listeners.some(({stream, processing, engine}) =>
+      engine !== undefined || (stream.startsWith("translation:") && processing !== "preferCloud"),
+    )
     this.session.sendOneShot({
-      type: MiniappRequestType.SUBSCRIBE,
+      type: versioned ? MiniappRequestType.SUBSCRIBE_V2 : MiniappRequestType.SUBSCRIBE,
       subscriptions,
-      transcriptionListeners: [...this.transcriptionListeners].map(([id, {stream, forceLocal}]) => ({
-        id,
-        stream,
-        forceLocal,
-      })),
+      transcriptionListeners: listeners.filter(({stream}) => stream.startsWith("transcription:")),
+      translationListeners: listeners.filter(({stream}) => stream.startsWith("translation:")),
     })
   }
+}
+
+function speechStreamMatches(pattern: string, stream: string): boolean {
+  if (pattern === stream) return true
+  if (stream.startsWith("transcription:")) return pattern === "transcription:auto"
+  if (!stream.startsWith("translation:")) return false
+  const [, source, target] = stream.split(":")
+  return ["translation:auto", "translation:*:*", `translation:*:${target}`, `translation:auto:${target}`, `translation:${source}:*`].includes(pattern)
+}
+
+/**
+ * The wire form of a transcription listener's processing. Hosts before
+ * `processing` (Mentra App 3.4.0) read only `forceLocal`, so `localOnly` keeps
+ * sending it: there a localOnly listener still never gets cloud text.
+ */
+function processingOnWire(processing: SpeechProcessing): {processing: SpeechProcessing; forceLocal?: true} {
+  return processing === "localOnly" ? {processing, forceLocal: true} : {processing}
+}
+
+/**
+ * Hosts before `source` (Mentra App 3.4.0) leave it out. Their on-device
+ * transcripts carry `type: "local_transcription"`, their cloud ones do not.
+ */
+function withTranscriptionSource(data: unknown): unknown {
+  if (typeof data !== "object" || data === null) return data
+  const event = data as {source?: unknown; type?: unknown}
+  if (event.source === "cloud" || event.source === "local") return data
+  return {...event, source: event.type === "local_transcription" ? "local" : "cloud"}
 }

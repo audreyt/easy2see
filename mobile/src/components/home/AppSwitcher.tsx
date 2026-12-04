@@ -1,5 +1,5 @@
 import {RefObject, useCallback, useEffect, useRef, useState} from "react"
-import {View, Dimensions, Pressable, Platform, BackHandler} from "react-native"
+import {View, Pressable, Platform, BackHandler, useWindowDimensions} from "react-native"
 import {Image, useImage} from "expo-image"
 import {Text} from "@/components/ignite/"
 import Animated, {
@@ -38,10 +38,7 @@ import {hapticBuzz} from "@/utils/utils"
 import {storage} from "@/utils/storage"
 import {translate} from "@/i18n"
 
-const {width: SCREEN_WIDTH, height: SCREEN_HEIGHT} = Dimensions.get("window")
 const CARD_SCALE = 0.67
-const CARD_WIDTH = SCREEN_WIDTH * CARD_SCALE
-const CARD_HEIGHT = SCREEN_HEIGHT * CARD_SCALE
 const CARD_SPACING = 0
 const DISMISS_THRESHOLD = -180
 const VELOCITY_THRESHOLD = -800
@@ -59,11 +56,20 @@ interface AppCardItemProps {
   onSelect: (packageName: string) => void
   translateX: SharedValue<number>
   cardOrder: SharedValue<string[]>
+  gapIndex: SharedValue<number>
+  gapSize: SharedValue<number>
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable)
 
-function AppCardItem({app, translateX, cardOrder, onDismiss, onSelect}: AppCardItemProps) {
+/** Card geometry follows the window, so rotating a tablet resizes the tray. */
+function useSwitcherMetrics() {
+  const {width, height} = useWindowDimensions()
+  return {SCREEN_WIDTH: width, SCREEN_HEIGHT: height, CARD_WIDTH: width * CARD_SCALE, CARD_HEIGHT: height * CARD_SCALE}
+}
+
+function AppCardItem({app, translateX, cardOrder, gapIndex, gapSize, onDismiss, onSelect}: AppCardItemProps) {
+  const {SCREEN_WIDTH, SCREEN_HEIGHT, CARD_WIDTH, CARD_HEIGHT} = useSwitcherMetrics()
   const translateY = useSharedValue(0)
   const cardOpacity = useSharedValue(1)
   const loadedImage = useImage(
@@ -136,7 +142,9 @@ function AppCardItem({app, translateX, cardOrder, onDismiss, onSelect}: AppCardI
     let stat = 0
 
     // let howFar = SCREEN_WIDTH / 4
-    let lin = translateX.value / cardWidth + animIndex
+    // A dismissed card leaves a slot behind that closes over time, so the
+    // cards after it slide in instead of jumping one slot.
+    let lin = translateX.value / cardWidth + animIndex + (animIndex >= gapIndex.value ? gapSize.value : 0)
     if (lin < 0) {
       lin = 0
     }
@@ -163,7 +171,9 @@ function AppCardItem({app, translateX, cardOrder, onDismiss, onSelect}: AppCardI
 
   const titleAnimatedStyle = useAnimatedStyle(() => {
     const animIndex = Math.max(0, cardOrder.value.indexOf(app.packageName))
-    let lin = translateX.value / cardWidth + animIndex
+    // A dismissed card leaves a slot behind that closes over time, so the
+    // cards after it slide in instead of jumping one slot.
+    let lin = translateX.value / cardWidth + animIndex + (animIndex >= gapIndex.value ? gapSize.value : 0)
     if (lin < 0) {
       lin = 0
     }
@@ -280,12 +290,15 @@ interface AppSwitcherProps {
 const AnimatedBlurView = Animated.createAnimatedComponent(BlurView)
 
 export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRef}: AppSwitcherProps) {
+  const {SCREEN_WIDTH, CARD_WIDTH, CARD_HEIGHT} = useSwitcherMetrics()
   const translateX = useSharedValue(0)
   const offsetX = useSharedValue(0)
   const targetIndex = useSharedValue(0)
   const prevTranslationX = useSharedValue(0)
   const openX = useSharedValue(-1)
   const cardOrder = useSharedValue<string[]>([])
+  const gapIndex = useSharedValue(0)
+  const gapSize = useSharedValue(0)
   const {push} = useNavigationStore.getState()
   const setForeground = useSetForeground()
   const insets = useSaferAreaInsets()
@@ -375,6 +388,16 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
   const activeIndex = useDerivedValue(() => {
     return -translateX.value / (CARD_WIDTH + CARD_SPACING) + 2
   })
+
+  // Rotation changes the card width; keep the same card centered.
+  const cardStep = CARD_WIDTH + CARD_SPACING
+  const previousCardStep = useRef(cardStep)
+  useEffect(() => {
+    if (previousCardStep.current === cardStep) return
+    previousCardStep.current = cardStep
+    translateX.value = -targetIndex.value * cardStep
+    offsetX.value = translateX.value
+  }, [cardStep, translateX, offsetX, targetIndex])
 
   // The Compositor's bottom swipe-up can commit while home isn't mounted
   // (clearHistoryAndGoHome remounts this screen with the shared progress
@@ -736,6 +759,7 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
         targetIndex.value = lastTarget
         translateX.value = -lastTarget * (CARD_WIDTH + CARD_SPACING)
         offsetX.value = translateX.value
+        gapSize.value = 0
       } else if (packages.join("\n") !== cardOrder.value.join("\n")) {
         // Preserve the centered miniapp by identity when another card leaves.
         // If it was removed, choose the nearest surviving slot instead.
@@ -748,9 +772,30 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
         const survivingIndex = packages.indexOf(centeredPackage)
         const nextIndex = survivingIndex >= 0 ? survivingIndex : Math.min(centeredIndex, appCount - 1)
         const nextTarget = Math.max(-1, nextIndex - 1)
+        const nextX = -nextTarget * (CARD_WIDTH + CARD_SPACING)
+        let removedIndex = 0
+        while (removedIndex < packages.length && packages[removedIndex] === previousOrder[removedIndex]) removedIndex++
+        const oneCardLeft =
+          packages.length === previousOrder.length - 1 &&
+          packages.slice(removedIndex).join("\n") === previousOrder.slice(removedIndex + 1).join("\n")
         targetIndex.value = nextTarget
-        translateX.value = -nextTarget * (CARD_WIDTH + CARD_SPACING)
-        offsetX.value = translateX.value
+        if (oneCardLeft && removedIndex >= centeredIndex) {
+          // The centered card, or one after it, was dismissed. Nothing has to
+          // jump: keep the freed slot open for this frame, then close it and
+          // slide the strip to the new centered card.
+          const spring = {damping: 200, stiffness: 800}
+          gapIndex.value = removedIndex
+          gapSize.value = 1
+          gapSize.value = withSpring(0, spring)
+          translateX.value = withSpring(nextX, spring)
+          offsetX.value = nextX
+        } else {
+          // A card before the centered one left (or the order changed): shift
+          // the offset in the same frame so the visible cards stay put.
+          gapSize.value = 0
+          translateX.value = nextX
+          offsetX.value = nextX
+        }
       }
       // Cards read this same UI-thread order rather than running independent
       // index springs, so reindexing and offset correction reach one frame.
@@ -857,6 +902,8 @@ export default function AppSwitcher({swipeProgress, blurTargetRef: _blurTargetRe
                   // activeIndex={activeIndex}
                   translateX={translateX}
                   cardOrder={cardOrder}
+                  gapIndex={gapIndex}
+                  gapSize={gapSize}
                 />
               ))}
             </Animated.View>

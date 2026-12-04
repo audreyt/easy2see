@@ -70,15 +70,19 @@ export class MicrosoftEntraDeploymentAuthProvider implements DeploymentAuthProvi
       throw new Error("Native meetings are disabled by this deployment")
     }
     if (!matches(this.auth.sessionScopes) && !matches(this.auth.teamsScopes)) {
-      throw new Error("Requested Microsoft scopes are not declared by this workspace")
+      throw new Error("Requested Microsoft scopes are not declared by this organization")
     }
     const result = await this.native.acquireToken(this.configuration(), scopes, request.forceRefresh)
     return result.accessToken
   }
 
   async signOut(): Promise<void> {
-    await this.native.signOut(this.configuration())
-    this.emit(null)
+    try {
+      await this.native.signOut(this.configuration())
+    } finally {
+      // The local session ends even when MSAL can't clear its cache.
+      this.emit(null)
+    }
   }
 
   onStateChange(listener: (session: DeploymentAuthSession | null) => void): () => void {

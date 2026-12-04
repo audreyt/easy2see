@@ -5,13 +5,6 @@ on:
     paths:
       - "mobile/**"
       - ".github/workflows/augmentos-manager-jest.yml"
-  push:
-    branches:
-      - main
-      - dev
-    paths:
-      - "mobile/**"
-      - ".github/workflows/augmentos-manager-jest.yml"
   workflow_dispatch:
 
 # Cancel a branch's in-flight check when a newer commit is pushed to it.
@@ -81,6 +74,19 @@ jobs:
 
       - name: Run miniapp SDK tests (bun)
         working-directory: ./mobile/modules/miniapp
+        run: bun test
+        env:
+          CI: true
+
+      # Android ships the committed assets/startup.js, which postinstall has just
+      # rebuilt from src/startup.ts; any difference means the bundle is stale.
+      - name: Check MentraJS polyfill bundle is current
+        working-directory: ./mobile/modules/jspolyfill
+        run: git diff --exit-code -- assets/startup.js
+
+      # jest.config.js ignores modules/jspolyfill as well; its suite is bun:test.
+      - name: Run MentraJS polyfill tests (bun)
+        working-directory: ./mobile/modules/jspolyfill
         run: bun test
         env:
           CI: true

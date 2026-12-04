@@ -4,13 +4,16 @@ import {
   CAPTION_TIMEOUT_OPTIONS_SECONDS,
   DEFAULT_CAPTION_TIMEOUT_SECONDS,
   type CaptionPosition,
+  type OfflineModelStatus,
 } from "../../shared/types"
 import type {CaptionSettings} from "../hooks/useSettings"
 import {DisplayPreview} from "../hooks/useTranscripts"
+import {OfflineModelNotice} from "./OfflineModelNotice"
 
 interface SettingsProps {
   settings: CaptionSettings | null
   canPosition: boolean
+  offlineModelStatus: OfflineModelStatus | null
   displayPreview: DisplayPreview | null
   accentColor?: string
   accentForeground?: string
@@ -24,6 +27,7 @@ interface SettingsProps {
 export function Settings({
   settings,
   canPosition,
+  offlineModelStatus,
   displayPreview,
   accentColor = "#6DAEA6",
   accentForeground = "#FFFFFF",
@@ -144,9 +148,10 @@ export function Settings({
             On-device captions
           </p>
           <p className="mt-1 text-sm text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display']">
-            Speech is transcribed on this phone — nothing is sent to the cloud. Languages marked ⬇ in the
-            picker need a one-time model download (Settings › Speech).
+            Apple Speech transcribes on this phone — nothing is sent to the cloud. Enable Speech Recognition
+            and install any required language assets in the phone's settings.
           </p>
+          <OfflineModelNotice enabled status={offlineModelStatus} className="mt-3" />
         </div>
       </div>
 

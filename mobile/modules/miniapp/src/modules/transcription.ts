@@ -6,7 +6,10 @@
  *   session.transcription.on(handler)                                // auto-detect
  *   session.transcription.forLanguage("en-US", handler)              // single language
  *   session.transcription.forLanguage(["en-US", "es-ES"], handler)   // multi-language
+ *   session.transcription.on(handler, {processing: "preferLocal"})   // on-device when it can
  *   session.transcription.configure({languageHints, vocabulary, diarization})
+ *   session.transcription.onModelStatus(handler)                     // on-device model state
+ *   session.transcription.finishUtterance()                          // end the on-device line now
  *   session.transcription.stop()                                     // tear down all
  *
  * Hoisted to top-level (vs. nested under `session.mic`) because transcription
@@ -23,6 +26,7 @@ import {MiniappSession} from "../session"
 import type {TranscriptionData, UnsubscribeFn} from "./events"
 import {MiniappValidationError, requireLanguageHint, requireTranscriptionLanguage} from "./languages"
 import type {LanguageHint, TranscriptionLanguage} from "./languages"
+import {resolveSpeechProcessing, type SpeechProcessing} from "./speechProcessing"
 
 /** Configuration for cloud-side transcription behavior. */
 export interface TranscriptionConfig {
@@ -41,22 +45,40 @@ export interface TranscriptionConfig {
 
 export interface TranscriptionOptions {
   /**
-   * Use only on-device STT for this listener; never deliver cloud transcripts.
-   * Other listeners on the same stream keep their own routing choice. Requires
-   * a downloaded local STT model.
+   * Where this listener's speech is transcribed. Default `"preferCloud"`.
+   *
+   * - `"preferCloud"`: the cloud; the phone's on-device model only while the
+   *   cloud is unreachable.
+   * - `"preferLocal"`: the on-device model while it runs in this listener's
+   *   language, otherwise the cloud. `on()` follows the model's language,
+   *   unless `configure({languageHints})` names one the model can't
+   *   transcribe; then it stays on the cloud.
+   * - `"localOnly"`: on-device only; never the cloud.
+   *
+   * The phone runs one on-device model, the one picked on its Speech page, and
+   * downloads it when a `preferLocal` or `localOnly` listener needs it; follow
+   * it with `onModelStatus`. A listener moves between the cloud and on-device
+   * during a pause in speech, once both have finished with what was said
+   * before it, so it never misses or repeats speech; `TranscriptionData.source`
+   * says where each result came from. Each listener routes on its own: other
+   * listeners on the same stream keep their choice.
    */
+  processing?: SpeechProcessing
+  /** @deprecated Use `processing: "localOnly"`. Removed in 4.0; ignored when `processing` is set. */
   forceLocal?: boolean
   /**
-   * On-device engine for a `forceLocal` listener (ignored without forceLocal):
+   * Engine used when this listener processes on-device. Apple/auto require
+   * localOnly; cloud handoff is supported by Sherpa. Omitted uses Sherpa;
+   * legacy forceLocal without processing keeps the shipped "auto" choice.
    * - "sherpa": the bundled SherpaOnnx models (en/fr/de/es/zh-Hans/ko).
    * - "apple": Apple Speech on-device recognition — required for Traditional
    *   Chinese (zh-TW/zh-HK/zh-MO/zh-Hant*) and languages Sherpa has no model
    *   for. iOS only; emits an unavailable event when it cannot run.
-   * - "auto" (default): Apple when the locale is Apple-on-device-capable AND
+   * - "auto": Apple when the locale is Apple-on-device-capable AND
    *   (Sherpa has no model for it OR it is a Traditional/regional Chinese
    *   locale); else Sherpa.
    * Events carry `provider: "apple-speech" | "sherpa"` so handlers can tell
-   * which engine produced them. Never falls back to cloud.
+   * which engine produced them. Apple/auto never fall back to cloud.
    */
   engine?: "auto" | "sherpa" | "apple"
 }
@@ -64,18 +86,44 @@ export interface TranscriptionOptions {
 const TRANSCRIPTION_ENGINES: Record<string, true> = {auto: true, sherpa: true, apple: true}
 
 /** Validate the engine option or throw — an unknown engine must never silently route to the wrong STT. */
-function requireTranscriptionEngine(engine: unknown, param: string): void {
+function requireTranscriptionEngine(engine: unknown, param: string, processing: SpeechProcessing): void {
   if (engine === undefined) return
   if (typeof engine !== "string" || TRANSCRIPTION_ENGINES[engine] !== true) {
     throw new MiniappValidationError(
       `${param}: unknown engine ${JSON.stringify(engine)}. Supported values are "auto", "sherpa", "apple".`,
     )
   }
+  if (engine !== "sherpa" && processing !== "localOnly")
+    throw new MiniappValidationError(`${param}: Apple/auto engines require processing localOnly`)
+}
+
+/**
+ * State of the on-device speech-to-text model behind this miniapp's on-device
+ * transcription. The phone runs the one model picked on its Speech page for
+ * every miniapp.
+ */
+export interface TranscriptionModelStatus {
+  /** BCP-47 language of the picked model, e.g. "en-US". */
+  language: string
+  /**
+   * - `downloading`: the model is being downloaded (`progress` is 0–100).
+   * - `loading`: the model is loading into memory.
+   * - `ready`: on-device transcripts are flowing.
+   * - `unavailable`: no on-device transcription right now; `reason` says why
+   *   (for example no `preferLocal` or `localOnly` listener, a failed
+   *   download, or a listener in a language other than the picked model's).
+   */
+  state: "downloading" | "loading" | "ready" | "unavailable"
+  progress?: number
+  reason?: string
 }
 
 export class TranscriptionModule {
   private readonly unsubs = new Set<UnsubscribeFn>()
   private currentConfig: TranscriptionConfig | null = null
+  private readonly modelStatusHandlers = new Set<(status: TranscriptionModelStatus) => void>()
+  private modelStatusUnsub: UnsubscribeFn | null = null
+  private modelStatus: TranscriptionModelStatus | null = null
 
   constructor(private readonly session: MiniappSession) {}
 
@@ -88,9 +136,13 @@ export class TranscriptionModule {
    * event) preserves existing semantics.
    */
   on(handler: (data: TranscriptionData) => void, options: TranscriptionOptions = {}): UnsubscribeFn {
-    requireTranscriptionEngine(options.engine, "transcription.on(options.engine)")
+    const processing = resolveSpeechProcessing(options, "transcription.on(options)")
+    requireTranscriptionEngine(options.engine, "transcription.on(options.engine)", processing)
     return this.track(
-      this.session._subscribe(`${MiniappStreamType.TRANSCRIPTION}:auto`, handler as (data: unknown) => void, options),
+      this.session._subscribe(`${MiniappStreamType.TRANSCRIPTION}:auto`, handler as (data: unknown) => void, {
+        processing,
+        engine: options.engine ?? (options.processing === undefined && options.forceLocal ? "auto" : undefined),
+      }),
     )
   }
 
@@ -113,20 +165,20 @@ export class TranscriptionModule {
     handler: (data: TranscriptionData) => void,
     options: TranscriptionOptions = {},
   ): UnsubscribeFn {
-    requireTranscriptionEngine(options.engine, "transcription.forLanguage(options.engine)")
     const langs = (Array.isArray(language) ? language : [language]).map((lang) =>
       requireTranscriptionLanguage(lang, "transcription.forLanguage(language)"),
     )
+    const processing = resolveSpeechProcessing(options, "transcription.forLanguage(options)")
+    requireTranscriptionEngine(options.engine, "transcription.forLanguage(options.engine)", processing)
     if (langs.length === 0) return () => {}
 
     const unsubs: UnsubscribeFn[] = []
     for (const lang of langs) {
       unsubs.push(
-        this.session._subscribe(
-          `${MiniappStreamType.TRANSCRIPTION}:${lang}`,
-          handler as (data: unknown) => void,
-          options,
-        ),
+        this.session._subscribe(`${MiniappStreamType.TRANSCRIPTION}:${lang}`, handler as (data: unknown) => void, {
+          processing,
+          engine: options.engine ?? (options.processing === undefined && options.forceLocal ? "auto" : undefined),
+        }),
       )
     }
     const combined: UnsubscribeFn = () => {
@@ -166,6 +218,57 @@ export class TranscriptionModule {
         config: {...normalized},
       })
       .then(() => undefined)
+  }
+
+  /**
+   * Follow the on-device speech-to-text model's state. You get the current
+   * state right away, then every change. Use it to show "downloading 40%" or
+   * to wait for `ready` before relying on on-device transcripts.
+   */
+  onModelStatus(handler: (status: TranscriptionModelStatus) => void): UnsubscribeFn {
+    this.modelStatusHandlers.add(handler)
+    if (!this.modelStatusUnsub) {
+      // One stream subscription per module; the host sends its current state on subscribe.
+      this.modelStatusUnsub = this.session._subscribe(MiniappStreamType.TRANSCRIPTION_MODEL_STATUS, (data) => {
+        const status = data as TranscriptionModelStatus
+        this.modelStatus = status
+        for (const listener of [...this.modelStatusHandlers]) listener(status)
+      })
+    } else if (this.modelStatus) {
+      // Later handlers get the last state locally, since the host only replays on subscribe.
+      const current = this.modelStatus
+      queueMicrotask(() => {
+        if (this.modelStatusHandlers.has(handler) && this.modelStatus === current) handler(current)
+      })
+    }
+    return this.track(() => {
+      this.modelStatusHandlers.delete(handler)
+      if (this.modelStatusHandlers.size > 0) return
+      this.modelStatusUnsub?.()
+      this.modelStatusUnsub = null
+      this.modelStatus = null
+    })
+  }
+
+  /**
+   * End the current on-device utterance now, instead of waiting for the
+   * recognizer's own end-of-speech pause. Call it when your own end-of-turn
+   * rule fires (for example after `mic.onVoiceActivity` reports enough
+   * silence).
+   *
+   * Resolves with the final text once that final transcript has been
+   * delivered to your on-device handlers, or `""` when nothing was pending.
+   * Resolves `null` when no on-device recognizer is running or the picked
+   * model can't finish early (models that transcribe in fixed chunks); their
+   * final text still arrives on its own.
+   *
+   * Applies only to on-device transcription and needs a `localOnly` listener
+   * or one that is getting on-device text right now. The phone runs one
+   * recognizer for every miniapp, so this ends the current line for every
+   * on-device subscriber, Captions included.
+   */
+  finishUtterance(): Promise<string | null> {
+    return this.session.sendRequest<string | null>({type: MiniappRequestType.TRANSCRIPTION_FINISH})
   }
 
   /** Tear down every transcription subscription this module owns. */

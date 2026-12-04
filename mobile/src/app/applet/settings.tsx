@@ -15,10 +15,12 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import {engine, useApps, useRefresh} from "@mentra/engine"
+import {hasAssignmentReason} from "@mentra/engine-host-internal"
 
 import {SYSTEM_APPS} from "@/constants/miniapps"
 import {ThemedStyle} from "@/theme"
 import {showAlert} from "@/utils/AlertUtils"
+import {blockUpdatingMiniapp} from "@/utils/miniappUpdatingAlert"
 import {captureRef} from "react-native-view-shot"
 
 // App info screen for installed (local/offline) miniapps. The Cloud V1
@@ -82,6 +84,8 @@ export default function AppSettings() {
   }, [appsLoaded, appInfo, packageName, replaceAll])
 
   const uninstallable = !SYSTEM_APPS.includes(packageName)
+  // A miniapp a workspace assigned shows no Uninstall anywhere on the phone, and no explanation.
+  const managed = hasAssignmentReason(packageName)
 
   const viewShotRef = useRef(null)
   const saveScreenshot = async () => {
@@ -112,6 +116,7 @@ export default function AppSettings() {
   }, true)
 
   const handleUninstallApp = () => {
+    if (blockUpdatingMiniapp(packageName)) return
     console.log(`Uninstalling app: ${packageName}`)
 
     showAlert(
@@ -126,12 +131,14 @@ export default function AppSettings() {
           text: translate("appSettings:uninstall"),
           style: "destructive",
           onPress: async () => {
+            if (blockUpdatingMiniapp(packageName)) return
             try {
               setIsUninstalling(true)
               // First stop the app if it's running
               if (appInfo?.running) {
                 await engine.miniapps.stop(packageName)
               }
+              if (blockUpdatingMiniapp(packageName)) return
 
               // Then uninstall it via the island app store
               const res = await engine.miniapps.uninstall(packageName)
@@ -275,20 +282,22 @@ export default function AppSettings() {
           </View>
 
           {/* Uninstall Button at the bottom */}
-          <RouteButton
-            label={translate("appSettings:uninstall")}
-            preset="destructive"
-            onPress={() => {
-              if (uninstallable) {
-                handleUninstallApp()
-              } else {
-                showAlert(translate("appSettings:cannotUninstall"), translate("appSettings:cannotUninstallMessage"), [
-                  {text: translate("common:ok"), style: "default"},
-                ])
-              }
-            }}
-            disabled={!uninstallable}
-          />
+          {!managed && (
+            <RouteButton
+              label={translate("appSettings:uninstall")}
+              preset="destructive"
+              onPress={() => {
+                if (uninstallable) {
+                  handleUninstallApp()
+                } else {
+                  showAlert(translate("appSettings:cannotUninstall"), translate("appSettings:cannotUninstallMessage"), [
+                    {text: translate("common:ok"), style: "default"},
+                  ])
+                }
+              }}
+              disabled={!uninstallable}
+            />
+          )}
 
           {/* Bottom safe area padding */}
           <View style={{height: Math.max(40, insets.bottom + 20)}} />

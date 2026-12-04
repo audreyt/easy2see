@@ -86,6 +86,7 @@ export class CaptionsFormatter {
    */
   private buildDisplayText(partialText: string, partialSpeakerId?: string, partialSpeakerChanged?: boolean): string {
     let result = ""
+    let prevEntryMultiline = false
 
     // Add history entries with speaker labels
     for (const entry of this.finalTranscriptHistory) {
@@ -96,12 +97,15 @@ export class CaptionsFormatter {
         }
         result += `[${entry.speakerId}]: ${entry.text}`
       } else {
-        // Same speaker: append with space
+        // Same speaker: append with space unless either entry spans multiple
+        // lines, in which case keep entries separated by a newline so multi-line
+        // blocks never glue horizontally.
         if (result.length > 0) {
-          result += " "
+          result += prevEntryMultiline || entry.text.includes("\n") ? "\n" : " "
         }
         result += entry.text
       }
+      prevEntryMultiline = entry.text.includes("\n")
     }
 
     // Add partial text if present
@@ -113,9 +117,9 @@ export class CaptionsFormatter {
         }
         result += `[${partialSpeakerId}]: ${partialText}`
       } else {
-        // Same speaker: append with space
+        // Same speaker: append with space unless multi-line
         if (result.length > 0) {
-          result += " "
+          result += prevEntryMultiline || partialText.includes("\n") ? "\n" : " "
         }
         result += partialText
       }

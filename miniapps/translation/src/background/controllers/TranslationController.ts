@@ -31,12 +31,28 @@ import {fileStamp, mmss, SessionRecorder, type RecordingFileNames} from "../reco
 
 import {CaptionsFormatter} from "../../core/CaptionsFormatter"
 import type {Channels} from "../../shared/channels"
-import type {TranslationEntry, TranslationSettings, TranslationsSnapshot, DisplayPreview} from "../../shared/types"
+import type {
+  TranslationEngine,
+  TranslationEntry,
+  TranslationSettings,
+  TranslationsSnapshot,
+  DisplayPreview,
+} from "../../shared/types"
 import {chineseScript} from "../../shared/languages"
 
 /** Primary language subtag, lowercased ("fr-FR" -> "fr", "FR" -> "fr"). */
 function primarySubtag(code: string | undefined): string {
   return (code ?? "").split("-")[0].toLowerCase()
+}
+
+const TIBETAN_SCRIPT_RE = /[\u0F00-\u0FFF]/
+
+function isTibetanLanguage(code: string | undefined): boolean {
+  return primarySubtag(code) === "bo"
+}
+
+function isValidTranslationEngine(value: unknown): value is TranslationEngine {
+  return value === "auto" || value === "tibetan_in" || value === "local"
 }
 
 /**
@@ -48,14 +64,19 @@ function primarySubtag(code: string | undefined): string {
  * INTERIMS Soniox often has not identified the language yet, so the source
  * arrives as "auto"/absent — comparing that against the target says
  * "different language" and lets passthrough interims leak onto the glasses in
- * "Translation only" mode. Fall back to the structural tell: a cross-language
- * translation always carries `originalText` (source tokens stream in ahead of
- * the lagging translation tokens), a passthrough never does.
+ * "Translation only" mode. Fall back to the structural tell for Soniox: a
+ * cross-language translation always carries `originalText`, a passthrough
+ * never does.
+ *
+ * For Gemini Live (`provider: "gemini-live"` / `"gemini-tibetan-in"`),
+ * `outputTranscription` can arrive before `inputTranscription`, so an empty
+ * `originalText` is NOT a same-language passthrough and must not be dropped.
  */
 function isSameLanguagePassthrough(
   sourceLanguage: string | undefined,
   targetLanguage: string,
   originalText: string | undefined,
+  provider?: string,
 ): boolean {
   const src = primarySubtag(sourceLanguage)
   if (src && src !== "auto") {
@@ -68,6 +89,7 @@ function isSameLanguagePassthrough(
     if (srcScript) return srcScript === chineseScript(targetLanguage)
     return true
   }
+  if (provider === "gemini-live" || provider === "gemini-tibetan-in") return false
   return !originalText
 }
 
@@ -80,6 +102,7 @@ interface RichTranslationData extends TranslationData {
   originalText?: string
   transcribeLanguage?: string
   translateLanguage?: string
+  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local"
   startTime?: number
   endTime?: number
 }
@@ -92,6 +115,7 @@ interface InternalTranslationEntry {
   originalText?: string
   sourceLanguage?: string
   targetLanguage: string
+  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local"
   timestamp: number | null
   isFinal: boolean
   receivedAt: number
@@ -100,6 +124,7 @@ interface InternalTranslationEntry {
 // ── Settings defaults (mirror SettingsManager) ─────────────────────────────
 const DEFAULT_SETTINGS: TranslationSettings = {
   targetLanguage: "en",
+  translationEngine: "local",
   displayLines: 3,
   displayWidth: 1, // 0=Narrow, 1=Medium, 2=Wide
   wordBreaking: false,
@@ -110,6 +135,7 @@ const DEFAULT_SETTINGS: TranslationSettings = {
 
 const STORAGE_KEYS = {
   targetLanguage: "targetLanguage",
+  translationEngine: "translationEngine",
   displayLines: "displayLines",
   displayWidth: "displayWidth",
   wordBreaking: "wordBreaking",
@@ -129,6 +155,7 @@ export class TranslationController {
 
   private translationCleanup: UnsubscribeFn | null = null
   private translationTarget: string | null = null
+  private translationEngine: TranslationEngine | null = null
 
   // session.ui, retyped against this miniapp's channel registry. The SDK types
   // `session.ui` as UIModule<default-channels>; cast through unknown to bind it
@@ -139,10 +166,14 @@ export class TranslationController {
     onOpen: (cb: () => void) => () => void
   }
   private formatter = new CaptionsFormatter()
+  private originalFormatter = new CaptionsFormatter()
+  private translationFormatter = new CaptionsFormatter()
   private renderRevision = 0
   private currentIsFinal = true
   private lastSpeakerId: string | undefined = undefined
   private currentDisplayText = ""
+  private currentOriginalDisplayText = ""
+  private currentTranslationDisplayText = ""
   private lastDisplayPreview: DisplayPreview | null = null
   private cloudStatus: CloudClientStatus = {status: "disconnected", audioTransport: "none"}
 
@@ -212,6 +243,7 @@ export class TranslationController {
       }
       this.translationCleanup = null
       this.translationTarget = null
+      this.translationEngine = null
     }
     void this.endRecording("session ended")
     for (const u of this.unsubs) {
@@ -247,6 +279,16 @@ export class TranslationController {
     this.unsubs.push(
       this.ui.on("translation:set-target-language", ({targetLanguage}) => {
         void this.setTargetLanguage(targetLanguage)
+      }),
+    )
+    this.unsubs.push(
+      this.ui.on("translation:set-translation-engine", ({engine}) => {
+        void this.setTranslationEngine(engine)
+      }),
+    )
+    this.unsubs.push(
+      this.ui.on("translation:resubscribe", () => {
+        this.subscribeTranslation(true)
       }),
     )
     this.unsubs.push(
@@ -345,19 +387,36 @@ export class TranslationController {
 
   private async loadSettings(): Promise<void> {
     try {
-      const [targetLanguage, linesRaw, widthRaw, wbRaw, showOrigRaw, glassesModeRaw, saveRecRaw, recSeqRaw] =
-        await Promise.all([
-          this.session.storage.get(STORAGE_KEYS.targetLanguage),
-          this.session.storage.get(STORAGE_KEYS.displayLines),
-          this.session.storage.get(STORAGE_KEYS.displayWidth),
-          this.session.storage.get(STORAGE_KEYS.wordBreaking),
-          this.session.storage.get(STORAGE_KEYS.showOriginalText),
-          this.session.storage.get(STORAGE_KEYS.glassesDisplayMode),
-          this.session.storage.get(STORAGE_KEYS.saveRecording),
-          this.session.storage.get(STORAGE_KEYS.recordingSeq),
-        ])
+      const [
+        targetLanguage,
+        engineRaw,
+        linesRaw,
+        widthRaw,
+        wbRaw,
+        showOrigRaw,
+        glassesModeRaw,
+        saveRecRaw,
+        recSeqRaw,
+      ] = await Promise.all([
+        this.session.storage.get(STORAGE_KEYS.targetLanguage),
+        this.session.storage.get(STORAGE_KEYS.translationEngine),
+        this.session.storage.get(STORAGE_KEYS.displayLines),
+        this.session.storage.get(STORAGE_KEYS.displayWidth),
+        this.session.storage.get(STORAGE_KEYS.wordBreaking),
+        this.session.storage.get(STORAGE_KEYS.showOriginalText),
+        this.session.storage.get(STORAGE_KEYS.glassesDisplayMode),
+        this.session.storage.get(STORAGE_KEYS.saveRecording),
+        this.session.storage.get(STORAGE_KEYS.recordingSeq),
+      ])
 
       this.settings.targetLanguage = targetLanguage || DEFAULT_SETTINGS.targetLanguage
+      this.settings.translationEngine = isValidTranslationEngine(engineRaw)
+        ? engineRaw
+        : DEFAULT_SETTINGS.translationEngine
+      // Guardrail: never boot into a bo -> bo loop.
+      if (this.settings.translationEngine === "tibetan_in" && isTibetanLanguage(this.settings.targetLanguage)) {
+        this.settings.targetLanguage = "zh-TW"
+      }
 
       this.settings.displayLines = (() => {
         if (!linesRaw) return 3
@@ -390,13 +449,50 @@ export class TranslationController {
   }
 
   private async setTargetLanguage(targetLanguage: string): Promise<void> {
-    if (targetLanguage === this.settings.targetLanguage) {
+    let engineChanged = false
+    // Guardrail: selecting Tibetan target while Tibetan-input mode is active
+    // switches engine back to auto (Gemini Live) so you never get bo -> bo.
+    if (isTibetanLanguage(targetLanguage) && this.settings.translationEngine === "tibetan_in") {
+      this.settings.translationEngine = "auto"
+      engineChanged = true
+    }
+    if (targetLanguage === this.settings.targetLanguage && !engineChanged) {
       this.subscribeTranslation()
       this.broadcastSettings()
       return
     }
     this.settings.targetLanguage = targetLanguage
-    await this.persist(STORAGE_KEYS.targetLanguage, targetLanguage)
+    const writes: Array<Promise<void>> = [this.persist(STORAGE_KEYS.targetLanguage, targetLanguage)]
+    if (engineChanged) {
+      writes.push(this.persist(STORAGE_KEYS.translationEngine, this.settings.translationEngine))
+    }
+    await Promise.all(writes)
+    this.resetActiveDisplayFormatters()
+    this.subscribeTranslation()
+    this.broadcastSettings()
+  }
+
+  private async setTranslationEngine(engine: TranslationEngine): Promise<void> {
+    if (!isValidTranslationEngine(engine)) return
+    let targetChanged = false
+    // Guardrail: enabling Tibetan-input mode while target is Tibetan switches
+    // target to Traditional Chinese (zh-TW) so you never get bo -> bo.
+    if (engine === "tibetan_in" && isTibetanLanguage(this.settings.targetLanguage)) {
+      this.settings.targetLanguage = "zh-TW"
+      targetChanged = true
+    }
+    if (engine === this.settings.translationEngine && !targetChanged) {
+      this.subscribeTranslation()
+      this.broadcastSettings()
+      return
+    }
+    this.settings.translationEngine = engine
+    const writes: Array<Promise<void>> = [this.persist(STORAGE_KEYS.translationEngine, engine)]
+    if (targetChanged) {
+      writes.push(this.persist(STORAGE_KEYS.targetLanguage, this.settings.targetLanguage))
+    }
+    await Promise.all(writes)
+    this.resetActiveDisplayFormatters()
     this.subscribeTranslation()
     this.broadcastSettings()
   }
@@ -539,6 +635,9 @@ export class TranslationController {
    */
   private rebuildGlassesDisplay(): void {
     this.currentDisplayText = ""
+    this.currentOriginalDisplayText = ""
+    this.currentTranslationDisplayText = ""
+    this.lastSpeakerId = undefined
     const both = this.settings.glassesDisplayMode === "both"
     this.createFormatter()
     let lastSpeaker: string | undefined
@@ -546,14 +645,29 @@ export class TranslationController {
       if (!entry.isFinal) continue
       // Same-language transcriptions (source === target) show on the glasses
       // only in "both" mode — matches the live path in
-      // handleSameLanguageTranscription.
-      const sameLanguage = isSameLanguagePassthrough(entry.sourceLanguage, entry.targetLanguage, entry.originalText)
+      // handleTranslation.
+      const sameLanguage = isSameLanguagePassthrough(
+        entry.sourceLanguage,
+        entry.targetLanguage,
+        entry.originalText,
+        entry.provider,
+      )
       if (sameLanguage && !both) continue
       const speakerChanged = entry.speaker !== lastSpeaker
       lastSpeaker = entry.speaker
-      const displayText = both && entry.originalText ? `${entry.text}\n${entry.originalText}` : entry.text
-      this.formatter.processTranscription(displayText, true, entry.speaker, speakerChanged)
+      if (both) {
+        const orig = sameLanguage ? "" : (entry.originalText ?? "")
+        if (orig.trim()) {
+          this.originalFormatter.processTranscription(orig, true, entry.speaker, speakerChanged)
+        }
+        if (entry.text.trim()) {
+          this.translationFormatter.processTranscription(entry.text, true, entry.speaker, speakerChanged)
+        }
+      } else {
+        this.formatter.processTranscription(entry.text, true, entry.speaker, speakerChanged)
+      }
     }
+    this.lastSpeakerId = lastSpeaker
     this.refreshDisplay()
   }
 
@@ -573,9 +687,17 @@ export class TranslationController {
   // Translation subscription
   // ───────────────────────────────────────────────────────────────────────
 
-  private subscribeTranslation(): void {
+  private subscribeTranslation(force = false): void {
     const targetLanguage = this.settings.targetLanguage
-    if (this.translationCleanup && this.translationTarget === targetLanguage) return
+    const engine = this.settings.translationEngine
+    if (
+      !force &&
+      this.translationCleanup &&
+      this.translationTarget === targetLanguage &&
+      this.translationEngine === engine
+    ) {
+      return
+    }
 
     try {
       const handler = (data: TranslationData) => {
@@ -584,20 +706,22 @@ export class TranslationController {
 
       // Any source language -> selected target language. Translating whatever
       // is spoken into one chosen language is the app's whole model; the source
-      // is intentionally not configurable (see the file header).
+      // is intentionally not configurable (see the file header), except when
+      // the user selects Tibetan input (`engine: "tibetan_in"`).
       //
-      // forceLocal routes this subscription through the on-device Apple
-      // Speech + Translation pipeline (the Easy2Say stack) instead of the
-      // cloud hop. The cloud provider collapses script-specific Chinese
-      // targets (zh-TW -> zh) into a single Chinese output; the local hop is
-      // what makes zh-TW actually Traditional.
-      // Attach the replacement before releasing the old subscription. This
-      // keeps the microphone/translation union live while settings are
-      // changed and preserves the working subscription if replacement fails.
+      // Explicit processing and engine selection route through the phone-native pipeline
+      // (Gemini Live Translate with automatic offline fallback to Apple
+      // Speech + Translation, or Apple on-device only when `engine: "local"`).
+      // Attach the replacement before releasing the old subscription so the
+      // microphone/translation union stays live across setting changes.
       const previousCleanup = this.translationCleanup
-      const nextCleanup = this.session.translation.to(targetLanguage as TranscriptionLanguage, handler, {forceLocal: true})
+      const nextCleanup = this.session.translation.to(targetLanguage as TranscriptionLanguage, handler, {
+        processing: engine === "local" ? "localOnly" : "preferLocal",
+        engine,
+      })
       this.translationCleanup = nextCleanup
       this.translationTarget = targetLanguage
+      this.translationEngine = engine
       this.syncRecording()
       if (previousCleanup) {
         try {
@@ -607,7 +731,7 @@ export class TranslationController {
         }
       }
     } catch (err) {
-      console.log(`LocalTranslation: translation subscribe failed for target=${targetLanguage}`, err)
+      console.log(`LocalTranslation: translation subscribe failed for target=${targetLanguage} engine=${engine}`, err)
     }
   }
 
@@ -676,13 +800,18 @@ export class TranslationController {
     // target language as a transcription; source == target) always land in the
     // UI history above, but reach the glasses only in "Translation +
     // transcription" mode — same-language on the display is opt-in.
-    const sameLanguage = isSameLanguagePassthrough(entry.sourceLanguage, entry.targetLanguage, rich.originalText)
+    const sameLanguage = isSameLanguagePassthrough(
+      entry.sourceLanguage,
+      entry.targetLanguage,
+      rich.originalText,
+      rich.provider,
+    )
     if (sameLanguage && this.settings.glassesDisplayMode !== "both") return
-    const displayText =
-      this.settings.glassesDisplayMode === "both" && rich.originalText
-        ? `${data.text}\n${rich.originalText}`
-        : data.text
-    this.processAndDisplay(displayText, data.isFinal, speakerId)
+    if (this.settings.glassesDisplayMode === "both") {
+      this.processAndDisplaySplitBilingual(data.text ?? "", rich.originalText ?? "", data.isFinal, speakerId, sameLanguage)
+    } else {
+      this.processAndDisplay(data.text, data.isFinal, speakerId)
+    }
   }
 
   private createEntry(
@@ -700,6 +829,7 @@ export class TranslationController {
       originalText: rich.originalText,
       sourceLanguage: rich.sourceLanguage ?? rich.transcribeLanguage,
       targetLanguage: rich.targetLanguage ?? rich.translateLanguage ?? this.settings.targetLanguage,
+      provider: rich.provider,
       timestamp: data.isFinal ? Date.now() : null,
       isFinal: data.isFinal,
       receivedAt: Date.now(),
@@ -776,6 +906,25 @@ export class TranslationController {
 
   private createFormatter(): void {
     this.formatter = new CaptionsFormatter()
+    this.originalFormatter = new CaptionsFormatter()
+    this.translationFormatter = new CaptionsFormatter()
+  }
+
+  /**
+   * Reset active glasses display formatters when switching translation engine
+   * or target language so stale partials/bands from the previous speech
+   * direction (e.g. zh-TW -> bo vs bo -> zh-TW) never linger in the wrong band.
+   * Preserves the phone transcript list history.
+   */
+  private resetActiveDisplayFormatters(): void {
+    this.renderRevision++
+    this.currentDisplayText = ""
+    this.currentOriginalDisplayText = ""
+    this.currentTranslationDisplayText = ""
+    this.currentIsFinal = true
+    this.lastSpeakerId = undefined
+    this.createFormatter()
+    this.broadcastDisplayPreview("", [""], true)
   }
 
   private applySettingsToDisplay(): void {
@@ -783,6 +932,27 @@ export class TranslationController {
   }
 
   private refreshDisplay(): void {
+    if (this.settings.glassesDisplayMode === "both") {
+      if (this.currentOriginalDisplayText || this.currentTranslationDisplayText) {
+        this.showSplitBilingualWall(this.currentOriginalDisplayText, this.currentTranslationDisplayText)
+        return
+      }
+      const hasOrig = this.originalFormatter.getFinalTranscriptHistory().length > 0
+      const hasTrans = this.translationFormatter.getFinalTranscriptHistory().length > 0
+      if (!hasOrig && !hasTrans) {
+        this.broadcastDisplayPreview("", [""], true)
+        return
+      }
+      const origResult = this.originalFormatter.processTranscription("", true, undefined, false)
+      const transResult = this.translationFormatter.processTranscription("", true, undefined, false)
+      const cleanedOrig = this.cleanTranscriptText(origResult.displayText)
+      const cleanedTrans = this.cleanTranscriptText(transResult.displayText)
+      if (cleanedOrig || cleanedTrans) {
+        this.showSplitBilingualWall(cleanedOrig, cleanedTrans)
+      }
+      return
+    }
+
     if (this.currentDisplayText) {
       this.showTextWall(this.currentDisplayText)
       return
@@ -808,18 +978,133 @@ export class TranslationController {
     this.showOnGlasses(result.displayText, isFinal)
   }
 
+  /**
+   * Fixed top/bottom split bilingual rendering ("both" mode):
+   * - Top band (`secondary`): rolling heard source transcription, dimmer (7/15)
+   * - Bottom band (`text`): rolling target translation, max brightness (15/15)
+   * Same-language passthroughs feed only the bright bottom band without duplicating
+   * into the dim top band. Early interims where `originalText` streams ahead of a
+   * lagging translation still update the top band without blanking prior translations.
+   */
+  private processAndDisplaySplitBilingual(
+    translationText: string,
+    originalText: string,
+    isFinal: boolean,
+    speakerId: string | undefined,
+    sameLanguage: boolean,
+  ): void {
+    const speakerChanged = speakerId !== undefined && speakerId !== this.lastSpeakerId
+    if (speakerChanged) {
+      this.lastSpeakerId = speakerId
+    }
+    const effectiveOriginal = sameLanguage ? "" : originalText
+    const origResult = effectiveOriginal.trim()
+      ? this.originalFormatter.processTranscription(effectiveOriginal, isFinal, speakerId, speakerChanged)
+      : this.originalFormatter.processTranscription("", isFinal, undefined, false)
+    const transResult = translationText.trim()
+      ? this.translationFormatter.processTranscription(translationText, isFinal, speakerId, speakerChanged)
+      : this.translationFormatter.processTranscription("", isFinal, undefined, false)
+
+    this.currentIsFinal = isFinal
+    const cleanedOrig = this.cleanTranscriptText(origResult.displayText)
+    const cleanedTrans = this.cleanTranscriptText(transResult.displayText)
+    this.showSplitBilingualWall(cleanedOrig, cleanedTrans)
+  }
+
   private showOnGlasses(text: string, isFinal: boolean): void {
     this.currentIsFinal = isFinal
     const cleaned = this.cleanTranscriptText(text)
     this.showTextWall(cleaned)
   }
 
+  private showSplitBilingualWall(originalText: string, translationText: string): void {
+    this.currentOriginalDisplayText = originalText
+    this.currentTranslationDisplayText = translationText
+    this.currentDisplayText = [originalText, translationText].filter(Boolean).join("\n")
+    const revision = ++this.renderRevision
+    const isFinal = this.currentIsFinal
+    const d = this.session.capabilities?.display
+    const canvasW = d?.width ?? d?.resolution?.width ?? 576
+    const canvasH = d?.height ?? d?.resolution?.height ?? 288
+    const boxW = Math.min(400, canvasW)
+    const boxH = Math.min(200, canvasH)
+    const box = {
+      x: Math.max(0, Math.floor((canvasW - boxW) / 2)),
+      y: Math.max(0, Math.floor((canvasH - boxH) / 2)),
+      w: boxW,
+      h: boxH,
+    }
+    void this.session.display
+      .render([
+        {
+          type: "rich_text",
+          id: "translation",
+          box,
+          text: translationText,
+          spokenChars: translationText.length,
+          secondary: originalText,
+          style: {
+            layout: "split_bilingual",
+            dimLevel: 7,
+            fontSize: 24,
+          },
+        },
+      ])
+      .then(() => {
+        if (revision !== this.renderRevision) return
+        const lines = [
+          ...originalText.split("\n").filter(Boolean),
+          ...translationText.split("\n").filter(Boolean),
+        ]
+        this.broadcastDisplayPreview(lines.join("\n"), lines.length > 0 ? lines : [""], isFinal)
+      })
+  }
+
   private showTextWall(text: string): void {
     this.currentDisplayText = text
     const revision = ++this.renderRevision
     const d = this.session.capabilities?.display
-    const widthFraction = [0.7, 0.85, 1][this.settings.displayWidth] ?? 1
     const isFinal = this.currentIsFinal
+
+    // Even G2 firmware TextContainer has no Tibetan glyphs (renders `?`/box mojibake).
+    // Route any Tibetan target or Tibetan-script output through the 4-bit grayscale
+    // BMP rich_text renderer (full-bright inline mode, 6 lines) instead of plain text.
+    if (isTibetanLanguage(this.settings.targetLanguage) || TIBETAN_SCRIPT_RE.test(text)) {
+      const canvasW = d?.width ?? d?.resolution?.width ?? 576
+      const canvasH = d?.height ?? d?.resolution?.height ?? 288
+      const boxW = Math.min(400, canvasW)
+      const boxH = Math.min(200, canvasH)
+      const box = {
+        x: Math.max(0, Math.floor((canvasW - boxW) / 2)),
+        y: Math.max(0, Math.floor((canvasH - boxH) / 2)),
+        w: boxW,
+        h: boxH,
+      }
+      void this.session.display
+        .render([
+          {
+            type: "rich_text",
+            id: "translation",
+            box,
+            text,
+            spokenChars: text.length,
+            upcoming: "",
+            style: {
+              layout: "inline",
+              dimLevel: 7,
+              fontSize: 22,
+            },
+          },
+        ])
+        .then(() => {
+          if (revision !== this.renderRevision) return
+          const lines = text.split("\n").filter(Boolean)
+          this.broadcastDisplayPreview(lines.join("\n"), lines.length > 0 ? lines : [""], isFinal)
+        })
+      return
+    }
+
+    const widthFraction = [0.7, 0.85, 1][this.settings.displayWidth] ?? 1
     void this.session.display
       .render(
         [

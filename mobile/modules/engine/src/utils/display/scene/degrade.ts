@@ -50,10 +50,30 @@ export function degradeScene(
 
   const texts: TextEl[] = []
   input.forEach((el, index) => {
-    if (!el || typeof el !== "object" || !el.box) {
+    if (!el || typeof el !== "object") {
       // Malformed element — report it like the positioning pipeline does
       // instead of silently pretending the render was clean.
       dropped.push((el as {id?: string} | null)?.id ?? `element[${index}]`)
+      degraded = true
+      return
+    }
+    if (el.type === "rich_text") {
+      // Non-positioning / monochrome devices degrade rich_text to plain text.
+      const combined =
+        el.style?.layout === "split_bilingual"
+          ? [el.secondary ?? "", el.text ?? ""].filter((s) => s.length > 0).join("\n")
+          : [el.text ?? "", el.upcoming ?? ""].filter((s) => s.length > 0).join("\n")
+      texts.push({
+        type: "text",
+        id: el.id,
+        box: el.box ?? {x: 0, y: 0, w: 400, h: 200},
+        text: combined,
+      })
+      degraded = true
+      return
+    }
+    if (!el.box) {
+      dropped.push(el.id ?? `element[${index}]`)
       degraded = true
       return
     }
@@ -152,20 +172,22 @@ export function degradeTextScene(
     .map((el, index) => ({el, index}))
     .filter(({el, index}) => {
       const id = el?.id ?? `text[${index}]`
-      if (
-        !el ||
-        !el.box ||
-        ![el.box.x, el.box.y, el.box.w, el.box.h].every(Number.isFinite) ||
-        el.box.w <= 0 ||
-        el.box.h <= 0
-      ) {
+      if (!el || typeof el !== "object") {
         dropped.push(id)
         degraded = true
         return false
       }
-      if (el.type === "text") {
+      const box = el.type === "rich_text" ? (el.box ?? {x: 0, y: 0, w: caps.width, h: caps.height}) : el.box
+      if (!box || ![box.x, box.y, box.w, box.h].every(Number.isFinite) || box.w <= 0 || box.h <= 0) {
+        dropped.push(id)
+        degraded = true
+        return false
+      }
+      if (el.type === "text" || el.type === "rich_text") {
         if (
-          (el.style?.maxLines !== undefined && (!Number.isFinite(el.style.maxLines) || el.style.maxLines < 1)) ||
+          (el.type === "text" &&
+            el.style?.maxLines !== undefined &&
+            (!Number.isFinite(el.style.maxLines) || el.style.maxLines < 1)) ||
           (el.id && seen.has(el.id))
         ) {
           dropped.push(id)
@@ -181,16 +203,22 @@ export function degradeTextScene(
       }
       return false
     })
-    .sort((a, b) => a.el.box.y - b.el.box.y || a.el.box.x - b.el.box.x)
+    .sort((a, b) => {
+      const ay = a.el.box?.y ?? 0
+      const by = b.el.box?.y ?? 0
+      const ax = a.el.box?.x ?? 0
+      const bx = b.el.box?.x ?? 0
+      return ay - by || ax - bx
+    })
   for (const {el, index} of texts.splice(profile.maxLines)) {
     dropped.push(el.id ?? `text[${index}]`)
     degraded = true
   }
   for (let i = 0; i < texts.length; i++) {
     const {el, index} = texts[i]
-    if (el.type !== "text") continue
+    if (el.type !== "text" && el.type !== "rich_text") continue
     const id = el.id ?? `text[${index}]`
-    const b = el.box
+    const b = el.box ?? {x: 0, y: 0, w: caps.width, h: caps.height}
     // Reserve at least one row for subsequent text (e.g. a progress footer).
     const capacity = Math.max(0, remaining - (texts.length - i - 1))
     if (!capacity || bytesLeft < 0) {
@@ -202,13 +230,20 @@ export function degradeTextScene(
       1,
       Math.min(profile.displayWidthPx, Math.floor((profile.displayWidthPx * Math.min(b.w, caps.width)) / caps.width)),
     )
+    const rawText =
+      el.type === "rich_text"
+        ? el.style?.layout === "split_bilingual"
+          ? [el.secondary ?? "", el.text ?? ""].filter((s) => s.length > 0).join("\n")
+          : [el.text ?? "", el.upcoming ?? ""].filter((s) => s.length > 0).join("\n")
+        : el.text
+    const textStyle = el.type === "text" ? {...el.style, verticalAlign: undefined} : {}
     const result = processText(
-      el.text,
+      rawText,
       {x: 0, y: 0, w: width, h: capacity},
-      {...el.style, verticalAlign: undefined},
+      textStyle,
       {...profile, lineHeightPx: 1, maxLines: capacity, maxPayloadBytes: bytesLeft},
     )
-    if (!result.layout.lines.length && el.text) {
+    if (!result.layout.lines.length && rawText) {
       dropped.push(id)
       degraded = true
       continue
@@ -218,7 +253,7 @@ export function degradeTextScene(
     remaining -= result.layout.lines.length
     // TextEncoder isn't available in every background JS runtime.
     bytesLeft -= new TextMeasurer(profile).getByteSize(result.text) + 1
-    degraded ||= result.degraded || el.style?.verticalAlign === "bottom"
+    degraded ||= result.degraded || el.type === "rich_text" || (el.type === "text" && el.style?.verticalAlign === "bottom")
   }
   return {
     layout: chunks.length ? {layoutType: "text_wall", text: chunks.join("\n")} : null,

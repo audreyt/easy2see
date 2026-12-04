@@ -67,22 +67,25 @@ data class StreamAudioConfig @JvmOverloads constructor(
     }
 }
 
+/** STUN server for a WHIP stream whose caller names none: the glasses have none of their own. */
+private const val DEFAULT_WHIP_STUN_SERVER = "stun:stun.cloudflare.com:3478"
+
 /** ICE overrides for a WHIP stream. Ignored by the RTMP and SRT paths. */
 data class StreamIceConfig @JvmOverloads constructor(
     /**
      * STUN server the glasses use while gathering candidates.
      *
-     * Null and empty are different answers, and both have to survive the BLE round trip. Null
-     * leaves the glasses on their default Cloudflare STUN server; an empty string is SoftAP
-     * calling's explicit request for host-only gathering, because the phone's WHIP server sits on
-     * the glasses' own hotspot where a reflexive candidate is meaningless and unreachable.
+     * Null and empty are different answers. Null sends the default Cloudflare STUN server; an
+     * empty string is SoftAP calling's explicit request for host-only gathering, because the
+     * phone's WHIP server sits on the glasses' own hotspot where a reflexive candidate is
+     * meaningless and unreachable.
      */
     val stun: String? = null,
 ) {
     fun toMap(): Map<String, Any> =
         buildMap {
             // Not filtered on blankness, unlike the other optional string fields here: "" is the
-            // host-only signal, so dropping it would silently restore the default STUN server.
+            // host-only signal, so dropping it would silently send the default STUN server.
             stun?.let { put("stun", it) }
         }
 
@@ -268,9 +271,17 @@ data class StreamRequest @JvmOverloads constructor(
             audio?.toMap()?.takeIf { it.isNotEmpty() }?.let { put("audio", it) }
             authToken?.takeIf { it.isNotEmpty() }?.let { put("authToken", it) }
             if (!captureAudio) put("captureAudio", false)
-            ice?.toMap()?.takeIf { it.isNotEmpty() }?.let { put("ice", it) }
+            iceToSend()?.toMap()?.takeIf { it.isNotEmpty() }?.let { put("ice", it) }
             traceId?.takeIf { it.isNotEmpty() }?.let { put("traceId", it) }
             telemetry?.let { put("telemetry", it) }
+        }
+
+    /** The glasses read an http(s) URL as WHIP, the only protocol that uses ICE. */
+    private fun iceToSend(): StreamIceConfig? =
+        if (ice?.stun == null && (streamUrl.startsWith("https://") || streamUrl.startsWith("http://"))) {
+            StreamIceConfig(stun = DEFAULT_WHIP_STUN_SERVER)
+        } else {
+            ice
         }
 
     companion object {
@@ -289,27 +300,6 @@ data class StreamRequest @JvmOverloads constructor(
                 ice = StreamIceConfig.fromMap(stringMapValue(values["ice"] ?: values["i"])),
                 traceId = stringValue(values, "traceId"),
                 telemetry = (values["telemetry"] as? Boolean) ?: (values["tl"] as? Boolean),
-            )
-    }
-}
-
-internal data class StreamKeepAliveRequest @JvmOverloads constructor(
-    val streamId: String,
-    val ackId: String,
-) {
-    fun toMap(): Map<String, Any> =
-        mapOf(
-            "type" to "keep_stream_alive",
-            "streamId" to streamId,
-            "ackId" to ackId,
-        )
-
-    companion object {
-        @JvmStatic
-        fun fromMap(values: Map<String, Any>): StreamKeepAliveRequest =
-            StreamKeepAliveRequest(
-                streamId = values["streamId"] as? String ?: "",
-                ackId = values["ackId"] as? String ?: "",
             )
     }
 }
@@ -568,25 +558,5 @@ data class StreamStatusEvent(
             errorDetails?.let { put("errorDetails", it) }
             stats?.let { put("stats", it.toMap()) }
             willRetry?.let { put("willRetry", it) }
-        }
-}
-
-data class KeepAliveAckEvent(
-    val streamId: String,
-    val ackId: String,
-    val timestamp: Long?,
-) {
-    constructor(values: Map<String, Any>) : this(
-        streamId = stringValue(values, "streamId").orEmpty(),
-        ackId = stringValue(values, "ackId").orEmpty(),
-        timestamp = longValue(values, "timestamp"),
-    )
-
-    val values: Map<String, Any>
-        get() = buildMap {
-            put("type", "keep_alive_ack")
-            put("streamId", streamId)
-            put("ackId", ackId)
-            timestamp?.let { put("timestamp", it) }
         }
 }

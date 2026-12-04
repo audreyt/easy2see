@@ -3,7 +3,10 @@
 import {createRequire} from "node:module"
 
 import TestRenderer, {act} from "react-test-renderer"
-import {beforeEach, describe, expect, mock, test} from "bun:test"
+import {beforeEach, describe, expect, mock, spyOn, test} from "bun:test"
+
+import type {OtaInstallSnapshot} from "../../services/OtaInstallCoordinator"
+import type {OtaCheckCurrentGlassesResult} from "../../services/OtaUpdateCheckService"
 
 // Engine is a workspace member of both mobile/ and sdk/, so a bare `react`
 // import here is the sdk copy while react-test-renderer binds the mobile copy.
@@ -11,9 +14,8 @@ import {beforeEach, describe, expect, mock, test} from "bun:test"
 const rendererRequire = createRequire(require.resolve("react-test-renderer"))
 mock.module("react", () => rendererRequire("react"))
 
-import type {OtaInstallSnapshot} from "../../services/OtaInstallCoordinator"
-import type {OtaCheckCurrentGlassesResult} from "../../services/OtaUpdateCheckService"
-;(globalThis as typeof globalThis & {IS_REACT_ACT_ENVIRONMENT: boolean}).IS_REACT_ACT_ENVIRONMENT = true
+const reactActEnvironment = globalThis as typeof globalThis & {IS_REACT_ACT_ENVIRONMENT: boolean}
+reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true
 
 const checkResult: OtaCheckCurrentGlassesResult = {
   hasCheckCompleted: true,
@@ -164,7 +166,8 @@ mock.module("../../services/OtaErrorMapping", () => ({
   getOtaErrorMessage: (error?: string | null) => (error ? `mapped:${error}` : "Install failed"),
   otaErrorCopyKey: (error?: string | null) => (error ? `ota:key:${error}` : "ota:errorGeneric"),
   shouldRequireGlassesRebootForBesFailure: () => false,
-  shouldShowChangeWifiForOtaDownloadFailure: () => false,
+  shouldShowChangeWifiForOtaDownloadFailure: (status: {status?: string; phase?: string} | null) =>
+    status?.status === "failed" && status.phase === "download",
 }))
 
 const {useMentraLiveOta} = require("../useMentraLiveOta") as typeof import("../useMentraLiveOta")
@@ -172,8 +175,10 @@ const {useMentraLiveOta} = require("../useMentraLiveOta") as typeof import("../u
 let latestController: ReturnType<typeof useMentraLiveOta>
 let renderedScreens: string[] = []
 
+const onFinished = mock(() => {})
+
 function Probe({initialPage = "progress"}: {initialPage?: "check" | "progress"}) {
-  latestController = useMentraLiveOta({initialPage, initializeRuntime: false})
+  latestController = useMentraLiveOta({initialPage, initializeRuntime: false, onFinished})
   renderedScreens.push(latestController.state.screen)
   return null
 }
@@ -309,6 +314,113 @@ describe("useMentraLiveOta", () => {
     await act(async () => renderer.unmount())
   })
 
+  test("offers only Retry after a required update fails", async () => {
+    onFinished.mockClear()
+    const renderer = await renderProbe()
+    installSnapshot = {...installSnapshot, displayState: "failed", errorMsg: "Network lost"}
+    await act(async () => {
+      installListeners.forEach((listener) => listener())
+    })
+
+    expect(latestController.state).toMatchObject({
+      screen: "failed",
+      updateRequired: true,
+      canRetry: true,
+      canFinish: false,
+      canDismiss: false,
+    })
+    await act(async () => latestController.dismiss())
+    expect(finish).not.toHaveBeenCalled()
+    expect(onFinished).not.toHaveBeenCalled()
+    await act(async () => renderer.unmount())
+  })
+
+  test("lets a failed optional update be left as its offer's Later does, ending an approved chain", async () => {
+    onFinished.mockClear()
+    currentCheckResult = {...checkResult, isRequired: false}
+    const renderer = await renderProbe("check")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_150))
+    })
+    expect(latestController.state).toMatchObject({screen: "update_available", canDismiss: true})
+    await act(async () => latestController.install())
+    autoChainActive = true
+    installSnapshot = {...installSnapshot, displayState: "failed", errorMsg: "Network lost"}
+    await act(async () => {
+      installListeners.forEach((listener) => listener())
+    })
+
+    expect(latestController.state).toMatchObject({
+      screen: "failed",
+      updateRequired: false,
+      canRetry: true,
+      canFinish: false,
+      canDismiss: true,
+    })
+    stopAutoChain.mockClear()
+    await act(async () => latestController.dismiss())
+    expect(stopAutoChain).toHaveBeenCalledTimes(1)
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(onFinished).toHaveBeenCalledTimes(1)
+    await act(async () => renderer.unmount())
+  })
+
+  test("a failed check offers Retry, and leaving it is for developers only", async () => {
+    currentCheckResult = {...checkResult, hasCheckCompleted: false, checkFailureReason: "network"}
+    const renderer = await renderProbe("check")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_150))
+    })
+    expect(latestController.state).toMatchObject({screen: "check_failed", canRetry: true, canFinish: false})
+    await act(async () => renderer.unmount())
+  })
+
+  test("after an update, keeps checking through a network outage and finishes once it returns", async () => {
+    autoChainActive = true
+    autoChainRange = {fromVersion: "3.4.0", toVersion: "3.5.0", releaseVersion: "3.5.0"}
+    const offline = {...checkResult, hasCheckCompleted: false, checkFailureReason: "network" as const}
+    fakeOta.checkForUpdates
+      .mockImplementationOnce(() => Promise.resolve(offline))
+      .mockImplementationOnce(() => Promise.resolve(offline))
+      .mockImplementationOnce(() => Promise.resolve(offline))
+      .mockImplementationOnce(() => Promise.resolve({...checkResult, updateAvailable: false}))
+    const renderer = await renderProbe("check")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5_300))
+    })
+    expect(latestController.state).toMatchObject({screen: "check_failed", canRetry: true})
+    expect(stopAutoChain).not.toHaveBeenCalled()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 11_000))
+    })
+    expect(fakeOta.checkForUpdates).toHaveBeenCalledTimes(4)
+    expect(latestController.state.screen).toBe("up_to_date")
+    await act(async () => renderer.unmount())
+  }, 20_000)
+
+  test("after an outage, an update found before the Wi-Fi status is known leaves the failure", async () => {
+    autoChainActive = true
+    autoChainRange = {fromVersion: "3.4.0", toVersion: "3.5.0", releaseVersion: "3.5.0"}
+    otaSnapshot = {...otaSnapshot, hotspotOtaVersion: 0, wifiStatusKnown: false}
+    const offline = {...checkResult, hasCheckCompleted: false, checkFailureReason: "network" as const}
+    fakeOta.checkForUpdates
+      .mockImplementationOnce(() => Promise.resolve(offline))
+      .mockImplementationOnce(() => Promise.resolve(offline))
+      .mockImplementationOnce(() => Promise.resolve(checkResult))
+    const renderer = await renderProbe("check")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5_300))
+    })
+    expect(latestController.state.screen).toBe("check_failed")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5_500))
+    })
+    expect(fakeOta.checkForUpdates).toHaveBeenCalledTimes(3)
+    expect(latestController.state.screen).not.toBe("check_failed")
+    await act(async () => renderer.unmount())
+    otaSnapshot = {...otaSnapshot, hotspotOtaVersion: 1, wifiStatusKnown: true}
+  }, 20_000)
+
   test("maps a glasses failure code to copy and keeps the raw code for support", async () => {
     const renderer = await renderProbe()
     installSnapshot = {
@@ -341,6 +453,39 @@ describe("useMentraLiveOta", () => {
         glassesCode: "downgrade_handoff_failed",
       },
     })
+    await act(async () => renderer.unmount())
+  })
+
+  test("logs the glasses code the failure screen replaces with copy", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    const renderer = await renderProbe()
+    installSnapshot = {
+      ...installSnapshot,
+      displayState: "failed",
+      errorMsg: "",
+      otaStatus: {
+        sessionId: "s1",
+        totalSteps: 2,
+        currentStep: 2,
+        stepType: "bes",
+        phase: "install",
+        stepPercent: 0,
+        overallPercent: 0,
+        status: "failed",
+        error: "bes_not_started",
+      },
+    }
+    await act(async () => {
+      installListeners.forEach((listener) => listener())
+    })
+
+    expect(latestController.state).toMatchObject({
+      screen: "failed",
+      canRetry: true,
+      error: {glassesCode: "bes_not_started", copyKey: "ota:key:bes_not_started"},
+    })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("hides glasses code bes_not_started"))
+    warn.mockRestore()
     await act(async () => renderer.unmount())
   })
 
@@ -623,6 +768,62 @@ describe("useMentraLiveOta", () => {
     await act(async () => renderer.unmount())
   })
 
+  test("offers Wi-Fi setup after download failure only for glasses without hotspot OTA", async () => {
+    otaSnapshot = {...otaSnapshot, hotspotOtaVersion: 1}
+    installSnapshot = {
+      ...installSnapshot,
+      displayState: "failed",
+      errorMsg: "",
+      otaStatus: {
+        sessionId: "s1",
+        status: "failed",
+        phase: "download",
+        stepType: "apk",
+        stepPercent: 0,
+        overallPercent: 0,
+        currentStep: 1,
+        totalSteps: 1,
+        error: "NO_INTERNET",
+      },
+    }
+    const renderer = await renderProbe()
+    expect(latestController.state.canOpenWifiSetup).toBe(false)
+    otaSnapshot = {...otaSnapshot, hotspotOtaVersion: 0}
+    installSnapshot = {...installSnapshot, transport: "wifi"}
+    await act(async () => {
+      otaListeners.forEach((listener) => listener())
+    })
+    expect(latestController.state.canOpenWifiSetup).toBe(true)
+    await act(async () => renderer.unmount())
+  })
+
+  test("allows hotspot install before Wi-Fi status arrives", async () => {
+    otaSnapshot = {...otaSnapshot, hotspotOtaVersion: 1, wifiConnected: true, wifiStatusKnown: false}
+    const renderer = await renderProbe("check")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_150))
+    })
+    expect(latestController.state.canInstall).toBe(true)
+    expect(latestController.state.transport).toBe("hotspot")
+    await act(async () => latestController.install())
+    expect(prepare).toHaveBeenCalledWith(currentCheckResult)
+    await act(async () => renderer.unmount())
+  })
+
+  test("clears approved continuation when explicitly leaving the check page", async () => {
+    autoChainActive = true
+    otaSnapshot = {...otaSnapshot, hotspotOtaVersion: 0, wifiConnected: false, wifiStatusKnown: true}
+    const renderer = await renderProbe("check")
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_150))
+    })
+    expect(latestController.state.screen).toBe("wifi_required")
+    await act(async () => latestController.finish())
+    expect(stopAutoChain).toHaveBeenCalledTimes(1)
+    expect(autoChainActive).toBe(false)
+    await act(async () => renderer.unmount())
+  })
+
   test("keeps finishing visible until Wi-Fi status can resume an approved session", async () => {
     autoChainActive = true
     autoChainRange = {
@@ -685,6 +886,38 @@ describe("useMentraLiveOta", () => {
     })
 
     expect(fakeOta.checkForUpdates).toHaveBeenCalledTimes(1)
+    await act(async () => renderer.unmount())
+  })
+
+  test("does not check a converged APK before its new wire session becomes ready", async () => {
+    autoChainActive = true
+    const renderer = await renderProbe()
+
+    // Native reports the replacement build while retaining the BLE connection,
+    // with readiness pending until the returning glasses_ready resets the wire.
+    otaSnapshot = {...otaSnapshot, buildNumber: "302010070", connected: true, ready: false}
+    installSnapshot = {...installSnapshot, displayState: "complete", connected: true}
+    await act(async () => {
+      otaListeners.forEach((listener) => listener())
+      installListeners.forEach((listener) => listener())
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 800))
+    })
+
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(fakeOta.checkForUpdates).not.toHaveBeenCalled()
+    expect(latestController.state.connected).toBe(true)
+    expect(latestController.state.screen).toBe("finishing")
+
+    otaSnapshot = {...otaSnapshot, ready: true}
+    await act(async () => {
+      otaListeners.forEach((listener) => listener())
+      await new Promise((resolve) => setTimeout(resolve, 1_150))
+    })
+
+    expect(fakeOta.checkForUpdates).toHaveBeenCalledTimes(1)
+    expect(finish).toHaveBeenCalledTimes(1)
     await act(async () => renderer.unmount())
   })
 

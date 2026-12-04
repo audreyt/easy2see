@@ -71,10 +71,13 @@ export interface MentraUiGlobal<TChannels extends object = Record<string, unknow
   onClose(cb: () => void): () => void
 
   /**
-   * MUST be called once on UI bootstrap. Tells the host the WebView is
-   * mounted and ready to receive messages from background. Idempotent
-   * — subsequent calls no-op. Background's `session.ui.onOpen` handlers
-   * fire after this lands.
+   * Tells the host the WebView is mounted and ready to receive messages
+   * from background. `<MentraProvider>` calls it once the app has mounted;
+   * call it yourself only without the provider (or with `autoReady={false}`).
+   * The host's splash stays up until it lands, and a page that loads
+   * without calling it is reported as failed. Idempotent — subsequent
+   * calls no-op. Background's `session.ui.onOpen` handlers fire after this
+   * lands.
    */
   ready(): void
 }
@@ -95,6 +98,9 @@ export {useCapsuleHeaderStyle} from "../react/useCapsuleHeaderStyle"
 export {useRpc, type RpcCallable} from "../react/useRpc"
 export {useHistoryState, type SetHistoryState} from "../react/useHistoryState"
 export {StreamPreview} from "../react/StreamPreview"
+export {emptyFormTemplate, FORM_PREVIEW_COPY, FormPreview, freshFormId} from "../react/FormPreview"
+export type {FormControls, FormPreviewCopy, FormPreviewProps, FormSource} from "../react/FormPreview"
+export type {ConfigurationFile, FormField, FormFieldType, FormTable, FormTemplate} from "../modules/configuration"
 export type {StreamPreviewProps, StreamPreviewStatus, PreviewFit, PreviewConnectionState} from "../react/StreamPreview"
 
 /**

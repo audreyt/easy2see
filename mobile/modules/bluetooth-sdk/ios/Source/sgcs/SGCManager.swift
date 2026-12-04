@@ -5,7 +5,7 @@ import Foundation
 /// against the previous frame sent to this device.
 struct SceneElement {
     let id: String
-    let type: String // "text" | "rect" | "image"
+    let type: String // "text" | "rect" | "image" | "rich_text"
     let x: Int32
     let y: Int32
     let w: Int32
@@ -16,11 +16,59 @@ struct SceneElement {
     let radius: Int32
     let change: String // "created" | "updated" | "moved" | "unchanged"
     let contentHash: String
+    let spokenChars: Int?
+    let upcoming: String?
+    let secondary: String?
+    let layout: String?
+    let dimLevel: Int?
+    let fontSize: Int?
+
+    init(
+        id: String,
+        type: String,
+        x: Int32,
+        y: Int32,
+        w: Int32,
+        h: Int32,
+        text: String?,
+        data: String?,
+        border: Int32,
+        radius: Int32,
+        change: String,
+        contentHash: String,
+        spokenChars: Int? = nil,
+        upcoming: String? = nil,
+        secondary: String? = nil,
+        layout: String? = nil,
+        dimLevel: Int? = nil,
+        fontSize: Int? = nil
+    ) {
+        self.id = id
+        self.type = type
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+        self.text = text
+        self.data = data
+        self.border = border
+        self.radius = radius
+        self.change = change
+        self.contentHash = contentHash
+        self.spokenChars = spokenChars
+        self.upcoming = upcoming
+        self.secondary = secondary
+        self.layout = layout
+        self.dimLevel = dimLevel
+        self.fontSize = fontSize
+    }
 
     func with(change: String) -> SceneElement {
         SceneElement(
             id: id, type: type, x: x, y: y, w: w, h: h, text: text, data: data,
-            border: border, radius: radius, change: change, contentHash: contentHash
+            border: border, radius: radius, change: change, contentHash: contentHash,
+            spokenChars: spokenChars, upcoming: upcoming, secondary: secondary, layout: layout,
+            dimLevel: dimLevel, fontSize: fontSize
         )
     }
 }
@@ -50,6 +98,9 @@ protocol SGCManager {
 
     var type: String { get set }
     var hasMic: Bool { get }
+    /// The driver publishes `GlassesStatus.audioSetup` itself. Otherwise the status layer
+    /// reports `not_applicable` while connected and `idle` otherwise.
+    var publishesAudioSetup: Bool { get }
 
     // MARK: - Audio Control
 
@@ -63,12 +114,11 @@ protocol SGCManager {
 
     // MARK: - Camera & Media
 
-    func requestPhoto(_ request: PhotoRequest)
+    func uploadPhoto(_ request: PhotoRequest)
     func startStream(_ message: [String: Any])
     func stopStream()
     /// Re-advertise glasses-owned stream control after the phone SDK remounts.
     func replayStreamControlReady()
-    func sendStreamKeepAlive(_ message: [String: Any])
     func startVideoRecording(requestId: String, save: Bool, sound: Bool)
     func queryVideoRecordingStatus(requestId: String)
     /// Start video recording with optional per-recording resolution/fps. A width,
@@ -128,6 +178,12 @@ protocol SGCManager {
     func drawLayoutBitmap(
         base64ImageData: String, x: Int32, y: Int32, width: Int32, height: Int32,
         elementId: String, layoutId: String?
+    ) async -> Bool
+    func drawLayoutRichText(
+        _ text: String, spokenChars: Int, upcoming: String, secondary: String, layout: String?,
+        dimLevel: Int?, fontSize: Int?,
+        x: Int32, y: Int32, width: Int32, height: Int32,
+        elementId: String, layoutId: String?, forceDirty: Bool
     ) async -> Bool
     func removeLayoutElement(_ elementId: String, layoutId: String?) async
     /// Apply a whole host-diffed scene frame (default: paint-then-sweep over the verbs above).
@@ -218,6 +274,8 @@ protocol SGCManager {
     // MARK: - Incident Reporting
 
     func sendIncidentId(_ incidentId: String, apiBaseUrl: String?) throws
+    /// Tell the glasses Cloud recorded `reportId` for a BES crash incident (Mentra Live only).
+    func sendBesCrashReported(incidentKey: String, reportId: String) throws
 
     // MARK: - Gallery
 
@@ -278,7 +336,15 @@ extension SGCManager {
         false
     }
 
+    var publishesAudioSetup: Bool {
+        false
+    }
+
     func replayStreamControlReady() {}
+
+    func sendBesCrashReported(incidentKey _: String, reportId _: String) throws {
+        throw BluetoothSdkError(code: "unsupported_device", message: "BES crash reporting is not supported on \(type).")
+    }
 
     @discardableResult func requestSavedWifiNetworks(requestId _: String, sid _: String) -> Bool {
         false
@@ -313,6 +379,23 @@ extension SGCManager {
         elementId _: String, layoutId _: String?
     ) async -> Bool {
         await displayBitmap(base64ImageData: base64ImageData, x: x, y: y, width: width, height: height)
+    }
+
+    /// Default fallback for glasses without native 4-bit two-tone rasterization: render plain text.
+    func drawLayoutRichText(
+        _ text: String, spokenChars _: Int, upcoming: String, secondary: String, layout: String?,
+        dimLevel _: Int?, fontSize _: Int?,
+        x: Int32, y: Int32, width: Int32, height: Int32,
+        elementId: String, layoutId: String?, forceDirty _: Bool
+    ) async -> Bool {
+        let combined = layout == "split_bilingual"
+            ? [secondary, text].filter { !$0.isEmpty }.joined(separator: "\n")
+            : [text, upcoming].filter { !$0.isEmpty }.joined(separator: "\n")
+        await drawLayoutText(
+            combined, x: x, y: y, width: width, height: height,
+            borderWidth: 0, borderRadius: 0, elementId: elementId, layoutId: layoutId
+        )
+        return true
     }
 
     /// Default: no-op (SGC has no retained elements).
@@ -373,6 +456,19 @@ extension SGCManager {
                         elementId: el.id, layoutId: frame.appId
                     )
                 }
+            case "rich_text":
+                _ = await drawLayoutRichText(
+                    el.text ?? "",
+                    spokenChars: el.spokenChars ?? 0,
+                    upcoming: el.upcoming ?? "",
+                    secondary: el.secondary ?? "",
+                    layout: el.layout,
+                    dimLevel: el.dimLevel,
+                    fontSize: el.fontSize,
+                    x: el.x, y: el.y, width: el.w, height: el.h,
+                    elementId: el.id, layoutId: frame.appId,
+                    forceDirty: frame.replay || el.change == "created"
+                )
             default:
                 Bridge.log("SGC: applySceneFrame: unknown element type \(el.type)")
             }
@@ -402,12 +498,12 @@ extension SGCManager {
     // MARK: - Dashboard (default: combined wire format; Nex implements single-field)
 
     func setDashboardHeightOnly(_ height: Int) {
-        let d = DeviceStore.shared.get("bluetooth", "dashboard_depth") as? Int ?? 2
+        let d = intValue(DeviceStore.shared.get("bluetooth", "dashboard_depth")) ?? 2
         setDashboardPosition(height, d)
     }
 
     func setDashboardDepthOnly(_ depth: Int) {
-        let h = DeviceStore.shared.get("bluetooth", "dashboard_height") as? Int ?? 4
+        let h = intValue(DeviceStore.shared.get("bluetooth", "dashboard_height")) ?? 4
         setDashboardPosition(h, depth)
     }
 
@@ -596,5 +692,9 @@ extension SGCManager {
 
     var hotspotGatewayIp: String {
         DeviceStore.shared.get("glasses", "hotspotGatewayIp") as? String ?? ""
+    }
+
+    var hotspotFrequency: Int {
+        DeviceStore.shared.get("glasses", "hotspotFrequency") as? Int ?? 0
     }
 }

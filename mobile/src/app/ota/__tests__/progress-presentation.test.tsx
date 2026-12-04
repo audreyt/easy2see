@@ -1,4 +1,5 @@
 import React from "react"
+import {Platform} from "react-native"
 import {render} from "@testing-library/react-native"
 
 import {MentraLiveOtaFlow} from "../../../../modules/engine/src/react/MentraLiveOtaFlow"
@@ -49,12 +50,49 @@ beforeEach(() => {
     install: jest.fn(),
     retryInstall: jest.fn(),
     finish: jest.fn(),
+    dismiss: jest.fn(),
     discard: jest.fn(),
     openWifiSetup: jest.fn(),
   }))
 })
 afterEach(() => jest.restoreAllMocks())
 const flow = () => <MentraLiveOtaFlow onFinished={jest.fn()} onOpenWifiSetup={jest.fn()} />
+
+test.each([
+  ["ota:errorPhoneInternet", "Your phone could not connect to the internet. Check its connection and try again."],
+  ["ota:errorPhoneDownload", "The update could not be downloaded to your phone. Please try again."],
+  ["ota:errorPhoneStorage", "There is not enough space on your phone for the update. Free up space and try again."],
+  ["ota:errorInstallFailed", "The update could not be installed on your glasses. Please try again."],
+  ["ota:errorGeneric", "Something went wrong. Please try again."],
+])("renders plain failure copy for %s without a technical code", (copyKey, message) => {
+  state = {
+    ...baseState,
+    screen: "failed",
+    canRetry: true,
+    error: {code: "install_failed", message, copyKey, glassesCode: "private_native_code"},
+  }
+  const screen = render(flow())
+  expect(screen.getByText(message)).toBeDefined()
+  expect(screen.queryByTestId("ota-error-code")).toBeNull()
+  expect(screen.queryByText("private_native_code")).toBeNull()
+})
+
+test("uses the host translation for a classified phone failure", () => {
+  state = {
+    ...baseState,
+    screen: "failed",
+    error: {code: "install_failed", message: "English fallback", copyKey: "ota:errorPhoneDownload"},
+  }
+  const screen = render(
+    <MentraLiveOtaFlow
+      onFinished={jest.fn()}
+      onOpenWifiSetup={jest.fn()}
+      translate={(key) => (key === "ota:errorPhoneDownload" ? "Translated download failure" : key)}
+    />,
+  )
+  expect(screen.getByText("Translated download failure")).toBeDefined()
+  expect(screen.queryByText("English fallback")).toBeNull()
+})
 
 test("identifies each phone download when its percentage starts over", () => {
   state.hotspotArtifact = {kind: "apk", index: 0, totalCount: 3}
@@ -86,6 +124,22 @@ test.each([
   expect(screen.getByText(title)).toBeDefined()
   expect(screen.queryByText("100%")).toBeNull()
   expect(screen.queryByText("File 1 of 1 · Glasses software")).toBeNull()
+})
+
+test("asks iOS users to check phone Wi-Fi while joining, which Android checks before the update", () => {
+  const os = Object.getOwnPropertyDescriptor(Platform, "OS")!
+  state.hotspotPhase = "joining_hotspot"
+  try {
+    Object.defineProperty(Platform, "OS", {configurable: true, get: () => "ios"})
+    const screen = render(flow())
+    expect(screen.getByText("Make sure your phone’s Wi-Fi is on.")).toBeDefined()
+
+    Object.defineProperty(Platform, "OS", {configurable: true, get: () => "android"})
+    screen.rerender(flow())
+    expect(screen.queryByText("Make sure your phone’s Wi-Fi is on.")).toBeNull()
+  } finally {
+    Object.defineProperty(Platform, "OS", os)
+  }
 })
 
 test.each([
@@ -124,4 +178,30 @@ test("keeps APK-only installation indeterminate", () => {
 test("keeps the direct Wi-Fi download label", () => {
   state = {...state, screen: "updating", transport: "wifi", phase: "download", step: "apk", progress: 50}
   expect(render(flow()).getByText("Downloading…")).toBeDefined()
+})
+
+test.each(["starting", "preparing_hotspot", "updating", "restarting", "verifying", "complete", "failed"] as const)(
+  "omits the transport header during %s for either transport",
+  (screenName) => {
+    state = {...state, screen: screenName, transport: "hotspot", wifiConnected: true}
+    const screen = render(flow())
+    expect(screen.queryByText("Using glasses hotspot")).toBeNull()
+    expect(screen.queryByTestId("ota.transport.wifi")).toBeNull()
+
+    state = {...state, transport: "wifi", wifiConnected: false}
+    screen.rerender(flow())
+    expect(screen.queryByText("Using Wi-Fi")).toBeNull()
+    expect(screen.queryByTestId("ota.transport.hotspot")).toBeNull()
+  },
+)
+
+test("does not present a predicted or unknown transport as an active installation", () => {
+  state = {...state, screen: "update_available", transport: "wifi"}
+  const screen = render(flow())
+  expect(screen.queryByTestId("ota.transport.wifi")).toBeNull()
+
+  state = {...state, screen: "updating", transport: null}
+  screen.rerender(flow())
+  expect(screen.queryByText("Using Wi-Fi")).toBeNull()
+  expect(screen.queryByText("Using glasses hotspot")).toBeNull()
 })

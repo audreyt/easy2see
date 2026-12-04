@@ -20,12 +20,13 @@
 import {MiniappStreamType} from "../protocol"
 import {MiniappSession} from "../session"
 import type {TranslationData, UnsubscribeFn} from "./events"
-import {requireTranscriptionLanguage} from "./languages"
+import {MiniappValidationError, requireTranscriptionLanguage} from "./languages"
 import type {TranscriptionLanguage} from "./languages"
+import {resolveSpeechProcessing, type SpeechProcessingOptions} from "./speechProcessing"
 
 export type TranslationHandler = (data: TranslationData) => void
 
-export interface TranslationOptions {
+export interface TranslationOptions extends SpeechProcessingOptions {
   /**
    * Use only the on-device speech+translation pipeline for this listener;
    * never deliver cloud translations. Other listeners on the same stream
@@ -34,6 +35,26 @@ export interface TranslationOptions {
    * provider collapses them to a single Chinese target.
    */
   forceLocal?: boolean
+  /**
+   * Native translation mode. "local" (default) uses Apple on-device only.
+   * "auto" permits Gemini Live; "tibetan_in" sends audio to Gemini Tibetan.
+   * Network modes require processing "preferLocal"; they are incompatible
+   * with localOnly. A strict listener takes precedence on the shared native
+   * pipeline; incompatible listeners receive an unavailable event.
+   */
+  engine?: "local" | "auto" | "tibetan_in"
+}
+
+function translationOptions(options: TranslationOptions): TranslationOptions {
+  const processing = resolveSpeechProcessing(options, "translation(options)")
+  const engine = options.engine ?? "local"
+  if (engine !== "local" && engine !== "auto" && engine !== "tibetan_in")
+    throw new MiniappValidationError("Unknown translation engine")
+  if (processing === "localOnly" && engine !== "local")
+    throw new MiniappValidationError("localOnly translation requires engine local; Gemini uses the network")
+  if (engine !== "local" && processing !== "preferLocal")
+    throw new MiniappValidationError("Network translation engines require processing preferLocal")
+  return {...options, processing, ...(processing === "preferCloud" ? {} : {engine})}
 }
 
 /**
@@ -61,7 +82,7 @@ export class TranslationModule {
       this.session._subscribe(
         `${MiniappStreamType.TRANSLATION}:*:*`,
         handler as (data: unknown) => void,
-        options,
+        translationOptions(options),
       ),
     )
   }
@@ -86,7 +107,7 @@ export class TranslationModule {
         this.session._subscribe(
           `${MiniappStreamType.TRANSLATION}:*:${t}`,
           handler as (data: unknown) => void,
-          options,
+          translationOptions(options),
         ),
       )
     }
@@ -125,7 +146,7 @@ export class TranslationModule {
         this.session._subscribe(
           `${MiniappStreamType.TRANSLATION}:${validSource}:${t}`,
           handler as (data: unknown) => void,
-          options,
+          translationOptions(options),
         ),
       )
     }

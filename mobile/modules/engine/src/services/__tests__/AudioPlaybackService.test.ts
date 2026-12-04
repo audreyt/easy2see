@@ -7,6 +7,7 @@ import {
   pcmStreamAbort,
   pcmStreamClose,
   pcmStreamOpen,
+  pcmStreamPlayUrl,
   pcmStreamWrite,
   resetAudioTestMocks,
   sendAudioFrame,
@@ -18,6 +19,8 @@ import {reactNative, reactNativeAppState} from "./reactNativeTestMock"
 const setAudioModeAsync = mock(async () => {})
 const tailTimerCallbacks: Array<() => void> = []
 const startupTimerCallbacks = new Map<number, () => void>()
+// The iOS audio session release waits 250 ms; tests run it when they choose.
+const sessionTimerCallbacks = new Map<number, () => void>()
 let nextStartupTimerId = 2
 const silentAudioSource = 9001
 
@@ -31,9 +34,13 @@ const audioPlayer = {
   volume: 1,
 }
 
+const createAudioPlayer = mock((_source: unknown, _options?: Record<string, unknown>) => audioPlayer)
+const setIsAudioActiveAsync = mock(async (_active: boolean) => {})
+
 mock.module("expo-audio", () => ({
-  createAudioPlayer: () => audioPlayer,
+  createAudioPlayer,
   setAudioModeAsync,
+  setIsAudioActiveAsync,
 }))
 
 mock.module("../audioPlaybackAssets", () => ({
@@ -47,11 +54,17 @@ mock.module("../../utils/timers", () => ({
   BgTimer: {
     clearTimeout: (timerId: number) => {
       startupTimerCallbacks.delete(timerId)
+      sessionTimerCallbacks.delete(timerId)
     },
     setTimeout: (callback: () => void, delayMs: number) => {
       if (delayMs === 5000) {
         const timerId = nextStartupTimerId++
         startupTimerCallbacks.set(timerId, callback)
+        return timerId
+      }
+      if (delayMs === 250) {
+        const timerId = nextStartupTimerId++
+        sessionTimerCallbacks.set(timerId, callback)
         return timerId
       }
       if (delayMs === 700) {
@@ -89,6 +102,28 @@ describe("AudioPlaybackService live PCM streams", () => {
   afterEach(async () => {
     await audioPlaybackService.stopAll()
     stopAudioCloudUplink()
+  })
+
+  test("a prepared PCM cue is silent and only marks playback active on its first write", async () => {
+    await audioPlaybackService.openStream({
+      streamId: "prepared-pcm",
+      appId: "cue-app",
+      sampleRate: 48000,
+      channels: 1,
+      volume: 0.7,
+      jitterMs: 80,
+      prewarm: true,
+      stopOtherAudio: false,
+      onEnded: mock(() => {}),
+    })
+    expect(audioPlaybackService.isPlaying()).toBe(false)
+    expect(audioPlaybackService.getActiveAppIds()).toEqual([])
+    expect(setOwnAppAudioPlaying).not.toHaveBeenCalled()
+    expect(pcmStreamWrite).not.toHaveBeenCalled()
+    await audioPlaybackService.writeStreamChunk("prepared-pcm", "AAAA")
+    expect(audioPlaybackService.isPlaying()).toBe(true)
+    expect(setOwnAppAudioPlaying).toHaveBeenCalledWith(true)
+    await audioPlaybackService.abortStream("prepared-pcm")
   })
 
   test("stalled cloud playback unloads its source before reporting one startup error", async () => {
@@ -293,7 +328,7 @@ describe("AudioPlaybackService live PCM streams", () => {
 
     expect(pcmStreamWrite).toHaveBeenCalledWith("stream-1", "AAAA")
     expect(pcmStreamClose).toHaveBeenCalledWith("stream-1")
-    expect(onEnded).toHaveBeenCalledWith("stream-1", true, null, 1_500)
+    expect(onEnded).toHaveBeenCalledWith("stream-1", true, null, 1_500, true)
     emitLc3Frame([2])
     expect(sendAudioFrame).toHaveBeenCalledTimes(2)
     expect(audioPlaybackService.isPlaying()).toBe(false)
@@ -337,7 +372,7 @@ describe("AudioPlaybackService live PCM streams", () => {
     })
 
     await expect(audioPlaybackService.writeStreamChunk("broken", "AAAA")).rejects.toThrow("native output failed")
-    expect(onEnded).toHaveBeenCalledWith("broken", false, "native output failed", expect.any(Number))
+    expect(onEnded).toHaveBeenCalledWith("broken", false, "native output failed", expect.any(Number), true)
     expect(audioPlaybackService.getActiveCount()).toBe(0)
   })
 
@@ -642,5 +677,516 @@ describe("AudioPlaybackService live PCM streams", () => {
     expect(audioPlayer.play).not.toHaveBeenCalled()
     expect(onComplete).toHaveBeenCalledWith("pending-tts", true, null, 0, "interrupted")
     expect(audioPlaybackService.isPlaying()).toBe(false)
+  })
+
+  test("stopForApp prevents that app's still-starting URL from playing", async () => {
+    let finishAudioSetup: (() => void) | undefined
+    setAudioModeAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishAudioSetup = resolve
+        }),
+    )
+    const onComplete = mock(() => {})
+    const playPromise = audioPlaybackService.play(
+      {requestId: "starting-cue", audioUrl: "file://cue.mp3", appId: "app-one"},
+      onComplete,
+    )
+
+    await audioPlaybackService.stopForApp("app-one")
+    finishAudioSetup?.()
+    await playPromise
+
+    expect(audioPlayer.replace).not.toHaveBeenCalled()
+    expect(audioPlayer.play).not.toHaveBeenCalled()
+    expect(onComplete).toHaveBeenCalledWith("starting-cue", true, null, 0, "interrupted")
+  })
+
+  test("stopForApp leaves another app's still-starting URL alone", async () => {
+    let finishAudioSetup: (() => void) | undefined
+    setAudioModeAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishAudioSetup = resolve
+        }),
+    )
+    const playPromise = audioPlaybackService.play(
+      {requestId: "other-app-cue", audioUrl: "file://other.mp3", appId: "app-two"},
+      () => {},
+    )
+
+    await audioPlaybackService.stopForApp("app-one")
+    finishAudioSetup?.()
+    await playPromise
+
+    expect(audioPlayer.play).toHaveBeenCalledTimes(1)
+  })
+
+  test("a URL requested while stopForApp aborts streams is not stopped by it", async () => {
+    await audioPlaybackService.openStream({
+      appId: "app-one",
+      channels: 1,
+      onEnded: () => {},
+      sampleRate: 16_000,
+      streamId: "answer-stream",
+    })
+    let finishStreamAbort: (() => void) | undefined
+    pcmStreamAbort.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishStreamAbort = resolve
+        }),
+    )
+    const onComplete = mock(() => {})
+
+    const stopping = audioPlaybackService.stopForApp("app-one")
+    await audioPlaybackService.play(
+      {requestId: "after-stop", audioUrl: "file://after-stop.mp3", appId: "app-one", stopOtherAudio: false},
+      onComplete,
+    )
+    finishStreamAbort?.()
+    await stopping
+
+    expect(audioPlayer.play).toHaveBeenCalledTimes(1)
+    expect(onComplete).not.toHaveBeenCalled()
+    expect(audioPlaybackService.isPlaying()).toBe(true)
+  })
+
+  test("prepares playback without starting sound or suppressing the microphone", async () => {
+    await Promise.all([audioPlaybackService.prepareForPlayback(), audioPlaybackService.prepareForPlayback()])
+    expect(audioPlayer.play).not.toHaveBeenCalled()
+    expect(audioPlayer.replace).not.toHaveBeenCalled()
+    expect(setOwnAppAudioPlaying).not.toHaveBeenCalled()
+    expect(audioPlaybackService.isPlaying()).toBe(false)
+  })
+
+  test("a prewarmed stream survives other audio and speaker.stop() until it plays", async () => {
+    const prewarmEnded = mock(() => {})
+    await audioPlaybackService.openStream({
+      streamId: "cue",
+      appId: "voice-app",
+      sampleRate: 48000,
+      channels: 1,
+      jitterMs: 80,
+      prewarm: true,
+      onEnded: prewarmEnded,
+    })
+    // Another app's sound and this app's own stop leave the idle stream alone.
+    await audioPlaybackService.openStream({
+      streamId: "other",
+      appId: "other-app",
+      sampleRate: 16000,
+      channels: 1,
+      onEnded: () => {},
+    })
+    await audioPlaybackService.play({requestId: "thinking", appId: "voice-app", audioUrl: "file://think.mp3"}, () => {})
+    await audioPlaybackService.stopForApp("voice-app")
+    expect(pcmStreamAbort).not.toHaveBeenCalledWith("cue")
+    expect(prewarmEnded).not.toHaveBeenCalled()
+
+    // Its first write makes it audible and, by default, stops other audio then.
+    await audioPlaybackService.openStream({
+      streamId: "other",
+      appId: "other-app",
+      sampleRate: 16000,
+      channels: 1,
+      stopOtherAudio: false,
+      onEnded: () => {},
+    })
+    pcmStreamAbort.mockClear()
+    await audioPlaybackService.writeStreamChunk("cue", "AAAA")
+    expect(pcmStreamAbort).toHaveBeenCalledWith("other")
+    expect(audioPlaybackService.getActiveAppIds()).toEqual(["voice-app"])
+    await audioPlaybackService.abortStream("cue")
+    expect(prewarmEnded).toHaveBeenCalledWith("cue", true, null, expect.any(Number), true)
+  })
+
+  test("a prewarmed stream closed by a route change ends quietly and reports not open", async () => {
+    const onEnded = mock(() => {})
+    await audioPlaybackService.openStream({
+      streamId: "stale",
+      appId: "voice-app",
+      sampleRate: 48000,
+      channels: 1,
+      prewarm: true,
+      onEnded,
+    })
+    pcmStreamWrite.mockImplementationOnce(async () => {
+      throw new Error("pcm stream stale is not open")
+    })
+    await expect(audioPlaybackService.writeStreamChunk("stale", "AAAA")).rejects.toThrow("not open")
+    expect(onEnded).toHaveBeenCalledWith("stale", true, null, 0, false)
+    expect(setOwnAppAudioPlaying).not.toHaveBeenCalledWith(true)
+    expect(audioPlaybackService.isPlaying()).toBe(false)
+  })
+
+  test("teardown includes prewarmed streams", async () => {
+    await audioPlaybackService.openStream({
+      streamId: "orphan",
+      appId: "voice-app",
+      sampleRate: 48000,
+      channels: 1,
+      prewarm: true,
+      onEnded: () => {},
+    })
+    await audioPlaybackService.stopForApp("voice-app", {includeUnstarted: true})
+    expect(pcmStreamAbort).toHaveBeenCalledWith("orphan")
+  })
+})
+
+describe("AudioPlaybackService cloud speech from a PCM URL", () => {
+  beforeEach(async () => {
+    await audioPlaybackService.stopAll()
+    resetAudioTestMocks()
+    pcmStreamPlayUrl.mockClear()
+    pcmStreamPlayUrl.mockImplementation(async () => ({durationMs: 2_000}))
+  })
+
+  afterEach(async () => {
+    await audioPlaybackService.stopAll()
+  })
+
+  test("plays through the native URL stream and reports completion", async () => {
+    const onComplete = mock(() => {})
+    await audioPlaybackService.playPcmUrl(
+      {
+        requestId: "tts-1",
+        appId: "app",
+        url: "https://runtime.test/tts",
+        sampleRate: 24000,
+        volume: 0.5,
+        jitterMs: 250,
+      },
+      onComplete,
+    )
+    expect(pcmStreamPlayUrl).toHaveBeenCalledWith("tts-1", "https://runtime.test/tts", 24000, 0.5, 250)
+    expect(setOwnAppAudioPlaying).toHaveBeenCalledWith(true)
+    expect(onComplete).toHaveBeenCalledWith("tts-1", true, null, 2_000, "completed")
+    expect(audioPlaybackService.isPlaying()).toBe(false)
+  })
+
+  test("counts as playing while it streams, and cancelPlayback interrupts it", async () => {
+    let reject!: (error: Error) => void
+    pcmStreamPlayUrl.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, rejectPlay) => {
+          reject = rejectPlay
+        }),
+    )
+    const onComplete = mock(() => {})
+    const playing = audioPlaybackService.playPcmUrl(
+      {requestId: "tts-2", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000},
+      onComplete,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(audioPlaybackService.isPlaying()).toBe(true)
+    expect(audioPlaybackService.getActiveAppIds()).toEqual(["app"])
+    audioPlaybackService.cancelPlayback("tts-2")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(pcmStreamAbort).toHaveBeenCalledWith("tts-2")
+    reject(new Error("aborted"))
+    await playing
+    expect(onComplete).toHaveBeenCalledTimes(1)
+    expect(onComplete).toHaveBeenCalledWith("tts-2", true, null, expect.any(Number), "interrupted")
+  })
+
+  test("a dropped connection ends the stream with an error", async () => {
+    pcmStreamPlayUrl.mockImplementationOnce(async () => {
+      throw new Error("The network connection was lost.")
+    })
+    const onComplete = mock(() => {})
+    await audioPlaybackService.playPcmUrl(
+      {requestId: "tts-3", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000},
+      onComplete,
+    )
+    expect(onComplete).toHaveBeenCalledWith(
+      "tts-3",
+      false,
+      "The network connection was lost.",
+      expect.any(Number),
+      "error",
+    )
+    expect(audioPlaybackService.isPlaying()).toBe(false)
+  })
+
+  test("keeps the native error code in the reported error", async () => {
+    pcmStreamPlayUrl.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("HTTP 401"), {code: "http_error"})
+    })
+    const onComplete = mock(() => {})
+    await audioPlaybackService.playPcmUrl(
+      {requestId: "tts-6", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000},
+      onComplete,
+    )
+    expect(onComplete).toHaveBeenCalledWith("tts-6", false, "http_error: HTTP 401", expect.any(Number), "error")
+  })
+
+  test("other audio interrupts it like any stream", async () => {
+    pcmStreamPlayUrl.mockImplementationOnce(() => new Promise(() => {}))
+    const onComplete = mock(() => {})
+    void audioPlaybackService.playPcmUrl(
+      {requestId: "tts-4", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000},
+      onComplete,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await audioPlaybackService.play({requestId: "chime", appId: "other", audioUrl: "file://chime.wav"}, () => {})
+    expect(onComplete).toHaveBeenCalledWith("tts-4", true, null, expect.any(Number), "interrupted")
+  })
+
+  test("the opt-in uplink mute holds while it plays and releases after the tail", async () => {
+    startAudioCloudUplink()
+    let finish!: () => void
+    pcmStreamPlayUrl.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({durationMs: 1_000})
+        }),
+    )
+    const playing = audioPlaybackService.playPcmUrl(
+      {requestId: "tts-5", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000, suppressCloudUplink: true},
+      () => {},
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    emitLc3Frame([1])
+    expect(sendAudioFrame).not.toHaveBeenCalled()
+    finish()
+    await playing
+    for (const callback of tailTimerCallbacks.splice(0)) callback()
+    emitLc3Frame([2])
+    expect(sendAudioFrame).toHaveBeenCalledTimes(1)
+    stopAudioCloudUplink()
+  })
+})
+
+describe("AudioPlaybackService and the shared iOS audio session", () => {
+  // The service holds the Platform object it imported: change its OS in place.
+  const setPlatform = (os: string) => ((reactNative.Platform as {OS: string}).OS = os)
+  const finishClip = () =>
+    (
+      audioPlaybackService as unknown as {
+        onPlaybackStatusUpdate(status: {didJustFinish: boolean; duration: number}): void
+      }
+    ).onPlaybackStatusUpdate({didJustFinish: true, duration: 0.2})
+  const drainTails = () => {
+    for (const callback of tailTimerCallbacks.splice(0)) callback()
+  }
+  /** The 250 ms of idle the release waits for pass. */
+  const idleWaitPasses = () => {
+    for (const [timerId, callback] of [...sessionTimerCallbacks]) {
+      sessionTimerCallbacks.delete(timerId)
+      callback()
+    }
+  }
+  const click = () =>
+    audioPlaybackService.play(
+      {
+        requestId: `click-${Math.random()}`,
+        audioUrl: "data:audio/wav;base64,AAAA",
+        appId: "app",
+        stopOtherAudio: false,
+      },
+      () => {},
+    )
+
+  beforeEach(async () => {
+    await audioPlaybackService.stopAll()
+    drainTails()
+    sessionTimerCallbacks.clear()
+    resetAudioTestMocks()
+    setPlatform("ios")
+    pcmStreamPlayUrl.mockClear()
+    pcmStreamPlayUrl.mockImplementation(async () => ({durationMs: 2_000}))
+    setIsAudioActiveAsync.mockClear()
+    setIsAudioActiveAsync.mockImplementation(async () => {})
+  })
+
+  afterEach(async () => {
+    await audioPlaybackService.stopAll()
+    drainTails()
+    setPlatform("android")
+  })
+
+  test("expo-audio is never left to release the session: it can't see native speech", async () => {
+    await click()
+    expect(createAudioPlayer).toHaveBeenCalledWith(null, {keepAudioSessionActive: true})
+  })
+
+  test("speech that starts during a click's Bluetooth tail plays to its end before the session is released", async () => {
+    // rep_01M7DRAJVXQXSKQZT873YPV5A5: the click finished, speech started 64 ms later, and
+    // clearing the click's source after its 700 ms tail released the session under the speech.
+    await click()
+    finishClip()
+    let finishSpeech!: () => void
+    pcmStreamPlayUrl.mockImplementationOnce(
+      () => new Promise<{durationMs: number}>((resolve) => (finishSpeech = () => resolve({durationMs: 1_800}))),
+    )
+    const onComplete = mock(() => {})
+    const speaking = audioPlaybackService.playPcmUrl(
+      {requestId: "tts", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000, stopOtherAudio: false},
+      onComplete,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    drainTails()
+    expect(audioPlayer.replace).toHaveBeenLastCalledWith(silentAudioSource)
+    expect(setIsAudioActiveAsync).not.toHaveBeenCalled()
+
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync).not.toHaveBeenCalled()
+
+    finishSpeech()
+    await speaking
+    idleWaitPasses()
+    expect(onComplete).toHaveBeenCalledWith("tts", true, null, 1_800, "completed")
+    // Released once, after the speech: other apps' ducked audio comes back up.
+    expect(setIsAudioActiveAsync.mock.calls).toEqual([[false]])
+  })
+
+  test("a click on its own still releases the session once its tail has drained", async () => {
+    await click()
+    finishClip()
+    expect(setIsAudioActiveAsync).not.toHaveBeenCalled()
+    drainTails()
+    expect(setIsAudioActiveAsync).not.toHaveBeenCalled()
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync.mock.calls).toEqual([[false]])
+  })
+
+  test("speech asked for while a release is in flight starts only after it, on a fresh session", async () => {
+    let releaseDone!: () => void
+    setIsAudioActiveAsync.mockImplementationOnce(() => new Promise<void>((resolve) => (releaseDone = resolve)))
+    await click()
+    finishClip()
+    drainTails()
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync).toHaveBeenCalledTimes(1)
+
+    const speaking = audioPlaybackService.playPcmUrl(
+      {requestId: "tts-2", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000},
+      () => {},
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(pcmStreamPlayUrl).not.toHaveBeenCalled()
+    releaseDone()
+    await speaking
+    expect(pcmStreamPlayUrl).toHaveBeenCalledTimes(1)
+  })
+
+  test("a live stream being opened holds the release until it has ended", async () => {
+    await click()
+    finishClip()
+    const opening = audioPlaybackService.openStream({
+      streamId: "live",
+      appId: "app",
+      sampleRate: 24000,
+      channels: 1,
+      stopOtherAudio: false,
+      onEnded: () => {},
+    })
+    drainTails()
+    idleWaitPasses()
+    await opening
+    expect(setIsAudioActiveAsync).not.toHaveBeenCalled()
+    await audioPlaybackService.closeStream("live")
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync.mock.calls).toEqual([[false]])
+  })
+
+  test("Android never touches the session", async () => {
+    setPlatform("android")
+    await click()
+    finishClip()
+    drainTails()
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync).not.toHaveBeenCalled()
+  })
+
+  test("speech asked for just before a release puts it off until the speech has ended", async () => {
+    await click()
+    finishClip()
+    drainTails()
+    // The release is due in 250 ms when speech starts.
+    let finishSpeech!: () => void
+    pcmStreamPlayUrl.mockImplementationOnce(
+      () => new Promise<{durationMs: number}>((resolve) => (finishSpeech = () => resolve({durationMs: 900}))),
+    )
+    const speaking = audioPlaybackService.playPcmUrl(
+      {requestId: "tts-3", appId: "app", url: "https://runtime.test/tts", sampleRate: 24000, stopOtherAudio: false},
+      () => {},
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync).not.toHaveBeenCalled()
+    finishSpeech()
+    await speaking
+    idleWaitPasses()
+    // Still released, once, so audio the click ducked comes back up.
+    expect(setIsAudioActiveAsync.mock.calls).toEqual([[false]])
+  })
+
+  test("a silent stream prepared in the moment before a release doesn't put it off for good", async () => {
+    await click()
+    finishClip()
+    drainTails()
+    // The release is due in 250 ms when a cue is prepared; it never plays.
+    await audioPlaybackService.openStream({
+      streamId: "cue-2",
+      appId: "app",
+      sampleRate: 24000,
+      channels: 1,
+      stopOtherAudio: false,
+      prewarm: true,
+      onEnded: () => {},
+    })
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync.mock.calls).toEqual([[false]])
+    await audioPlaybackService.closeStream("cue-2")
+  })
+
+  test("a stream that fails to open in the moment before a release doesn't put it off for good", async () => {
+    await click()
+    finishClip()
+    drainTails()
+    pcmStreamOpen.mockImplementationOnce(async () => {
+      throw new Error("open failed")
+    })
+    await expect(
+      audioPlaybackService.openStream({
+        streamId: "broken",
+        appId: "app",
+        sampleRate: 24000,
+        channels: 1,
+        stopOtherAudio: false,
+        onEnded: () => {},
+      }),
+    ).rejects.toThrow("open failed")
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync.mock.calls).toEqual([[false]])
+  })
+
+  test("a silent prewarmed stream doesn't hold the session, and its first write waits for a release under way", async () => {
+    await audioPlaybackService.openStream({
+      streamId: "cue",
+      appId: "app",
+      sampleRate: 24000,
+      channels: 1,
+      stopOtherAudio: false,
+      prewarm: true,
+      onEnded: () => {},
+    })
+    await click()
+    finishClip()
+    drainTails()
+    let releaseDone!: () => void
+    setIsAudioActiveAsync.mockImplementationOnce(() => new Promise<void>((resolve) => (releaseDone = resolve)))
+    idleWaitPasses()
+    expect(setIsAudioActiveAsync.mock.calls).toEqual([[false]])
+
+    const writing = audioPlaybackService.writeStreamChunk("cue", "AAAA")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(pcmStreamWrite).not.toHaveBeenCalled()
+    releaseDone()
+    await writing
+    expect(pcmStreamWrite).toHaveBeenCalledTimes(1)
+    await audioPlaybackService.closeStream("cue")
   })
 })

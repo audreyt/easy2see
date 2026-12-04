@@ -55,6 +55,19 @@ export type {LanguageHint, TranscriptionLanguage} from "../modules/languages"
 // (the registering side lives in the background JSContext). `InvokeOptions` is
 // for system miniapps that call other apps' actions via `session.actions.invoke`.
 export type {ActionContext, ActionHandler, InvokeOptions} from "../modules/actions"
+export type {TelemetryModule, TelemetryProperties, TelemetryValue} from "../modules/telemetry"
+export type {
+  InstallMiniappCompatibility,
+  InstallMiniappCompatibilityRequest,
+  InstallMiniappRequest,
+  InstallMiniappResult,
+  InstallMiniappFailureReason,
+  ListMiniappsOptions,
+  MiniappActionInfo,
+  MiniappCompatibility,
+  MiniappHardwareRequirement,
+  MiniappInfo,
+} from "../modules/miniapps"
 
 // Session module types — useful for typing controller classes or
 // utility helpers that take a session-like dependency.
@@ -145,6 +158,8 @@ export type {
   RenderElement,
   RenderOptions,
   RenderRectStyle,
+  RenderRichTextLayout,
+  RenderRichTextStyle,
   RenderResult,
   RenderTextStyle,
   RenderTextLayout,
@@ -160,7 +175,8 @@ export type {
   ScanQrOptions,
   ScanQrResult,
 } from "../modules/system"
-export type {TranscriptionConfig, TranscriptionOptions} from "../modules/transcription"
+export type {TranscriptionConfig, TranscriptionModelStatus, TranscriptionOptions} from "../modules/transcription"
+export type {SpeechProcessing} from "../modules/speechProcessing"
 export type {PermissionErrorEvent} from "../modules/permissions"
 export type {
   AuthUpdatePayload,
@@ -175,7 +191,16 @@ export type {
 } from "../session"
 export type {AuthFetchOptions, AuthModule} from "../modules/auth"
 export {MiniappConfigurationError} from "../modules/configuration"
-export type {ConfigurationModule} from "../modules/configuration"
+export {NeedsNewerMentraAppError} from "../needsNewerApp"
+export type {
+  ConfigurationFile,
+  ConfigurationModule,
+  ConfigurationSource,
+  FormField,
+  FormFieldType,
+  FormTable,
+  FormTemplate,
+} from "../modules/configuration"
 export type {MiniappColorScheme} from "../globals"
 // Navigation — exported as a single block since the types reference each other.
 export type {
@@ -203,3 +228,5 @@ export type {
   ComputedRoute,
   ComputeRouteResult,
 } from "../modules/navigation"
+
+export type {WakeWordEvent} from "../modules/mic"

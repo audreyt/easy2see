@@ -5,19 +5,23 @@ import type {ClientApp, OrderMap} from "@mentra/engine"
 import {AppsGrid} from "./AppsGrid"
 
 let mockApps: ClientApp[] = []
-let mockOrder: OrderMap = {}
+let mockPendingPackages = new Set<string>()
+// null models a Home layout that has never been saved (storage.load fails).
+let mockOrder: OrderMap | null = {}
 const mockStart = jest.fn()
 const mockPush = jest.fn()
 const mockPermissions = jest.fn()
 const mockAskPermissions = jest.fn()
 const mockAlert = jest.fn()
+let mockManaged = new Set<string>()
 
 jest.mock("@mentra/engine", () => ({
   DUMMY_APPLET: {packageName: "@empty", name: ""},
   HardwareType: {EXIST: "EXIST"},
   SETTINGS: {},
   useSetting: () => [false],
-  getAppsOrder: () => ({is_ok: () => true, value: {...mockOrder}}),
+  getAppsOrder: () =>
+    mockOrder === null ? {is_ok: () => false, error: new Error("missing")} : {is_ok: () => true, value: {...mockOrder}},
   saveAppsOrder: (order: OrderMap) => {
     mockOrder = {...order}
   },
@@ -30,12 +34,17 @@ jest.mock("@mentra/engine", () => ({
       list: () => mockApps,
       setHiddenStatus: (pkg: string, hidden: boolean) => {
         mockApps = mockApps.map((app) => (app.packageName === pkg ? {...app, hidden} : app))
-        if (!hidden) delete mockOrder[pkg]
+        if (!hidden && mockOrder) delete mockOrder[pkg]
       },
     },
   },
 }))
-jest.mock("@/hooks/useAppsExtras", () => ({useForegroundApps: () => mockApps}))
+jest.mock("@mentra/engine-host-internal", () => ({hasAssignmentReason: (pkg: string) => mockManaged.has(pkg)}))
+jest.mock("@/hooks/useAppsExtras", () => ({
+  useForegroundApps: () => mockApps,
+  usePendingDefaultPackages: () => mockPendingPackages,
+  isPendingDefaultApp: (packageName: string) => mockPendingPackages.has(packageName),
+}))
 jest.mock("@/hooks/useCachedRemoteImageSource", () => ({warmCachedRemoteImageSources: jest.fn()}))
 jest.mock("@/contexts/ThemeContext", () => ({
   useAppTheme: () => ({theme: {colors: {primary_foreground: "white"}}, themed: (value: unknown) => value}),
@@ -121,6 +130,7 @@ function openDrawerMenu(pkg: string) {
 beforeEach(() => {
   jest.clearAllMocks()
   mockOrder = {}
+  mockManaged = new Set()
   mockApps = [app(0), app(1, true)]
 })
 
@@ -163,4 +173,54 @@ test("uses actual Home slots when a saved layout has gaps and an overflow miniap
   expect(screen.queryByTestId("home.miniapp.app.1")).toBeNull()
   openDrawerMenu("app.1")
   expect(screen.getByText("appInfo:addToHome")).toBeTruthy()
+})
+
+const menuLabels = () =>
+  ["appInfo:start", "appInfo:settings", "appInfo:remove", "appInfo:addToHome", "appInfo:uninstall"].filter((label) =>
+    screen.queryByText(label),
+  )
+
+test("a managed miniapp's Home menu is Start miniapp, Miniapp info and Remove, with no Uninstall", () => {
+  mockManaged = new Set(["app.0"])
+  render(<HomeAndDrawer />)
+  fireEvent(screen.getByTestId("grid.home"), "dragStart", {key: "app.0", fromIndex: 0})
+  expect(menuLabels()).toEqual(["appInfo:start", "appInfo:settings", "appInfo:remove"])
+})
+
+test("a miniapp that is not managed keeps Uninstall in the Home menu", () => {
+  mockManaged = new Set(["app.1"])
+  render(<HomeAndDrawer />)
+  fireEvent(screen.getByTestId("grid.home"), "dragStart", {key: "app.0", fromIndex: 0})
+  expect(menuLabels()).toEqual(["appInfo:start", "appInfo:settings", "appInfo:remove", "appInfo:uninstall"])
+})
+
+test("a managed miniapp has no Uninstall in the all-miniapps menu either", () => {
+  mockManaged = new Set(["app.0"])
+  render(<HomeAndDrawer searchQuery="App 00" />)
+  openDrawerMenu("app.0")
+  expect(screen.queryByText("appInfo:uninstall")).toBeNull()
+  expect(screen.getByText("appInfo:settings")).toBeTruthy()
+})
+
+test("Remove on a managed miniapp only takes it off Home: nothing is uninstalled", () => {
+  mockManaged = new Set(["app.0"])
+  render(<HomeAndDrawer />)
+  fireEvent(screen.getByTestId("grid.home"), "dragStart", {key: "app.0", fromIndex: 0})
+  fireEvent.press(screen.getByText("appInfo:remove"))
+  expect(mockApps.find((entry) => entry.packageName === "app.0")?.hidden).toBe(true)
+  expect(jest.requireMock("@/utils/uninstallAppUI").uninstallAppUI).not.toHaveBeenCalled()
+})
+
+test("adds a miniapp after the existing Home apps when no Home layout was ever saved", () => {
+  mockOrder = null
+  mockApps = [app(0), app(1), app(2), app(3), app(4, true), app(5, true), app(6, true), app(7, true)]
+  const view = render(<HomeAndDrawer />)
+  expect(["app.0", "app.1", "app.2", "app.3"].every((pkg) => screen.queryByTestId(`home.miniapp.${pkg}`))).toBe(true)
+  openDrawerMenu("app.7")
+  fireEvent.press(screen.getByText("appInfo:addToHome"))
+  view.rerender(<HomeAndDrawer />)
+  for (const pkg of ["app.0", "app.1", "app.2", "app.3", "app.7"]) {
+    expect(screen.getByTestId(`home.miniapp.${pkg}`)).toBeTruthy()
+  }
+  expect(mockOrder).toEqual({"app.0": 0, "app.1": 1, "app.2": 2, "app.3": 3, "app.7": 4})
 })

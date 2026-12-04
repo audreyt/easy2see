@@ -16,10 +16,12 @@
 // hook that rebuilds `dist/` before each broadcast so the next zip
 // fetch ships current code.
 
+import {createHash} from "node:crypto"
 import {readdirSync, readFileSync, statSync, watch} from "fs"
 import {join, relative, sep} from "path"
-import JSZip from "jszip"
+import {withHostVersion, withEnvironmentDefaults} from "./manifest.js"
 import type {ServerWebSocket} from "bun"
+import {buildReproducibleZip, type ZipFile} from "./reproducible-zip.js"
 
 export interface DevServerOptions {
   port: number
@@ -41,6 +43,12 @@ export interface DevServerOptions {
    * fresh code. Rejection is caught + logged; the broadcast still fires.
    */
   onBeforeBroadcast?: (type: "reload" | "respawn-bg") => Promise<void>
+  /**
+   * The ZIP `/__mentra_dev/bundle.zip` serves. Default: a snapshot of the
+   * project in `watchDir`. `dev --production` passes its production bundle,
+   * so both servers serve the one build.
+   */
+  bundleZip?: () => Promise<Uint8Array>
 }
 
 interface ClientWsData {
@@ -123,12 +131,19 @@ function fmtTime(ts: number): string {
 const isUnder = (filename: string, name: string): boolean =>
   filename === name || filename.startsWith(`${name}/`) || filename.includes(`/${name}/`)
 
+/** What the dev server tells the phone after a save. */
+export type DevReloadSignal = "reload" | "respawn-bg"
+
 /**
  * Decide what a filesystem watcher event should trigger: `respawn-bg` for a
- * change under `src/background/`, `reload` for any other project file, or
- * `ignore` for build output and dependency churn.
+ * change under `src/background/`, `both` for `src/shared/` (both layers import
+ * it), `reload` for any other project file, or `ignore` for build output and
+ * dependency churn.
  */
-export function classifyWatchEvent(filename: string, separator: string = sep): "ignore" | "reload" | "respawn-bg" {
+export function classifyWatchEvent(
+  filename: string,
+  separator: string = sep,
+): "ignore" | "reload" | "respawn-bg" | "both" {
   // fs.watch reports paths with the platform separator (`src\background\index.ts`
   // on Windows), while every check below matches on `/`.
   const path = separator === "/" ? filename : filename.split(separator).join("/")
@@ -146,7 +161,29 @@ export function classifyWatchEvent(filename: string, separator: string = sep): "
   if (isUnder(path, ".next")) return "ignore"
 
   const touchedBackground = path.startsWith("src/background/") || path.includes("/src/background/")
-  return touchedBackground ? "respawn-bg" : "reload"
+  if (touchedBackground) return "respawn-bg"
+  const touchedShared = path.startsWith("src/shared/") || path.includes("/src/shared/")
+  return touchedShared ? "both" : "reload"
+}
+
+/**
+ * The signals one debounced batch of watcher events sends, in order. The phone
+ * handles them separately: `respawn-bg` restarts the background JSContext and
+ * keeps the mounted WebView, and `reload` reloads only the WebView. So a batch
+ * that touched both layers (a save-all, a branch switch, a shared file) sends
+ * both, the background first, so the reloaded screen binds to the new one.
+ */
+export function reloadSignalsForBatch(events: Iterable<"reload" | "respawn-bg" | "both">): DevReloadSignal[] {
+  let respawn = false
+  let reload = false
+  for (const event of events) {
+    if (event === "respawn-bg" || event === "both") respawn = true
+    if (event === "reload" || event === "both") reload = true
+  }
+  const signals: DevReloadSignal[] = []
+  if (respawn) signals.push("respawn-bg")
+  if (reload) signals.push("reload")
+  return signals
 }
 
 /**
@@ -176,7 +213,7 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
         // Files are placed at the zip root (no enclosing folder). The
         // unpacker on the phone side requires miniapp.json to be at the
         // top level. Flat structure makes that contract clean.
-        return buildProjectZip(options.watchDir).then((buf) => {
+        return (options.bundleZip ?? (() => buildProjectZip(options.watchDir)))().then((buf) => {
           // `bun-types` typed Response body as ArrayBuffer / Blob / etc.
           // — but NOT a raw Uint8Array view. Pass the underlying buffer
           // slice instead so the response stream gets the exact bytes.
@@ -249,31 +286,29 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
   // layer changed. Background code lives under `src/background/` and UI
   // code under `src/ui/`; a touch under `src/background/` requires killing
   // + re-spawning the JSContext, while a touch under `src/ui/` only needs
-  // a WebView reload. Touches anywhere else default to reload.
+  // a WebView reload. `src/shared/` (imported by both) needs both, and so
+  // does a batch that touched both layers. Touches anywhere else reload.
   let reloadTimer: ReturnType<typeof setTimeout> | null = null
-  let pendingType: "reload" | "respawn-bg" | null = null
+  const pendingEvents = new Set<"reload" | "respawn-bg" | "both">()
   let suppressEventsUntil = 0
   const hotReload = options.hotReload !== false
 
   const onWatch = (_event: string, filename: string | null): void => {
     if (!filename) return
     if (Date.now() < suppressEventsUntil) return
-    // Decide which layer the change touched. Order matters: a single batch
-    // may hit both layers; if so, respawn-bg wins (it implies a full reload
-    // anyway on the WebView side because background drives the UI state).
+    // Decide which layer the change touched. A batch may touch both; then
+    // the phone gets both signals (reloadSignalsForBatch).
     const nextType = classifyWatchEvent(filename)
     if (nextType === "ignore") return
-    if (pendingType === "respawn-bg") {
-      // already locked in to the heavier signal — leave it
-    } else {
-      pendingType = nextType
-    }
+    pendingEvents.add(nextType)
 
     if (reloadTimer) clearTimeout(reloadTimer)
     reloadTimer = setTimeout(async () => {
       reloadTimer = null
-      const type = pendingType ?? "reload"
-      pendingType = null
+      const signals = reloadSignalsForBatch(pendingEvents)
+      pendingEvents.clear()
+      if (signals.length === 0) return
+      const type: DevReloadSignal = signals[0]!
       // Two-layer projects rebuild `dist/` here so the next bundle.zip
       // fetch ships current code. A build failure surfaces in the
       // terminal but does not block the broadcast — phones will install
@@ -288,11 +323,10 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
           log(`${COLOR.red}[__mentra_dev] onBeforeBroadcast failed:${COLOR.reset} ${(err as Error).message}`)
         }
       }
-      const msg = JSON.stringify({type})
       let count = 0
       for (const s of sockets) {
         try {
-          s.send(msg)
+          for (const signal of signals) s.send(JSON.stringify({type: signal}))
           count++
         } catch {
           /* ignore */
@@ -304,7 +338,7 @@ export function startDevSidecar(options: DevServerOptions): {stop: () => void; p
         // we tag it explicitly so the dev knows the JSContext is
         // restarting (which clears in-memory state in the
         // controller).
-        const verb = type === "respawn-bg" ? "respawn-bg" : "reload"
+        const verb = signals.join(" + ")
         log(`${COLOR.cyan}${verb}${COLOR.reset} ${COLOR.dim}${filename}${COLOR.reset}`)
       }
     }, RELOAD_DEBOUNCE_MS)
@@ -455,26 +489,69 @@ export function listProjectFiles(rootDir: string): ProjectFile[] {
   return out
 }
 
+/** The project as a phone installs it from the dev server. */
+export interface ProjectSnapshot {
+  zip: Uint8Array
+  /** The ZIP's SHA-256, in lowercase hex. */
+  sha256: string
+  /** The text of the miniapp.json inside the ZIP; null when the project has none. */
+  manifest: string | null
+}
+
 /**
  * Build a flat ZIP of the project files (files at zip root, no enclosing
- * folder). Returns the encoded buffer.
+ * folder), with its SHA-256 and the miniapp.json it holds.
  *
  * The phone-side unpacker (Composer.installMiniApp) requires miniapp.json
  * to be at the zip's top level. Flat structure keeps the contract clean
  * — the unpacker can fail loudly if the zip is malformed instead of
  * tolerating multiple shapes.
+ *
+ * The same files always make the same ZIP (`buildReproducibleZip`, as `pack`
+ * uses), so the SHA-256 a served miniapp.json names still matches when the
+ * phone fetches the ZIP a moment later.
  */
-export async function buildProjectZip(rootDir: string): Promise<Uint8Array> {
-  const zip = new JSZip()
+export async function buildProjectSnapshot(rootDir: string): Promise<ProjectSnapshot> {
+  let manifest: string | null = null
+  const files: ZipFile[] = []
   for (const {disk, entry} of listProjectFiles(rootDir)) {
     const abs = join(rootDir, disk)
     try {
-      const buf = readFileSync(abs)
-      zip.file(entry, buf)
+      let buf: Buffer = readFileSync(abs)
+      if (entry === "miniapp.json") {
+        // The Mentra App release and the environment's defaults, as `pack` writes them: a development build is refused
+        // where its release would be, and reads the same settings.
+        // One that doesn't parse ships as it is, for the dev server to refuse.
+        manifest = buf.toString("utf-8")
+        let parsed: Record<string, unknown> | null = null
+        try {
+          parsed = JSON.parse(manifest) as Record<string, unknown>
+        } catch {}
+        if (parsed) {
+          let stamped = withHostVersion(parsed, rootDir)
+          try {
+            stamped = withEnvironmentDefaults(stamped)
+          } catch (error) {
+            // Shipped as written, the default doesn't match its setting and the Mentra App says so.
+            console.error(`[__mentra_dev] ${(error as Error).message}`)
+          }
+          if (stamped !== parsed) {
+            manifest = `${JSON.stringify(stamped, null, 2)}\n`
+            buf = Buffer.from(manifest, "utf-8")
+          }
+        }
+      }
+      files.push({entry, bytes: buf})
     } catch (err) {
       console.warn(`[__mentra_dev] failed to read ${disk}, skipping:`, err)
     }
   }
-  // STORE (no compression) — small project trees, deterministic, fast.
-  return zip.generateAsync({type: "uint8array", compression: "STORE"})
+  // STORE (no compression) — small project trees, fast.
+  const bytes = await buildReproducibleZip(files, "STORE")
+  return {zip: bytes, sha256: createHash("sha256").update(bytes).digest("hex"), manifest}
+}
+
+/** {@link buildProjectSnapshot}'s ZIP alone. */
+export async function buildProjectZip(rootDir: string): Promise<Uint8Array> {
+  return (await buildProjectSnapshot(rootDir)).zip
 }

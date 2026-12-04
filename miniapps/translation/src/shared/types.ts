@@ -15,9 +15,14 @@
 /** What the glasses display shows for each result. */
 export type GlassesDisplayMode = "translation" | "both"
 
+/** Which translation backend runs for local translation subscriptions. */
+export type TranslationEngine = "auto" | "tibetan_in" | "local"
+
 /** Translation settings — persisted in storage, mirrored to the UI. */
 export interface TranslationSettings {
   targetLanguage: string
+  /** Translation engine preference (`"auto"` = Gemini Live + offline fallback). */
+  translationEngine: TranslationEngine
   displayLines: number
   displayWidth: number
   wordBreaking: boolean

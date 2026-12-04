@@ -1,10 +1,10 @@
 import {useEffect, useRef, useState} from "react"
 
 import {useNavigationStore} from "@/stores/navigation"
-import {Capabilities, getModelCapabilities} from "@mentra/engine"
+import {Capabilities, getModelCapabilities, SETTINGS, useSetting} from "@mentra/engine"
 import {useEngineSnapshot} from "@/hooks/useEngineSnapshot"
-import {SETTINGS, useSetting} from "@mentra/engine"
-import showAlert from "@/utils/AlertUtils"
+import showAlert, {type AlertButton, dismissAlert} from "@/utils/AlertUtils"
+import {hasAlertHost} from "@/contexts/ModalContext"
 import {translate} from "@/i18n/translate"
 import {usePathname} from "expo-router"
 import {BgTimer, engine, type VersionInfo} from "@mentra/engine"
@@ -14,7 +14,6 @@ export {
   fetchVersionInfo,
   checkVersionUpdateAvailable,
   getLatestVersionInfo,
-  findMatchingMtkPatch,
   checkBesUpdate,
   checkForOtaUpdate,
 } from "@mentra/engine-host-internal"
@@ -29,9 +28,34 @@ export function getPendingUpdatePromptAction(
   wifiConnected: boolean,
   hotspotOtaSupported: boolean,
 ): "install" | "wifi_setup" | null {
+  if (hotspotOtaSupported) return "install"
   if (!wifiStatusKnown) return null
   if (!returnedHome && !wifiConnected && !hotspotOtaSupported) return null
   return wifiConnected || hotspotOtaSupported ? "install" : "wifi_setup"
+}
+
+/**
+ * Offers an update on the app's alert sheet, never as a system alert. Returns false, showing nothing,
+ * when the offer can't go on the sheet: the checker that found the update has unmounted (the Android
+ * activity was recreated, and the new checker runs its own check and offers it), or the sheet isn't
+ * mounted. The caller keeps the update pending so the offer comes back on the sheet.
+ */
+export function offerUpdateOnSheet(
+  checkerMounted: boolean,
+  title: string,
+  message: string,
+  buttons: AlertButton[],
+): boolean {
+  if (!checkerMounted) {
+    console.log("OTA: update found by an unmounted checker - not offering it")
+    return false
+  }
+  if (!hasAlertHost()) {
+    console.log("OTA: update found before the alert sheet mounted - keeping it pending")
+    return false
+  }
+  void showAlert(title, message, buttons)
+  return true
 }
 
 // How often to re-fetch the OTA manifest while glasses stay connected, so a
@@ -74,7 +98,23 @@ export function OtaUpdateChecker() {
     updates: string[]
     isDowngrade: boolean
   } | null>(null)
-  const otaCheckTimeoutRef = useRef<number | null>(null)
+  // A check outlives its checker when the Root remounts on a live JS runtime (Android recreates the
+  // activity). Its result must not reach the screen: the new checker offers the update itself.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  // The offer this checker put on the sheet. A later check can find nothing to install, as when the
+  // glasses reported their BES version only after the first check assumed an update: then it closes.
+  const shownOfferRef = useRef<{title: string; message: string} | null>(null)
+  const offer = (title: string, message: string, buttons: AlertButton[]) => {
+    const offered = offerUpdateOnSheet(mountedRef.current, title, message, buttons)
+    if (offered) shownOfferRef.current = {title, message}
+    return offered
+  }
 
   // Bumped when the OTA manifest changes server-side; re-arms the main check
   // effect the same way a fresh glasses connection does.
@@ -95,11 +135,6 @@ export function OtaUpdateChecker() {
       }
       hasPromptedOta.current = false
       hasPromptedOtaWifiSetup.current = false
-      // Clear any pending OTA check timeout
-      if (otaCheckTimeoutRef.current) {
-        BgTimer.clearTimeout(otaCheckTimeoutRef.current)
-        otaCheckTimeoutRef.current = null
-      }
       // Clear MTK session flag on disconnect (glasses rebooted, new version now active)
       const mtkWasUpdated = engine.ota.snapshot().mtkUpdatedThisSession
       if (mtkWasUpdated) {
@@ -127,6 +162,9 @@ export function OtaUpdateChecker() {
     if (mtkFirmwareVersion && last.mtk && last.mtk !== mtkFirmwareVersion) {
       console.log(`OTA: MTK firmware changed from ${last.mtk} to ${mtkFirmwareVersion}`)
       versionChanged = true
+      // The MTK update it waited for has booted, even when the app never saw the glasses
+      // disconnect while they restarted: the next MTK change is offered again.
+      engine.ota.markMtkUpdatedThisSession(false)
     }
     if (besFirmwareVersion && last.bes && last.bes !== besFirmwareVersion) {
       console.log(`OTA: BES firmware changed from ${last.bes} to ${besFirmwareVersion}`)
@@ -217,7 +255,7 @@ export function OtaUpdateChecker() {
     // disconnect and navigation happen in the same render cycle.
     if (!areGlassesConnectedNow()) return
     const currentOtaSnapshot = engine.ota.snapshot()
-    if (!currentOtaSnapshot.wifiStatusKnown) return
+    if (!currentOtaSnapshot.wifiStatusKnown && currentOtaSnapshot.hotspotOtaVersion !== 1) return
     wasAwayFromHomeRef.current = false
     const promptAction = getPendingUpdatePromptAction(
       returnedHome,
@@ -242,8 +280,7 @@ export function OtaUpdateChecker() {
     if (promptAction === "wifi_setup") {
       if (hasPromptedOtaWifiSetup.current) return
       console.log("OTA: User returned home with a pending update but no glasses WiFi - prompting WiFi setup")
-      hasPromptedOtaWifiSetup.current = true
-      showAlert(
+      const offered = offer(
         translate(isDowngrade ? "ota:downgradeAvailable" : "ota:updateAvailable", {deviceName}),
         `${updateMessage}\n\nConnect your ${deviceName} to WiFi to install.`,
         [
@@ -258,18 +295,27 @@ export function OtaUpdateChecker() {
           {text: translate("ota:setupWifi"), onPress: () => push("/wifi/scan")},
         ],
       )
+      if (offered) hasPromptedOtaWifiSetup.current = true
+      else wasAwayFromHomeRef.current = true
       return
     }
 
     console.log("OTA: User returned to home with pending update - showing install alert")
+    const offered = offer(
+      translate(isDowngrade ? "ota:downgradeAvailable" : "ota:updateAvailable", {deviceName}),
+      updateMessage,
+      [
+        {text: translate("ota:updateLater"), style: "cancel"},
+        {text: translate("ota:install"), onPress: () => push("/ota/check-for-updates")},
+      ],
+    )
+    if (!offered) {
+      wasAwayFromHomeRef.current = true
+      return
+    }
     pendingUpdate.current = null
     hasPromptedOta.current = true
     hasPromptedOtaWifiSetup.current = false
-
-    showAlert(translate(isDowngrade ? "ota:downgradeAvailable" : "ota:updateAvailable", {deviceName}), updateMessage, [
-      {text: translate("ota:updateLater"), style: "cancel"},
-      {text: translate("ota:install"), onPress: () => push("/ota/check-for-updates")},
-    ])
   }, [
     pathname,
     glassesConnected,
@@ -309,153 +355,152 @@ export function OtaUpdateChecker() {
       return
     }
 
-    // Clear any existing timeout
-    if (otaCheckTimeoutRef.current) {
-      BgTimer.clearTimeout(otaCheckTimeoutRef.current)
-    }
+    // Ask the glasses for their complete version report rather than reading whatever pieces
+    // have arrived: the request waits for every piece, with the SDK's deadline.
+    console.log(`OTA: check starting (manifest generation ${manifestGeneration})`)
+    hasCheckedOta.current = true // Mark as checked to prevent duplicate checks
+    engine.ota
+      .checkForUpdates({
+        waitForBuildNumberMs: 0,
+        waitForBesVersionMs: 5000,
+        waitForMtkVersionMs: 0,
+        refreshVersionInfo: true,
+      })
+      .then(
+        ({
+          updateAvailable,
+          latestVersionInfo,
+          updates,
+          isApkDowngrade,
+          skippedReason,
+          manifestUrl,
+          manifestBody,
+          hasCheckCompleted,
+        }) => {
+          if (!mountedRef.current) {
+            console.log("OTA: check finished after its checker unmounted - dropping the result")
+            return
+          }
+          if (skippedReason) {
+            console.log(`OTA: check skipped - ${skippedReason}`)
+            return
+          }
+          // Baseline the manifest watcher on exactly what this check fetched,
+          // so later polls only re-arm for content the check has not seen.
+          if (manifestUrl && manifestBody) {
+            manifestBaselineRef.current = {url: manifestUrl, body: manifestBody}
+          }
+          console.log(
+            `OTA: check completed - updateAvailable: ${updateAvailable}, updates: ${updates?.join(", ") || "none"}`,
+          )
 
-    // Delay OTA check by 500ms to allow all version_info chunks to arrive
-    // (version_info_1, version_info_2, version_info_3 arrive sequentially with ~100ms gaps)
-    console.log(`OTA: check scheduled (manifest generation ${manifestGeneration}) - waiting 500ms for version info...`)
-    otaCheckTimeoutRef.current = BgTimer.setTimeout(async () => {
-      // Re-check conditions after delay (glasses might have disconnected)
-      if (!areGlassesConnectedNow()) {
-        console.log("OTA: check cancelled - glasses disconnected during delay")
-        return
-      }
-      if (hasCheckedOta.current) {
-        console.log("OTA: check cancelled - already checked")
-        return
-      }
-
-      console.log("OTA: check starting")
-      hasCheckedOta.current = true // Mark as checked to prevent duplicate checks
-
-      engine.ota
-        .checkForUpdates({
-          waitForBuildNumberMs: 0,
-          waitForBesVersionMs: 5000,
-          waitForMtkVersionMs: 0,
-          refreshVersionInfo: false,
-        })
-        .then(
-          ({updateAvailable, latestVersionInfo, updates, isApkDowngrade, skippedReason, manifestUrl, manifestBody}) => {
-            if (skippedReason) {
-              console.log(`OTA: check skipped - ${skippedReason}`)
-              return
+          if (updates.length === 0 || !latestVersionInfo) {
+            console.log("OTA: check result: No updates available")
+            // Only a check that compared versions shows there is nothing to install. One that couldn't
+            // fetch the manifest proves nothing: its offer stays.
+            const shown = shownOfferRef.current
+            if (shown && hasCheckCompleted) {
+              console.log("OTA: glasses are up to date - closing the earlier update offer")
+              dismissAlert(shown.title, shown.message)
+              shownOfferRef.current = null
             }
-            // Baseline the manifest watcher on exactly what this check fetched,
-            // so later polls only re-arm for content the check has not seen.
-            if (manifestUrl && manifestBody) {
-              manifestBaselineRef.current = {url: manifestUrl, body: manifestBody}
-            }
-            console.log(
-              `OTA: check completed - updateAvailable: ${updateAvailable}, updates: ${updates?.join(", ") || "none"}`,
-            )
+            return
+          }
 
-            if (updates.length === 0 || !latestVersionInfo) {
-              console.log("OTA: check result: No updates available")
-              return
-            }
+          // Verify glasses are still connected before showing alert
+          const currentlyConnected = areGlassesConnectedNow()
+          if (!currentlyConnected) {
+            console.log("OTA: update found but glasses disconnected - skipping alert")
+            return
+          }
+          if (hasPromptedOta.current) {
+            console.log("OTA: update found but prompt already shown - skipping duplicate alert")
+            return
+          }
 
-            // Verify glasses are still connected before showing alert
-            const currentlyConnected = areGlassesConnectedNow()
-            if (!currentlyConnected) {
-              console.log("OTA: update found but glasses disconnected - skipping alert")
-              return
-            }
-            if (hasPromptedOta.current) {
-              console.log("OTA: update found but prompt already shown - skipping duplicate alert")
-              return
-            }
-
-            // Only show update alert on the homepage - user may have navigated away during async check
-            if (pathnameRef.current !== "/home") {
-              console.log(`OTA: update found but not on homepage (${pathnameRef.current}) - caching for later`)
-              pendingUpdate.current = {latestVersionInfo, updates, isDowngrade: isApkDowngrade}
-              return
-            }
-
-            const deviceName = defaultWearable || "Glasses"
-            // Super mode shows technical details (APK, MTK, BES), normal mode shows simple count
-            const updateCount = updates.length
-            const updateList = updates.join(", ").toUpperCase() // "APK, MTK, BES"
-            const updateMessage = isApkDowngrade
-              ? translate("ota:downgradeDescriptionShort") + (superMode ? ` (${updateList})` : "")
-              : superMode
-                ? `Updates available: ${updateList}`
-                : updateCount === 1
-                  ? "1 update available"
-                  : `${updateCount} updates available`
-
+          // Only show update alert on the homepage - user may have navigated away during async check
+          if (pathnameRef.current !== "/home") {
+            console.log(`OTA: update found but not on homepage (${pathnameRef.current}) - caching for later`)
             pendingUpdate.current = {latestVersionInfo, updates, isDowngrade: isApkDowngrade}
+            return
+          }
 
-            const currentOtaSnapshot = engine.ota.snapshot()
-            if (!currentOtaSnapshot.wifiStatusKnown) {
-              console.log("OTA: Update available but glasses Wi-Fi status is not known yet - caching for later")
+          const deviceName = defaultWearable || "Glasses"
+          // Super mode shows technical details (APK, MTK, BES), normal mode shows simple count
+          const updateCount = updates.length
+          const updateList = updates.join(", ").toUpperCase() // "APK, MTK, BES"
+          const updateMessage = isApkDowngrade
+            ? translate("ota:downgradeDescriptionShort") + (superMode ? ` (${updateList})` : "")
+            : superMode
+              ? `Updates available: ${updateList}`
+              : updateCount === 1
+                ? "1 update available"
+                : `${updateCount} updates available`
+
+          pendingUpdate.current = {latestVersionInfo, updates, isDowngrade: isApkDowngrade}
+
+          const currentOtaSnapshot = engine.ota.snapshot()
+          if (!currentOtaSnapshot.wifiStatusKnown && currentOtaSnapshot.hotspotOtaVersion !== 1) {
+            console.log("OTA: Update available but glasses Wi-Fi status is not known yet - caching for later")
+            wasAwayFromHomeRef.current = true
+            return
+          }
+          if (currentOtaSnapshot.wifiConnected || currentOtaSnapshot.hotspotOtaVersion === 1) {
+            console.log(
+              `OTA: Update available and ${
+                currentOtaSnapshot.wifiConnected ? "glasses are on WiFi" : "hotspot OTA is supported"
+              } - prompting install`,
+            )
+            const offered = offer(
+              translate(isApkDowngrade ? "ota:downgradeAvailable" : "ota:updateAvailable", {deviceName}),
+              updateMessage,
+              [
+                {text: translate("ota:updateLater"), style: "cancel"},
+                {text: translate("ota:install"), onPress: () => push("/ota/check-for-updates")},
+              ],
+            )
+            if (!offered) {
               wasAwayFromHomeRef.current = true
               return
             }
-            if (currentOtaSnapshot.wifiConnected || currentOtaSnapshot.hotspotOtaVersion === 1) {
-              console.log(
-                `OTA: Update available and ${
-                  currentOtaSnapshot.wifiConnected ? "glasses are on WiFi" : "hotspot OTA is supported"
-                } - prompting install`,
-              )
-              pendingUpdate.current = null
-              hasPromptedOta.current = true
-              hasPromptedOtaWifiSetup.current = false
-              showAlert(
-                translate(isApkDowngrade ? "ota:downgradeAvailable" : "ota:updateAvailable", {deviceName}),
-                updateMessage,
-                [
-                  {text: translate("ota:updateLater"), style: "cancel"},
-                  {text: translate("ota:install"), onPress: () => push("/ota/check-for-updates")},
-                ],
-              )
-              return
-            }
+            pendingUpdate.current = null
+            hasPromptedOta.current = true
+            hasPromptedOtaWifiSetup.current = false
+            return
+          }
 
-            // No WiFi path: prompt user to connect/setup WiFi.
-            if (hasPromptedOtaWifiSetup.current) {
-              console.log("OTA: WiFi setup prompt already shown for pending update - skipping duplicate")
-              return
-            }
-            console.log("OTA: Update available and glasses are not on WiFi - prompting WiFi setup")
-            const wifiMessage =
-              superMode && !isApkDowngrade
-                ? `Updates available: ${updateList}\n\nConnect your ${deviceName} to WiFi to install.`
-                : `${updateMessage}\n\nConnect your ${deviceName} to WiFi to install.`
-            hasPromptedOtaWifiSetup.current = true
-            showAlert(
-              translate(isApkDowngrade ? "ota:downgradeAvailable" : "ota:updateAvailable", {deviceName}),
-              wifiMessage,
-              [
-                {
-                  text: translate("ota:updateLater"),
-                  style: "cancel",
-                  onPress: () => {
-                    pendingUpdate.current = null // Clear pending on dismiss
-                    hasPromptedOtaWifiSetup.current = false
-                  },
+          // No WiFi path: prompt user to connect/setup WiFi.
+          if (hasPromptedOtaWifiSetup.current) {
+            console.log("OTA: WiFi setup prompt already shown for pending update - skipping duplicate")
+            return
+          }
+          console.log("OTA: Update available and glasses are not on WiFi - prompting WiFi setup")
+          const wifiMessage =
+            superMode && !isApkDowngrade
+              ? `Updates available: ${updateList}\n\nConnect your ${deviceName} to WiFi to install.`
+              : `${updateMessage}\n\nConnect your ${deviceName} to WiFi to install.`
+          const offered = offer(
+            translate(isApkDowngrade ? "ota:downgradeAvailable" : "ota:updateAvailable", {deviceName}),
+            wifiMessage,
+            [
+              {
+                text: translate("ota:updateLater"),
+                style: "cancel",
+                onPress: () => {
+                  pendingUpdate.current = null // Clear pending on dismiss
+                  hasPromptedOtaWifiSetup.current = false
                 },
-                {text: translate("ota:setupWifi"), onPress: () => push("/wifi/scan")},
-              ],
-            )
-          },
-        )
-        .catch((error) => {
-          console.log(`OTA: check failed with error: ${error?.message || error}`)
-        })
-    }, 500) // Delay to allow version_info_3 to arrive
-
-    // Cleanup timeout on effect re-run or unmount
-    return () => {
-      if (otaCheckTimeoutRef.current) {
-        BgTimer.clearTimeout(otaCheckTimeoutRef.current)
-        otaCheckTimeoutRef.current = null
-      }
-    }
+              },
+              {text: translate("ota:setupWifi"), onPress: () => push("/wifi/scan")},
+            ],
+          )
+          if (offered) hasPromptedOtaWifiSetup.current = true
+          else wasAwayFromHomeRef.current = true
+        },
+      )
+      .catch((error) => {
+        console.log(`OTA: check failed with error: ${error?.message || error}`)
+      })
   }, [
     glassesConnected,
     buildNumber,

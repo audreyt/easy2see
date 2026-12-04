@@ -23,6 +23,8 @@ import com.mentra.crust.jsc.JSCRuntime
 import com.mentra.crust.jsc.InstalledMiniappManifest
 import com.mentra.crust.jsc.JSCPolyfillBridge
 import com.mentra.crust.http.NativeHttpRequests
+import com.mentra.crust.http.nativeHttpFailureCode
+import com.mentra.crust.utils.CanonicalFilePath
 
 class CrustModule : Module() {
   companion object {
@@ -184,6 +186,11 @@ class CrustModule : Module() {
       sendEvent("onChange", mapOf("value" to value))
     }
 
+    // Where a path really is, symlinks resolved; the engine checks miniapp-named paths with it.
+    Function("canonicalFilePath") { path: String ->
+      CanonicalFilePath.of(path)
+    }
+
     AsyncFunction("captureMiniappPreview") Coroutine { viewTag: Int ->
       val activity = appContext.currentActivity ?: error("No activity available for screenshot")
       PixelCopyPreview.capture(activity, viewTag)
@@ -210,7 +217,7 @@ class CrustModule : Module() {
             )
           )
         },
-        onError = { error -> promise.reject("E_NATIVE_HTTP", error.message ?: "Native HTTP request failed", error) },
+        onError = { error -> promise.reject(nativeHttpFailureCode(error), error.message ?: "Native HTTP request failed", error) },
       )
     }
 
@@ -373,6 +380,8 @@ class CrustModule : Module() {
     // MARK: - Build Environment
 
     AsyncFunction("isBetaBuild") { false }
+
+    AsyncFunction("isScreenCaptured") { false }
 
     View(CrustView::class) {
       Prop("url") { view: CrustView, url: URL -> view.webView.loadUrl(url.toString()) }

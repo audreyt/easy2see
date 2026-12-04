@@ -50,6 +50,21 @@ export interface RenderRectStyle {
   radius?: number
 }
 
+export type RenderRichTextLayout = "inline" | "split_bilingual"
+
+export interface RenderRichTextStyle {
+  /** 4-bit grayscale brightness level (1..14) for unsaid/upcoming or secondary text on 4-bit displays (default 7; spoken/primary is 15). */
+  dimLevel?: number
+  /** Font size in points for rasterized rich text (default 24). */
+  fontSize?: number
+  /**
+   * Layout mode for rasterized rich text (default `"inline"`):
+   * - `"inline"`: teleprompter two-tone sweep (`spokenChars` in `text` bright, rest + `upcoming` dim).
+   * - `"split_bilingual"`: fixed top/bottom split on 400×200 (dim `secondary` in top 100px band, bright `text` in bottom 100px band).
+   */
+  layout?: RenderRichTextLayout
+}
+
 /**
  * One element of a rendered scene. `id` is optional but recommended for
  * anything that updates over time: elements with a stable id update in place on
@@ -59,6 +74,17 @@ export type RenderElement =
   | {type: "text"; id?: string; box: RenderBox; text: string; style?: RenderTextStyle}
   | {type: "image"; id?: string; box: RenderBox; data: string}
   | {type: "rect"; id?: string; box: RenderBox; style?: RenderRectStyle}
+  | {
+      type: "rich_text"
+      id?: string
+      box?: RenderBox
+      text: string
+      spokenChars: number
+      upcoming?: string
+      /** Dim top-band secondary text (e.g. heard source transcription in `split_bilingual` layout). */
+      secondary?: string
+      style?: RenderRichTextStyle
+    }
 
 /** One visible line, with UTF-16 offsets into the element's original text (end exclusive).
  * Inserted hyphens/ellipsis are in `text` but do not consume source characters.

@@ -21,13 +21,17 @@ export function sceneBudget(profile: DisplayProfile): (element: DiffableElement)
       nextPixels = element.box.w * element.box.h
       const packed = Math.ceil((nextPixels * limits.image.bitsPerPixel) / 8)
       nextBytes = limits.image.overheadBytes + packed + Math.ceil(packed / limits.image.maxLiteralRunBytes)
-    } else if (element.type === "text") {
-      const rows = (element.text ?? "")
+    } else if (element.type === "text" || element.type === "rich_text") {
+      const combined =
+        element.type === "rich_text"
+          ? [element.secondary ?? "", element.text ?? "", element.upcoming ?? ""].filter((s) => s.length > 0).join("\n")
+          : (element.text ?? "")
+      const rows = combined
         .split("\n")
         .filter(
           (row, index) => row.length > 0 && (index === 0 || index * (profile.lineHeightPx ?? Infinity) < element.box.h),
         )
-      const border = (element.style?.border ?? 0) > 0 ? 1 : 0
+      const border = element.type === "text" && ((element.style as {border?: number} | undefined)?.border ?? 0) > 0 ? 1 : 0
       nextObjects = rows.length + border
       nextTextBytes = rows.reduce((sum, row) => sum + Buffer.byteLength(row, "utf8"), 0)
       nextBytes = nextTextBytes + rows.length * limits.textLineOverheadBytes + border * limits.rectBytes

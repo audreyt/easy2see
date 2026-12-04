@@ -74,7 +74,13 @@ export const SETTINGS: Record<string, Setting> = {
     saveOnServer: true,
     persist: true,
   },
-  super_mode: {key: "super_mode", defaultValue: () => process.env.EXPO_PUBLIC_SUPER_MODE === "true", writable: true, saveOnServer: true, persist: true},
+  super_mode: {
+    key: "super_mode",
+    defaultValue: () => process.env.EXPO_PUBLIC_SUPER_MODE === "true",
+    writable: true,
+    saveOnServer: true,
+    persist: true,
+  },
   appearance_menu_enabled: {
     key: "appearance_menu_enabled",
     defaultValue: () => false,
@@ -320,6 +326,15 @@ export const SETTINGS: Record<string, Setting> = {
     persist: true,
     nativeAuthoritative: true,
   },
+  // The person disconnected the glasses in the app: nothing reconnects them until they connect,
+  // pair, unpair or forget. Per phone, like the identity above.
+  glasses_user_disconnected: {
+    key: "glasses_user_disconnected",
+    defaultValue: () => false,
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+  },
   device_name: {
     key: "device_name",
     defaultValue: () => "",
@@ -339,6 +354,32 @@ export const SETTINGS: Record<string, Setting> = {
   project_name: {
     key: "project_name",
     defaultValue: () => "",
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+    nativeAuthoritative: true,
+  },
+  // Set from the saved glasses' `pairing_info` (native `secure_pairing_capable`).
+  // Native uses it to treat repeated connect-time rejections as a takeover only
+  // for secure-pairing firmware; legacy firmware never rejects a non-owner on
+  // purpose. Cleared on forget; refreshed by the next `pairing_info`.
+  mentra_live_secure_firmware: {
+    key: "mentra_live_secure_firmware",
+    defaultValue: () => false,
+    writable: true,
+    saveOnServer: false,
+    persist: true,
+    // Native owns this flag and echoes it down via save_setting; a stale JS
+    // value must not overwrite what the glasses just reported on connect.
+    nativeAuthoritative: true,
+  },
+  // Set from the saved glasses' `pairing_info` (native `former_owner_keys`): the
+  // glasses keep a former owner's keys for a reclaim in pairing mode, so the app
+  // keeps its bond on owner loss and Unpair, and iOS skips the forget-in-Settings
+  // screen after Unpair. Cleared on forget; refreshed by the next `pairing_info`.
+  mentra_live_former_owner_keys: {
+    key: "mentra_live_former_owner_keys",
+    defaultValue: () => false,
     writable: true,
     saveOnServer: false,
     persist: true,
@@ -458,29 +499,39 @@ export const SETTINGS: Record<string, Setting> = {
     saveOnServer: true,
     persist: true,
   },
+  // Keep glasses mic audio continuous by default: Mentra Live's VAD clips the
+  // first words after a pause, including the Mentra AI wake word. Off also
+  // vetoes miniapp VAD requests (MicStateCoordinator). Users can opt in.
   voice_activity_detection_enabled: {
     key: "voice_activity_detection_enabled",
-    defaultValue: () => true,
-    writable: true,
-    saveOnServer: true,
-    persist: true,
-  },
-  // Mentra Live center-mic loudness / "Barrier" gate (cs_swit type 10). Opt-in.
-  loudness_gate_enabled: {
-    key: "loudness_gate_enabled",
     defaultValue: () => false,
     writable: true,
     saveOnServer: true,
     persist: true,
   },
   /*
-   * Mentra Live can power itself off after ~20 minutes off the wearer's face
-   * (cs_swit type 11). Off unless Super Mode turns it on. Re-pushed on connect,
-   * so this default is what a new install sends to the glasses.
+   * Mentra Live center-mic loudness / "Barrier" gate (cs_swit type 10). The
+   * firmware only applies it while the glasses speaker is playing (plus a short
+   * decay tail), so it keeps the wearer's mic from hearing the glasses' own
+   * speech without touching quiet audio the rest of the time.
+   */
+  loudness_gate_enabled: {
+    key: "loudness_gate_enabled",
+    defaultValue: () => true,
+    writable: true,
+    saveOnServer: true,
+    persist: true,
+  },
+  /*
+   * Mentra Live wear detection, audio/media policy, and ~20-minute unworn shutdown
+   * (cs_swit type 11). On by default. Re-pushed on connect, so this default is
+   * what a new install sends to the glasses, and it overwrites a value saved on
+   * the glasses. A pair marked persist.mentra.wear_detection_off=1 over adb
+   * keeps it off whatever this says (lab and desk pairs).
    */
   auto_power_off_enabled: {
     key: "auto_power_off_enabled",
-    defaultValue: () => false,
+    defaultValue: () => true,
     writable: true,
     saveOnServer: true,
     persist: true,
@@ -846,6 +897,10 @@ export const BLUETOOTH_SETTING_KEYS: string[] = [
   SETTINGS.device_name.key,
   SETTINGS.device_address.key,
   SETTINGS.project_name.key,
+  SETTINGS.mentra_live_secure_firmware.key,
+  SETTINGS.mentra_live_former_owner_keys.key,
+  // The SDK's own reconnect (Bluetooth back on) leaves glasses the person disconnected.
+  SETTINGS.glasses_user_disconnected.key,
   SETTINGS.default_controller.key,
   SETTINGS.pending_controller.key,
   SETTINGS.controller_device_name.key,
@@ -879,6 +934,76 @@ export const PAIRING_IDENTITY_KEYS: string[] = Object.values(SETTINGS)
   .filter((setting) => setting.nativeAuthoritative)
   .map((setting) => setting.key)
 
+/**
+ * Persisted settings that belong to this phone, kept whoever signs in: developer and debug switches, cloud and
+ * update URLs, the app's look, phone notifications, location and time zone. Every other persisted setting belongs
+ * to the signed-in account and is kept in that account's set when it signs out, except the ones below.
+ */
+export const PHONE_WIDE_SETTING_KEYS: ReadonlySet<string> = new Set([
+  // developer and debug
+  "dev_mode",
+  "debug_mode",
+  "super_mode",
+  "miniapp_dev_mode",
+  "app_boot_extra_info",
+  "debug_console",
+  "debug_navigation_history",
+  "debug_core_status_bar",
+  "bypass_vad_for_debugging",
+  "bypass_audio_encoding_for_debugging",
+  "nex_lc3_audio_playback",
+  // cloud and updates
+  "china_deployment",
+  "cloud_core_url",
+  "cloud_runtime_url",
+  "cloud_url_deployment",
+  "saved_cloud_url_pairs",
+  "ota_version_url",
+  "saved_ota_version_urls",
+  "cached_required_version",
+  "dismissed_ota_version",
+  "reconnect_on_app_foreground",
+  // the app's look
+  "theme_preference",
+  "home_background",
+  "appearance_menu_enabled",
+  "enable_squircles",
+  "android_blur",
+  "android_inner_shadow",
+  "ios_glass_effect",
+  "ios_app_switcher_bottom_swipe",
+  // phone notifications
+  "enable_phone_notifications",
+  "notifications_blocklist",
+  "show_notify_ios",
+  "android_notification_listener_enabled",
+  "native_notifications_enabled",
+  "native_notifications_auto_display",
+  "native_notifications_duration",
+  "native_notifications_do_not_disturb",
+  // location and time
+  "location_tier",
+  "time_zone",
+  "time_zone_override",
+  // The pairing identity (see default_wearable): the glasses belong to the phone. Log Out unpairs them, so
+  // these keys only outlive a sign-out that keeps the glasses, such as a backend switch.
+  "pending_wearable",
+  "default_wearable",
+  "device_name",
+  "device_address",
+  "project_name",
+  "mentra_live_secure_firmware",
+  "mentra_live_former_owner_keys",
+  "glasses_user_disconnected",
+  "default_controller",
+  "pending_controller",
+  "controller_device_name",
+  "controller_address",
+])
+
+/** Persisted settings erased at sign-out instead of kept for the account. */
+export const SIGN_OUT_ERASED_SETTING_KEYS: ReadonlySet<string> = new Set(["auth_email", "core_token"])
+
 /** Stable empty effective tuning. Native reads this as `{"reset":1}`. */
 const EMPTY_MIC_TUNING: Record<string, number> = Object.freeze({})
 
@@ -903,6 +1028,8 @@ export interface SettingsState {
    */
   getEffectiveMicTuning: () => Record<string, number>
   resetAllSettingsLocally: () => void
+  /** Replace every setting in memory with what storage holds now, defaults for the rest, without writing. */
+  reloadAllSettings: () => void
 }
 
 const getDefaultSettings = () =>
@@ -919,6 +1046,51 @@ let loadAllSettingsInFlight: AsyncResult<void, Error> | null = null
 
 function printableSettingValue(key: string, value: unknown): string {
   return key.includes("token") || key.includes("email") ? "<redacted>" : JSON.stringify(value)
+}
+
+/** Every persisted setting stored on this phone, by storage key (an indexed setting's subkeys included). */
+function readPersistedSettings(): Record<string, any> {
+  let loadedSettings: Record<string, any> = {}
+  for (const setting of Object.values(SETTINGS)) {
+    // if the settings should not persist, don't load it:
+    if (!setting.persist) {
+      continue
+    }
+
+    // load all subkeys for an indexed setting:
+    if (setting?.indexer) {
+      console.log(`SETTINGS: LOAD: ${setting.key} with indexer!`)
+
+      let res: Result<Record<string, unknown>, Error> = storage.loadSubKeys(setting.key)
+      if (res.is_error()) {
+        console.log(`SETTINGS: LOAD: ${setting.key}`, res.error)
+        continue
+      }
+
+      let subKeys: Record<string, unknown> = res.value
+      console.log(`SETTINGS: LOAD: ${setting.key} subkeys are set!`, subKeys)
+      loadedSettings = {...loadedSettings, ...subKeys}
+      continue
+    }
+
+    let res = storage.load<any>(setting.key)
+    if (res.is_error()) {
+      console.log(`SETTINGS: LOAD: ${setting.key} is not set!`, res.error)
+      // this setting isn't set from the default, so we don't load anything
+      continue
+    }
+    // normal key:value pair:
+    let value = res.value
+    // res.value IS the stored value; logging value.value printed
+    // "undefined" for every loaded setting and disguised present
+    // values as missing. Redact token- and email-bearing keys: console
+    // logs are uploaded in bug-report artifacts (same keys
+    // diagnosticContext's SENSITIVE_SETTINGS_KEYS strips, minus an
+    // import that would cycle stores <-> utils).
+    console.log(`SETTINGS: LOAD: ${setting.key} = ${printableSettingValue(setting.key, value)}`)
+    loadedSettings[setting.key] = value
+  }
+  return loadedSettings
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -1028,51 +1200,12 @@ export const useSettingsStore = create<SettingsState>()(
       }
       const inFlight = Res.try_async(async () => {
         const state = get()
-        let loadedSettings: Record<string, any> = {}
 
         if (state.isInitialized) {
           return undefined
         }
 
-        for (const setting of Object.values(SETTINGS)) {
-          // if the settings should not persist, don't load it:
-          if (!setting.persist) {
-            continue
-          }
-
-          // load all subkeys for an indexed setting:
-          if (setting?.indexer) {
-            console.log(`SETTINGS: LOAD: ${setting.key} with indexer!`)
-
-            let res: Result<Record<string, unknown>, Error> = storage.loadSubKeys(setting.key)
-            if (res.is_error()) {
-              console.log(`SETTINGS: LOAD: ${setting.key}`, res.error)
-              continue
-            }
-
-            let subKeys: Record<string, unknown> = res.value
-            console.log(`SETTINGS: LOAD: ${setting.key} subkeys are set!`, subKeys)
-            loadedSettings = {...loadedSettings, ...subKeys}
-            continue
-          }
-
-          let res = storage.load<any>(setting.key)
-          if (res.is_error()) {
-            console.log(`SETTINGS: LOAD: ${setting.key} is not set!`, res.error)
-            // this setting isn't set from the default, so we don't load anything
-            continue
-          }
-          // normal key:value pair:
-          let value = res.value
-          // res.value IS the stored value; logging value.value printed
-          // "undefined" for every loaded setting and disguised present
-          // values as missing. Redact token- and email-bearing keys: console
-          // logs are uploaded in bug-report artifacts (same keys
-          // diagnosticContext's SENSITIVE_SETTINGS_KEYS strips, minus an
-          // import that would cycle stores <-> utils).
-          console.log(`SETTINGS: LOAD: ${setting.key} = ${printableSettingValue(setting.key, value)}`)
-          loadedSettings[setting.key] = value
-        }
+        const loadedSettings = readPersistedSettings()
 
         // console.log("##############################################")
         // console.log(loadedSettings)
@@ -1160,18 +1293,66 @@ export const useSettingsStore = create<SettingsState>()(
           }
         }
 
-        // Reset existing installs once; later user/app opt-ins remain available.
-        const LOUDNESS_GATE_MIGRATION_KEY = "migration:loudness_gate_default_off_v1"
+        // Turn wear behavior off once for every install, including those an earlier migration
+        // turned on. A later explicit opt-in remains.
+        const WEAR_DEFAULT_OFF_KEY = "migration:wear_detection_disabled_v3"
+        const wearDefaultOffDone = storage.load<boolean>(WEAR_DEFAULT_OFF_KEY)
+        if (wearDefaultOffDone.is_error() || !wearDefaultOffDone.value) {
+          const result = await get().setSetting(SETTINGS.auto_power_off_enabled.key, false, true)
+          if (result.is_error()) {
+            console.log("SETTINGS: wear detection default-off migration failed:", result.error)
+          } else {
+            storage.save(WEAR_DEFAULT_OFF_KEY, true)
+          }
+        }
+
+        // Wear detection is now on by default. Turn it on once for every install, since v3 above
+        // turned everyone off. Runs after v3 so a fresh install ends on. A later opt-out remains.
+        const WEAR_DEFAULT_ON_KEY = "migration:wear_detection_enabled_v4"
+        const wearDefaultOnDone = storage.load<boolean>(WEAR_DEFAULT_ON_KEY)
+        if (wearDefaultOnDone.is_error() || !wearDefaultOnDone.value) {
+          const result = await get().setSetting(SETTINGS.auto_power_off_enabled.key, true, true)
+          if (result.is_error()) {
+            console.log("SETTINGS: wear detection default-on migration failed:", result.error)
+          } else {
+            storage.save(WEAR_DEFAULT_ON_KEY, true)
+          }
+        }
+
+        // migration:loudness_gate_default_off_v1 reset every install it ran on to off. Turn those
+        // installs back on once. Installs that never ran it keep whatever they saved, so an opt-out
+        // from before that reset survives, and a later opt-out remains in force.
+        const LOUDNESS_GATE_RESET_KEY = "migration:loudness_gate_default_off_v1"
+        const LOUDNESS_GATE_MIGRATION_KEY = "migration:loudness_gate_default_on_v1"
+        const loudnessGateWasReset = storage.load<boolean>(LOUDNESS_GATE_RESET_KEY)
         const loudnessGateMigrationDone = storage.load<boolean>(LOUDNESS_GATE_MIGRATION_KEY)
-        if (loudnessGateMigrationDone.is_error() || !loudnessGateMigrationDone.value) {
+        if (
+          !loudnessGateWasReset.is_error() &&
+          loudnessGateWasReset.value &&
+          (loudnessGateMigrationDone.is_error() || !loudnessGateMigrationDone.value)
+        ) {
           // updateServer: true, matching the android_blur / camera_fov migrations. The flag is
           // inert until the Cloud V2 settings sync lands, but this setting is saveOnServer, so
           // the intent recorded here is the one that should carry over.
-          const result = await get().setSetting(SETTINGS.loudness_gate_enabled.key, false, true)
+          const result = await get().setSetting(SETTINGS.loudness_gate_enabled.key, true, true)
           if (result.is_error()) {
             console.log("SETTINGS: loudness gate migration failed:", result.error)
           } else {
             storage.save(LOUDNESS_GATE_MIGRATION_KEY, true)
+          }
+        }
+
+        // Turn VAD off once on every install, whatever it holds. v1 of this migration was removed
+        // when the default briefly went back on, so installs from that window saved true; a new key
+        // reaches them too. Only a later explicit opt-in survives.
+        const VAD_MIGRATION_KEY = "migration:vad_default_off_v2"
+        const vadMigrationDone = storage.load<boolean>(VAD_MIGRATION_KEY)
+        if (vadMigrationDone.is_error() || !vadMigrationDone.value) {
+          const result = await get().setSetting(SETTINGS.voice_activity_detection_enabled.key, false, true)
+          if (result.is_error()) {
+            console.log("SETTINGS: VAD migration failed:", result.error)
+          } else {
+            storage.save(VAD_MIGRATION_KEY, true)
           }
         }
 
@@ -1288,6 +1469,12 @@ export const useSettingsStore = create<SettingsState>()(
     resetAllSettingsLocally: () => {
       set((_state) => ({
         settings: getDefaultSettings(),
+        isInitialized: true,
+      }))
+    },
+    reloadAllSettings: () => {
+      set((_state) => ({
+        settings: {...getDefaultSettings(), ...readPersistedSettings()},
         isInitialized: true,
       }))
     },

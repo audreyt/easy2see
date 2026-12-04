@@ -1,0 +1,10 @@
+@import "../ui/presentation.css";
+
+@font-face {
+  font-family: "Red Hat Display";
+  src: url("../ui/fonts/RedHatDisplay-VF.woff2") format("woff2");
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+}
+html, body { margin: 0; background: #000; color: #fff; font-family: "Red Hat Display", sans-serif; }

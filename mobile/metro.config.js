@@ -29,6 +29,16 @@ config.resolver.sourceExts = [...config.resolver.sourceExts, "svg"]
 
 // Add HTML to asset extensions
 config.resolver.assetExts = [...config.resolver.assetExts, "html"]
+const easy2see = process.env.EASY2SEE === "1"
+if (easy2see && !config.resolver.assetExts.includes("zip")) config.resolver.assetExts.push("zip")
+
+// Gradle replaces these directories during native builds. Watching them can
+// crash Metro with ENOENT while JavaScript development is running alongside Gradle.
+const previousBlockList = config.resolver.blockList
+config.resolver.blockList = [
+  ...(Array.isArray(previousBlockList) ? previousBlockList : previousBlockList ? [previousBlockList] : []),
+  /[/\\](?:android|ios)[/\\](?:[^/\\]+[/\\])?(?:build(?:Output_[^/\\]+)?|\.gradle|\.cxx|Pods)(?:[/\\]|$)/,
+]
 
 // Watch the local modules and Cloud V2 client/protocol sources for changes.
 config.watchFolders = [
@@ -112,6 +122,13 @@ const singletonPath = Object.fromEntries(
 
 const baseResolveRequest = config.resolver.resolveRequest
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (easy2see && moduleName === "@/generated/bundledMiniapps") {
+    const filePath = path.join(__dirname, "assets/easy2see-generated/catalog.js")
+    if (!require("node:fs").existsSync(filePath)) {
+      throw new Error("Run bun run prepare:easy2see in mobile/ before bundling the Easy2See variant.")
+    }
+    return {type: "sourceFile", filePath}
+  }
   const aliased = CLOUD_V2_ALIASES[moduleName]
   if (aliased) return {type: "sourceFile", filePath: aliased}
   // Subpath imports into the protocol package ("@mentra/cloud-protocol/languages")
@@ -150,6 +167,16 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   }
   if (moduleName === "@mentra/engine/ota") {
     return (baseResolveRequest ?? context.resolveRequest)(context, path.join(ENGINE_SRC, "react/index"), platform)
+  }
+  if (moduleName === "@mentra/engine/pairing") {
+    return (baseResolveRequest ?? context.resolveRequest)(context, path.join(ENGINE_SRC, "react/pairing"), platform)
+  }
+  if (moduleName === "@mentra/engine/miniapp-links") {
+    return (baseResolveRequest ?? context.resolveRequest)(
+      context,
+      path.join(ENGINE_SRC, "miniapp-links/index"),
+      platform,
+    )
   }
   const miniappAlias = MINIAPP_ALIASES[moduleName]
   if (miniappAlias) return (baseResolveRequest ?? context.resolveRequest)(context, miniappAlias, platform)

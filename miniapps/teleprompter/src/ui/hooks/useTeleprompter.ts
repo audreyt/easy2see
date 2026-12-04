@@ -23,6 +23,9 @@ export function useTeleprompter() {
   const [recording, setRecording] = useState<RecordingNotice | null>(null)
   const [connected, setConnected] = useState(false)
   const mountedRef = useRef(true)
+  // Presentation imports wait for a post-reset snapshot. Neither optimistic
+  // settings nor a status from the previous script may arm the audience view.
+  const loadingScriptRef = useRef<string | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -33,6 +36,11 @@ export function useTeleprompter() {
       on("tp:snapshot", (payload) => {
         if (!mountedRef.current) return
         const snap = payload as TeleprompterSnapshot
+        if (loadingScriptRef.current !== null) {
+          if (snap.settings.script !== loadingScriptRef.current || snap.status.wordIndex !== 0 ||
+            snap.status.state === "playing") return
+          loadingScriptRef.current = null
+        }
         setSettings(snap.settings)
         setStatus(snap.status)
         setConnected(true)
@@ -42,6 +50,7 @@ export function useTeleprompter() {
     offs.push(
       on("tp:status", (payload) => {
         if (!mountedRef.current) return
+        if (loadingScriptRef.current !== null) return
         setStatus(payload as PlaybackStatus)
         setConnected(true)
       }),
@@ -50,7 +59,9 @@ export function useTeleprompter() {
     offs.push(
       on("tp:settings-update", (payload) => {
         if (!mountedRef.current) return
-        setSettings(payload as TeleprompterSettings)
+        const next = payload as TeleprompterSettings
+        if (loadingScriptRef.current !== null && next.script !== loadingScriptRef.current) return
+        setSettings(next)
       }),
     )
 
@@ -75,9 +86,22 @@ export function useTeleprompter() {
   }, [])
 
   const setScript = useCallback(
-    (script: string) => {
+    (script: string, voiceLocale?: "zh-TW") => {
       patchSettings({script})
-      mentra.send("tp:set-script", {script})
+      mentra.send("tp:set-script", {script, ...(voiceLocale ? {voiceLocale} : {})})
+    },
+    [patchSettings],
+  )
+  const loadPresentationScript = useCallback(
+    (script: string) => {
+      loadingScriptRef.current = script
+      setStatus(null)
+      patchSettings({script})
+      mentra.send("tp:pause", {})
+      mentra.send("tp:set-script", {script, voiceLocale: "zh-TW"})
+      // set-script intentionally no-ops when unchanged; import always resets.
+      mentra.send("tp:restart", {})
+      mentra.send("tp:request-snapshot", {})
     },
     [patchSettings],
   )
@@ -144,6 +168,7 @@ export function useTeleprompter() {
     recording,
     connected,
     setScript,
+    loadPresentationScript,
     setWpm,
     setLines,
     setWidth,
@@ -158,3 +183,4 @@ export function useTeleprompter() {
     nudge,
   }
 }
+

@@ -41,8 +41,13 @@ export {
   CloudClientError,
   HttpError,
   AuthExpiredError,
+  AuthUnavailableError,
   SessionRevocationError,
 } from "./errors";
+
+// Reads a Core token's claims (`sub` is the Mentra user ID) without verifying it; the cloud verifies every call.
+export { decodeClaims } from "./modules/auth/jwt";
+export type { JwtClaims } from "./modules/auth/jwt";
 
 // The logging hook a host can implement to route library logs.
 export { noopLogger } from "./logger";
@@ -50,21 +55,20 @@ export type { Logger } from "./logger";
 
 // Runtime lifecycle state exposed to hosts for UI/debugging and fallback policy.
 export type {
-  PreinstalledInstallPolicy,
-  PreinstalledMiniappRegistry,
-  PreinstalledMiniappRegistryEntry,
-} from "./modules/core/core";
-
-export type {
   RuntimeAudioTransport,
   RuntimeSnapshot,
   RuntimeStatus,
+  RuntimeTtsFormat,
   RuntimeTtsSpeakOptions,
   RuntimeTtsSpeechSource,
 } from "./modules/runtime/runtime";
 
 export type {
   AddReportArtifactsResult,
+  AddReportLogsOptions,
+  FleetAck,
+  FleetAckResult,
+  FleetReportOutcome,
   ReportAttachmentInput,
   ReportContext,
   ReportDetails,
@@ -83,3 +87,18 @@ export type {
   SupportProfileUpdateResult,
   SupportStateInput,
 } from "./modules/core/core";
+
+// Workspace, Fleet desired-state and registry calls (`cloud.core.workspaces`, `cloud.core.fleet.desiredState`,
+// `cloud.core.registry`). The registry's request and answer types come from `@mentra/cloud-protocol`.
+export {CoreRequestError, CoreResponseError, SessionChangedError} from "./modules/core/core";
+export type {AccountCallOptions} from "./modules/core/core";
+export type {
+  AcceptInvitationResult,
+  ClientWorkspaceRole,
+  DeclineInvitationResult,
+  InvitationPreview,
+  LeaveWorkspaceRequest,
+  MyWorkspace,
+  MyWorkspaceResponse,
+  PendingInvitationsResponse,
+} from "./modules/core/workspace-types";

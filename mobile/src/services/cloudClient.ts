@@ -15,7 +15,6 @@
 import {cloudClientService} from "@mentra/engine-host-internal"
 
 import {SETTINGS, engine} from "@mentra/engine"
-import {devServerHost} from "@/utils/cloudClient/devHost"
 import {deploymentStore, type ActiveDeployment} from "@/services/deployment"
 import {isEasy2SeeBuild} from "@/services/deployment/officialManifest"
 import {deploymentDebugScope, resolveDeploymentManifest} from "@/services/deployment/debugOverrides"
@@ -47,7 +46,6 @@ export function cloudConfigValues(): {
   audioFrameSizeBytes: number
   localOnly?: boolean
   useAppSupportStorage?: boolean
-  devServerHost: () => string | undefined
   runtimeRealtimeSession?: boolean
   localMiniappAllowlist?: string[] | null
   localMiniappPolicy?: {
@@ -60,12 +58,13 @@ export function cloudConfigValues(): {
       deploymentOrigin: string
     }>
   }
-  miniappConfiguration?: Readonly<Record<string, Readonly<Record<string, string>>>>
+  miniappConfiguration?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
   cloudDebugScope?: string
   resolveCloudEndpoints?: () => {core: string; runtime: string}
   cloudAuthStorageKey?: string
   otaManifestUrl?: string | null
   allowLegacyOtaFallback?: boolean
+  firstPartyMiniappsUrl?: string | null
   features?: {
     managedStreams: boolean
     nativeMeetings: boolean
@@ -121,6 +120,7 @@ export function deploymentCloudConfigValues(deployment: ActiveDeployment): Retur
     // Preserve official legacy-glasses/embedded-engine OTA fallback semantics.
     otaManifestUrl: manifest.artifacts.mentraLiveOtaManifestUrl,
     allowLegacyOtaFallback: deployment.kind === "consumer",
+    firstPartyMiniappsUrl: manifest.artifacts.firstPartyMiniappsUrl ?? null,
     cloudDebugScope: deploymentDebugScope(deployment),
     resolveCloudEndpoints: resolvedEndpoints,
     features: {
@@ -131,7 +131,6 @@ export function deploymentCloudConfigValues(deployment: ActiveDeployment): Retur
       navigation: manifest.features.navigation,
     },
     audioFrameSizeBytes: lc3FrameSizeBytes(),
-    devServerHost,
   }
 }
 
@@ -150,8 +149,7 @@ export const cloudClient = {
     // an explicit engine reconnect pin.
     cloudClientService.reconnect(null)
   },
-  getPreinstalledMiniappRegistry: () => cloudClientService.getPreinstalledMiniappRegistry(),
-  getMiniappAuthToken: (packageName: string, opts?: {minTtlMs?: number; devAttestation?: string}) =>
+  getMiniappAuthToken: (packageName: string, opts?: {minTtlMs?: number; fresh?: boolean}) =>
     cloudClientService.getMiniappAuthToken(packageName, opts),
   startManagedPhoto: () => cloudClientService.startManagedPhoto(),
   awaitManagedPhotoReady: (requestId: string) => cloudClientService.awaitManagedPhotoReady(requestId),

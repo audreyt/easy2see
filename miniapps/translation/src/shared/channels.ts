@@ -43,6 +43,9 @@ export interface Channels {
   // ── UI → background ────────────────────────────────────────────────────
 
   "translation:set-target-language": {targetLanguage: string}
+  "translation:set-translation-engine": {engine: import("./types").TranslationEngine}
+  /** Force re-subscription (e.g. after runtime Gemini API key is saved/cleared). */
+  "translation:resubscribe": Record<string, never>
   "translation:set-display-lines": {lines: number}
   "translation:set-display-width": {width: number}
   "translation:set-word-breaking": {enabled: boolean}

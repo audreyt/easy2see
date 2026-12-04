@@ -1,7 +1,7 @@
 /**
  * BlobStore
  *
- * Host-side implementation of `session.blob` — persistent, per-(userId,
+ * Host-side implementation of `session.blob` — persistent, per-(data partition,
  * packageName) BINARY storage for local miniapps, keyed like SimpleStorage (its
  * small-string sibling). Extracted from LocalMiniappRuntime the same way
  * NavigationHandlers is, to keep the runtime file small.
@@ -10,13 +10,22 @@
  *   - chunked write/read (BLOB_CREATE/WRITE/COMMIT, BLOB_OPEN_READ/READ) so no
  *     single bridge message is large;
  *   - `setFromUrl` downloads a URL straight to disk (File.downloadFileAsync) and
- *     `importFile` runs the OS picker (File.pickFileAsync) — both keep bytes
+ *     `importFile` runs the OS picker (expo-document-picker) — both keep bytes
  *     entirely host-side;
- *   - `share` hands a stored file to the OS share sheet.
+ *   - `share` hands a stored file to the OS share sheet;
+ *   - a blob written with `cache: true` is a copy of something the app can get again (a server file, a photo the
+ *     host took): outside the quota, deleted least recently read first when the app's cache is over its budget,
+ *     like a browser's HTTP cache. A deleted one is simply absent, and the app downloads it again.
  *
- * Layout (mirrors SimpleStorage's scoping):
- *   bytes:    Paths.document/mentra_blobs/{userId}/{packageName}/{fileName}
- *   metadata: MMKV key  mentraos_blobmeta_{userId}_{packageName}_{key}  → StoredBlobMeta JSON
+ * Miniapp code is untrusted: `setFromUrl` downloads only http: and https: URLs,
+ * and a shared copy's name is one safe file name (blobPaths.shareFileName).
+ * This directory is the miniapp's own files (`ownFilesDirectory`), the only
+ * ones `session.system.share` and `session.speaker.play` accept by file URL.
+ *
+ * Layout (mirrors SimpleStorage's scoping; see miniappDataPartition.ts):
+ *   bytes:    Paths.document/mentra_blobs/{partitionId}/{packageName}/{fileName}
+ *   metadata: MMKV key  mentraos_blobmeta/{partitionId}/{packageName}/{key}  → StoredBlobMeta JSON
+ * Blobs from before partitions ({userId} in place of {partitionId}) move into the personal partition on first use.
  *
  * The on-disk file name is a generated id plus a mime-derived extension (iOS
  * AVPlayer keys a local file's format off the path extension, so blobs played
@@ -29,6 +38,7 @@
 
 import {Buffer} from "buffer"
 import Share from "react-native-share"
+import * as DocumentPicker from "expo-document-picker"
 import {Directory, File, Paths, type FileHandle} from "expo-file-system"
 
 import {MiniappErrorCode} from "@mentra/miniapp"
@@ -36,11 +46,25 @@ import {storage as mmkvStorage} from "../utils/storage/storage"
 import {sanitizeSegment, shareFileName, withDiskExt} from "./blobPaths"
 import {copyIntoDir, exportDirFor, sanitizeExportFilename} from "./blobExport"
 import {internalStorageDir, migrateDocumentsDirToAppSupport} from "./appPaths"
+import {canonicalPath} from "./miniappFiles"
+import {miniappFileUrl} from "./miniappScreenOrigin"
+import {filePathOfUri, isNetworkUrl} from "./miniappPaths"
+import type {MiniappDataPartition} from "./miniappDataPartition"
 
 const LOG_TAG = "LocalMiniappRuntime"
 
-/** Per-app blob quota: 1 GB. */
-export const BLOB_QUOTA_BYTES = 1024 * 1024 * 1024
+/**
+ * Per-app blob quota: half the space the app could use (what it stores plus the phone's free
+ * space), never below 1 GB unless the phone has less room than that. It moves with the phone's
+ * free space, and an app that reaches it still leaves as much free as it holds, so one app never
+ * fills the phone.
+ */
+export const BLOB_MIN_QUOTA_BYTES = 1024 * 1024 * 1024
+/**
+ * Per-app cache budget: a quarter of the room the cache could use (what it holds plus the phone's free space), at
+ * most this. It shrinks as the phone fills.
+ */
+export const BLOB_CACHE_MAX_BYTES = 512 * 1024 * 1024
 const ROOT_DIR_NAME = "mentra_blobs"
 /** Cache dir root holding short-lived, properly-named copies handed to the OS share sheet (one subdir per stored blob). */
 const SHARE_DIR_NAME = "mentra_blob_share"
@@ -52,7 +76,9 @@ const SHARE_DIR_NAME = "mentra_blob_share"
  */
 const SHARE_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const SHARE_LAST_USED_FILE = ".last-shared"
-const META_KEY_ROOT = "mentraos_blobmeta_"
+const META_KEY_ROOT = "mentraos_blobmeta/"
+const LEGACY_META_KEY_ROOT = "mentraos_blobmeta_"
+const MIGRATED_KEY_ROOT = "mentraos_blobmeta_migrated/"
 /** Cap md5 computation so we don't block the JS thread hashing a huge file. */
 const MD5_MAX_BYTES = 50 * 1024 * 1024
 
@@ -67,8 +93,8 @@ type SendResult = (
 
 export interface BlobStoreHooks {
   sendResult: SendResult
-  /** Resolve the current user id (same source SimpleStorage uses). */
-  getUserId: () => string
+  /** The data partition `packageName` uses now (same source SimpleStorage uses). Throws while no account is known. */
+  getPartition: (packageName: string) => MiniappDataPartition
 }
 
 interface StoredBlobMeta {
@@ -81,6 +107,10 @@ interface StoredBlobMeta {
   updatedAt: number
   md5?: string
   meta?: Record<string, string | number | boolean>
+  /** A cached blob: outside the quota, deleted when the app's cache is over its budget. */
+  cached?: true
+  /** When a cached blob was last written or used: the least recently read goes first. */
+  readAt?: number
 }
 
 interface ActiveUpload {
@@ -98,6 +128,7 @@ interface ActiveUpload {
   createdAt: number
   /** Create-time request to copy the committed blob into Documents/<folder>/<filename>. */
   exportHint?: {folder: string; filename: string}
+  cached: boolean
 }
 
 interface ActiveReader {
@@ -112,16 +143,71 @@ export class BlobStore {
   private readonly readers = new Map<string, ActiveReader>() // key: host handle id
   /** user + package → committed usage bytes, cached; invalidated on commit/delete/clear. */
   private readonly usageCache = new Map<string, number>()
+  private readonly migrated = new Set<string>()
 
   constructor(private readonly hooks: BlobStoreHooks) {}
 
   // ---- path / meta helpers -------------------------------------------------
 
-  private currentIdentity(packageName: string): {userId: string; scope: string} {
-    const userId = this.hooks.getUserId().trim()
-    if (!userId) throw new Error("Mentra user identity is unavailable")
-    const scope = `${userId}\0${packageName}`
-    return {userId, scope}
+  private currentIdentity(packageName: string): {partitionId: string; scope: string} {
+    migrateDocumentsDirToAppSupport(ROOT_DIR_NAME)
+    const partition = this.hooks.getPartition(packageName)
+    if (!partition.id) throw new Error("Mentra user identity is unavailable")
+    if (partition.personalUserId) this.migrateLegacy(partition.personalUserId, packageName, partition.id)
+    return {partitionId: partition.id, scope: `${partition.id}\0${packageName}`}
+  }
+
+  /**
+   * Move blobs stored before partitions (scoped by user id alone) into that account's personal partition, once.
+   * Throws when the files cannot move, so the request fails and nothing is created in the partition: the next use
+   * tries again, with the blobs and their metadata still where they were.
+   */
+  private migrateLegacy(userId: string, packageName: string, partitionId: string): void {
+    const marker = `${MIGRATED_KEY_ROOT}${userId}/${packageName}`
+    if (this.migrated.has(marker) || mmkvStorage.load<boolean>(marker).is_ok()) {
+      this.migrated.add(marker)
+      return
+    }
+    try {
+      const legacyDir = new Directory(
+        internalStorageDir(),
+        ROOT_DIR_NAME,
+        sanitizeSegment(userId),
+        sanitizeSegment(packageName),
+      )
+      const targetDir = new Directory(internalStorageDir(), ROOT_DIR_NAME, partitionId, sanitizeSegment(packageName))
+      if (legacyDir.exists && !targetDir.exists) {
+        const parent = new Directory(internalStorageDir(), ROOT_DIR_NAME, partitionId)
+        if (!parent.exists) parent.create({intermediates: true})
+        legacyDir.move(targetDir)
+      } else if (legacyDir.exists) {
+        for (const entry of legacyDir.list()) {
+          if (entry instanceof File && !new File(targetDir, entry.name).exists) entry.move(targetDir)
+        }
+      }
+      const legacyPrefix = `${LEGACY_META_KEY_ROOT}${sanitizeSegment(userId)}_${packageName}_`
+      const prefix = `${META_KEY_ROOT}${partitionId}/${packageName}/`
+      for (const key of mmkvStorage.getAllKeys()) {
+        if (!key.startsWith(legacyPrefix)) continue
+        const meta = mmkvStorage.load<StoredBlobMeta>(key)
+        const target = prefix + key.slice(legacyPrefix.length)
+        if (meta.is_ok() && !mmkvStorage.load<StoredBlobMeta>(target).is_ok()) mmkvStorage.save(target, meta.value)
+        mmkvStorage.remove(key)
+      }
+      mmkvStorage.save(marker, true)
+      this.migrated.add(marker)
+    } catch (err) {
+      console.warn(`${LOG_TAG}: blob migration for ${packageName} failed; retried on next use`, err)
+      throw err
+    }
+  }
+
+  /**
+   * The directory holding this miniapp's blobs in the data partition it uses now:
+   * the only files its file URLs may name. Throws while no account is known.
+   */
+  ownFilesDirectory(packageName: string): Directory {
+    return this.dirFor(packageName)
   }
 
   private dirFor(packageName: string): Directory {
@@ -129,11 +215,10 @@ export class BlobStore {
     // Files-visible Documents dir holds only user-meaningful exports.
     // migrateDocumentsDirToAppSupport is a one-time, fail-safe move for
     // installs that predate the relocation.
-    migrateDocumentsDirToAppSupport(ROOT_DIR_NAME)
     const dir = new Directory(
       internalStorageDir(),
       ROOT_DIR_NAME,
-      sanitizeSegment(this.currentIdentity(packageName).userId),
+      this.currentIdentity(packageName).partitionId,
       sanitizeSegment(packageName),
     )
     if (!dir.exists) dir.create({intermediates: true})
@@ -141,7 +226,7 @@ export class BlobStore {
   }
 
   private metaPrefix(packageName: string): string {
-    return `${META_KEY_ROOT}${sanitizeSegment(this.currentIdentity(packageName).userId)}_${packageName}_`
+    return `${META_KEY_ROOT}${this.currentIdentity(packageName).partitionId}/${packageName}/`
   }
 
   private metaKey(packageName: string, key: string): string {
@@ -155,6 +240,11 @@ export class BlobStore {
   private readMeta(packageName: string, key: string): StoredBlobMeta | null {
     const r = mmkvStorage.load<StoredBlobMeta>(this.metaKey(packageName, key))
     return r.is_ok() ? r.value : null
+  }
+
+  /** A request used the blob: a cached one moves to the back of the eviction order. */
+  private touch(packageName: string, meta: StoredBlobMeta): void {
+    if (meta.cached) this.writeMeta(packageName, {...meta, readAt: Date.now()})
   }
 
   private writeMeta(packageName: string, meta: StoredBlobMeta): void {
@@ -176,8 +266,9 @@ export class BlobStore {
     return new File(this.dirFor(packageName), fileName)
   }
 
-  /** Public API shape: stored meta + derived file:// uri. */
+  /** Public API shape: stored meta + derived file:// uri, and the URL the package's screen loads it from. */
   private toBlobMeta(packageName: string, m: StoredBlobMeta) {
+    const url = miniappFileUrl(packageName, m.fileName)
     return {
       key: m.key,
       name: m.name,
@@ -188,6 +279,8 @@ export class BlobStore {
       md5: m.md5,
       uri: this.fileFor(packageName, m.fileName).uri,
       meta: m.meta,
+      ...(url ? {url} : {}),
+      ...(m.cached ? {cached: true} : {}),
     }
   }
 
@@ -196,7 +289,7 @@ export class BlobStore {
     const cached = this.usageCache.get(scope)
     if (cached !== undefined) return cached
     let total = 0
-    for (const m of this.allMeta(packageName)) total += m.bytes || 0
+    for (const m of this.allMeta(packageName)) if (!m.cached) total += m.bytes || 0
     this.usageCache.set(scope, total)
     return total
   }
@@ -222,10 +315,31 @@ export class BlobStore {
       .slice(2, 6)}`
   }
 
-  /** Would storing `incoming` bytes under `key` exceed the per-app quota? */
-  private overQuota(packageName: string, key: string, incoming: number): boolean {
-    const priorBytes = this.readMeta(packageName, key)?.bytes ?? 0
-    return this.committedUsage(packageName) - priorBytes + incoming > BLOB_QUOTA_BYTES
+  private quotaBytes(packageName: string): number {
+    const room = this.committedUsage(packageName) + Paths.availableDiskSpace
+    return Math.min(room, Math.max(BLOB_MIN_QUOTA_BYTES, Math.floor(room / 2)))
+  }
+
+  /** Fails the request with BLOB_QUOTA_EXCEEDED when the app would store more than its quota. */
+  private rejectOverQuota(packageName: string, requestId: string | undefined, bytesAfter: number): boolean {
+    const quota = this.quotaBytes(packageName)
+    if (bytesAfter <= quota) return false
+    this.hooks.sendResult(packageName, requestId, false, undefined, {
+      code: MiniappErrorCode.BLOB_QUOTA_EXCEEDED,
+      message: `Blob quota (${quota} bytes) exceeded`,
+    })
+    return true
+  }
+
+  /** What the app would store with `incoming` bytes under `key`, the blob there now replaced. */
+  private usageWith(packageName: string, key: string, incoming: number): number {
+    return this.committedUsage(packageName) - this.quotaBytesOf(packageName, key) + incoming
+  }
+
+  /** The bytes the blob now under `key` counts toward the quota: none when absent or cached. */
+  private quotaBytesOf(packageName: string, key: string): number {
+    const prior = this.readMeta(packageName, key)
+    return prior && !prior.cached ? prior.bytes || 0 : 0
   }
 
   /** Publish a file already sitting at `fileName` as the blob for `key`; returns its public meta. */
@@ -236,6 +350,7 @@ export class BlobStore {
     mimeType: string,
     name: string | undefined,
     extraMeta: Record<string, string | number | boolean> | undefined,
+    cached = false,
   ) {
     // Attach a mime-derived extension to the on-disk name. Consumers that key
     // format off the path — iOS AVPlayer under `session.speaker.play` — cannot
@@ -252,7 +367,7 @@ export class BlobStore {
     const prior = this.readMeta(packageName, key)
     if (prior && prior.fileName !== fileName) {
       this.deleteFileQuiet(packageName, prior.fileName)
-      this.bumpUsage(packageName, -(prior.bytes || 0))
+      if (!prior.cached) this.bumpUsage(packageName, -(prior.bytes || 0))
     }
     const finalFile = this.fileFor(packageName, fileName)
     const bytes = finalFile.size ?? 0
@@ -267,10 +382,89 @@ export class BlobStore {
       updatedAt: now,
       md5: this.safeMd5(finalFile, bytes),
       meta: extraMeta,
+      ...(cached ? {cached: true, readAt: now} : {}),
     }
     this.writeMeta(packageName, meta)
-    this.bumpUsage(packageName, bytes)
+    if (cached) this.trimCache(packageName, key)
+    else this.bumpUsage(packageName, bytes)
     return this.toBlobMeta(packageName, meta)
+  }
+
+  // ---- cache ---------------------------------------------------------------
+
+  /**
+   * Take a file the host produced for this miniapp (`sourceUri`, moved, not copied), such as a photo it took, and
+   * publish it as the cached blob for `key`. To keep it, the miniapp copies it or calls `setCached(key, false)`.
+   */
+  storeCachedFile(packageName: string, key: string, sourceUri: string, mimeType: string) {
+    const fileName = this.makeId()
+    new File(sourceUri).move(this.fileFor(packageName, fileName))
+    return this.commitFile(packageName, key, fileName, mimeType, undefined, undefined, true)
+  }
+
+  /** Whether the package's store holds the blob now, its file included. */
+  hasBlob(packageName: string, key: string): boolean {
+    const meta = this.readMeta(packageName, key)
+    return meta !== null && meta !== undefined && this.fileFor(packageName, meta.fileName).exists
+  }
+
+  /** Publish bytes the host fetched for this miniapp as the cached blob for `key`. */
+  storeCachedBytes(packageName: string, key: string, bytes: Uint8Array, mimeType: string) {
+    const fileName = this.makeId()
+    this.fileFor(packageName, fileName).write(bytes)
+    return this.commitFile(packageName, key, fileName, mimeType, undefined, undefined, true)
+  }
+
+  /** Delete a host-produced file that could not be stored. */
+  discardFile(uri: string): void {
+    try {
+      const file = new File(uri)
+      if (file.exists) file.delete()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * Delete the app's least recently read cached blobs until its cache is within budget. The blob just written
+   * (`keep`) always stays, whatever its size. A file still being read keeps working: the OS frees it once closed.
+   */
+  private trimCache(packageName: string, keep: string): void {
+    const cached = this.allMeta(packageName)
+      .filter((m) => m.cached)
+      .sort((a, b) => (b.readAt ?? b.updatedAt) - (a.readAt ?? a.updatedAt))
+    let bytes = cached.reduce((sum, m) => sum + (m.bytes || 0), 0)
+    const budget = Math.min(BLOB_CACHE_MAX_BYTES, Math.floor((bytes + Paths.availableDiskSpace) / 4))
+    for (let i = cached.length - 1; i >= 0 && bytes > budget; i--) {
+      if (cached[i].key === keep) continue
+      bytes -= cached[i].bytes || 0
+      this.dropMeta(packageName, cached[i])
+    }
+  }
+
+  /** Make the blob under `key` cached (outside the quota) or permanent (under it), without copying it. */
+  handleSetCached(packageName: string, payload: Record<string, unknown>, requestId?: string): void {
+    const key = payload.key as string
+    const meta = key ? this.readMeta(packageName, key) : null
+    if (!meta || !this.fileFor(packageName, meta.fileName).exists) {
+      this.hooks.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.BLOB_NOT_FOUND,
+        message: `Blob ${key} not found`,
+      })
+      return
+    }
+    const cached = payload.cached === true
+    if (cached !== !!meta.cached) {
+      if (!cached && this.rejectOverQuota(packageName, requestId, this.usageWith(packageName, key, meta.bytes || 0)))
+        return
+      const flipped: StoredBlobMeta = {...meta, cached: cached || undefined, readAt: cached ? Date.now() : undefined}
+      this.writeMeta(packageName, flipped)
+      this.bumpUsage(packageName, cached ? -(meta.bytes || 0) : meta.bytes || 0)
+      if (cached) this.trimCache(packageName, key)
+      this.hooks.sendResult(packageName, requestId, true, this.toBlobMeta(packageName, flipped))
+      return
+    }
+    this.hooks.sendResult(packageName, requestId, true, this.toBlobMeta(packageName, meta))
   }
 
   // ---- streaming write -----------------------------------------------------
@@ -294,7 +488,7 @@ export class BlobStore {
         partFile,
         handle,
         bytes: 0,
-        priorBytes: this.readMeta(packageName, key)?.bytes ?? 0,
+        priorBytes: this.quotaBytesOf(packageName, key),
         name: typeof payload.name === "string" ? payload.name : undefined,
         mimeType: typeof payload.mimeType === "string" ? payload.mimeType : "application/octet-stream",
         meta: (payload.meta as Record<string, string | number | boolean>) ?? undefined,
@@ -305,6 +499,7 @@ export class BlobStore {
             ? {folder: e.folder, filename: e.filename}
             : undefined
         })(),
+        cached: payload.cache === true,
       })
       this.hooks.sendResult(packageName, requestId, true, {key})
     } catch (err) {
@@ -342,13 +537,15 @@ export class BlobStore {
         return
       }
       // Exclude the prior blob under this key — it's freed on commit (overwrite).
-      if (this.committedUsage(packageName) - up.priorBytes + up.bytes + bytes.length > BLOB_QUOTA_BYTES) {
-        this.hooks.sendResult(packageName, requestId, false, undefined, {
-          code: MiniappErrorCode.BLOB_QUOTA_EXCEEDED,
-          message: `Blob quota (${BLOB_QUOTA_BYTES} bytes) exceeded`,
-        })
+      if (
+        !up.cached &&
+        this.rejectOverQuota(
+          packageName,
+          requestId,
+          this.committedUsage(packageName) - up.priorBytes + up.bytes + bytes.length,
+        )
+      )
         return
-      }
       up.handle.offset = up.bytes
       up.handle.writeBytes(bytes)
       up.bytes += bytes.length
@@ -376,7 +573,7 @@ export class BlobStore {
         ...(up.meta ?? {}),
         ...((payload.meta as Record<string, string | number | boolean>) ?? {}),
       }
-      const meta = this.commitFile(packageName, key, up.fileName, up.mimeType, up.name, extraMeta)
+      const meta = this.commitFile(packageName, key, up.fileName, up.mimeType, up.name, extraMeta, up.cached)
       this.uploads.delete(mapKey)
       // Create-time export hint: copy into Documents/<folder>/<filename> and
       // annotate the commit result. Export failure never fails the commit —
@@ -466,29 +663,28 @@ export class BlobStore {
       this.fail(packageName, requestId, MiniappErrorCode.INTERNAL, new Error("setFromUrl requires key + url"))
       return
     }
-    if (url.startsWith("file:") || url.startsWith("javascript:")) {
+    // Only the network: a file: URL (in any case), content: URI or other local
+    // scheme would copy one of the phone's files into the miniapp's storage.
+    if (!isNetworkUrl(url)) {
       this.hooks.sendResult(packageName, requestId, false, undefined, {
         code: MiniappErrorCode.BLOB_DOWNLOAD_FAILED,
-        message: "Unsupported URL scheme",
+        message: "Unsupported URL scheme: setFromUrl downloads only http: and https: URLs",
       })
       return
     }
     const headers = payload.headers as Record<string, string> | undefined
+    const cached = payload.cache === true
     const fileName = this.makeId()
     const partFile = this.fileFor(packageName, fileName + ".part")
     try {
       const dl = await File.downloadFileAsync(url, partFile, {idempotent: true, ...(headers ? {headers} : {})})
       const size = dl.size ?? 0
-      if (this.overQuota(packageName, key, size)) {
+      if (!cached && this.rejectOverQuota(packageName, requestId, this.usageWith(packageName, key, size))) {
         try {
           dl.delete()
         } catch {
           /* ignore */
         }
-        this.hooks.sendResult(packageName, requestId, false, undefined, {
-          code: MiniappErrorCode.BLOB_QUOTA_EXCEEDED,
-          message: `Blob quota (${BLOB_QUOTA_BYTES} bytes) exceeded`,
-        })
         return
       }
       partFile.rename(fileName)
@@ -502,6 +698,7 @@ export class BlobStore {
         mimeType,
         name,
         payload.meta as Record<string, string | number | boolean> | undefined,
+        cached,
       )
       this.hooks.sendResult(packageName, requestId, true, meta)
     } catch (err) {
@@ -514,37 +711,76 @@ export class BlobStore {
     }
   }
 
+  /** Send a blob's file as a request body (a presigned upload): native code reads it from disk. */
+  async handleUpload(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
+    const key = payload.key as string
+    const url = payload.url as string
+    const stored = key ? this.readMeta(packageName, key) : null
+    const file = stored ? this.fileFor(packageName, stored.fileName) : null
+    if (!stored || !file?.exists) {
+      this.hooks.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.BLOB_NOT_FOUND,
+        message: `Blob ${key} not found`,
+      })
+      return
+    }
+    if (!url || !isNetworkUrl(url)) {
+      this.hooks.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.BLOB_UPLOAD_FAILED,
+        message: "upload sends only to http: and https: URLs",
+      })
+      return
+    }
+    this.touch(packageName, stored)
+    try {
+      // The legacy module is the one with a native upload from a file; loaded only when needed.
+      const {uploadAsync, FileSystemUploadType} = await import("expo-file-system/legacy")
+      const answer = await uploadAsync(url, file.uri, {
+        httpMethod: payload.method === "POST" ? "POST" : "PUT",
+        uploadType: FileSystemUploadType.BINARY_CONTENT,
+        headers: payload.headers as Record<string, string> | undefined,
+      })
+      if (answer.status < 200 || answer.status >= 300) throw new Error(`The server answered ${answer.status}`)
+      this.hooks.sendResult(packageName, requestId, true, {status: answer.status})
+    } catch (err) {
+      this.fail(packageName, requestId, MiniappErrorCode.BLOB_UPLOAD_FAILED, err)
+    }
+  }
+
   async handleImport(packageName: string, payload: Record<string, unknown>, requestId?: string): Promise<void> {
     const key = (typeof payload.key === "string" && payload.key) || this.makeId()
-    const mimeFilter = payload.mimeType as string | undefined
+    const types = [payload.mimeType].flat().filter((type): type is string => typeof type === "string" && !!type)
 
-    let picked: File | File[] | null = null
+    // The picker copies the chosen file into the app's cache, with its own name: Android's picker hands out a
+    // content:// URI, which can't be copied as a file and whose last segment is an id, not the file's name.
+    let picked: DocumentPicker.DocumentPickerAsset | undefined
     try {
-      picked = await File.pickFileAsync(undefined, mimeFilter)
+      const result = await DocumentPicker.getDocumentAsync({
+        type: types.length ? types : "*/*",
+        copyToCacheDirectory: true,
+      })
+      picked = result.canceled ? undefined : result.assets[0]
     } catch (err) {
-      // Picker dismissed / cancelled (or unavailable) → resolve to null, not an error.
-      console.log(`${LOG_TAG}: blob import picker dismissed`, err)
+      // The picker unavailable: as a cancel, null rather than an error.
+      console.log(`${LOG_TAG}: blob import picker failed`, err)
+    }
+    if (!picked) {
       this.hooks.sendResult(packageName, requestId, true, null)
       return
     }
-    const file = Array.isArray(picked) ? picked[0] : picked
-    if (!file) {
-      this.hooks.sendResult(packageName, requestId, true, null)
-      return
-    }
+    const file = new File(picked.uri)
     try {
-      const size = file.size ?? 0
-      if (this.overQuota(packageName, key, size)) {
-        this.hooks.sendResult(packageName, requestId, false, undefined, {
-          code: MiniappErrorCode.BLOB_QUOTA_EXCEEDED,
-          message: `Blob quota (${BLOB_QUOTA_BYTES} bytes) exceeded`,
-        })
+      const size = picked.size ?? file.size ?? 0
+      const cached = payload.cache === true
+      if (!cached && this.rejectOverQuota(packageName, requestId, this.usageWith(packageName, key, size))) {
+        file.delete()
         return
       }
       const fileName = this.makeId()
-      file.copy(this.fileFor(packageName, fileName))
-      const name = basename(file.uri) || key
-      const mimeType = mimeFilter || file.type || inferMime(name) || OCTET
+      // The cache copy is ours: it becomes the blob.
+      file.move(this.fileFor(packageName, fileName))
+      const name = picked.name || basename(picked.uri) || key
+      const mimeType = picked.mimeType || inferMime(name) || types[0] || OCTET
       const meta = this.commitFile(
         packageName,
         key,
@@ -552,10 +788,38 @@ export class BlobStore {
         mimeType,
         name,
         payload.meta as Record<string, string | number | boolean> | undefined,
+        cached,
       )
       this.hooks.sendResult(packageName, requestId, true, meta)
     } catch (err) {
       this.fail(packageName, requestId, MiniappErrorCode.BLOB_IMPORT_FAILED, err)
+    }
+  }
+
+  /** Copy the blob under `from` to `key` on disk: permanent, under the quota, unless asked for `cache`. */
+  handleCopy(packageName: string, payload: Record<string, unknown>, requestId?: string): void {
+    const from = payload.from as string
+    const key = payload.key as string
+    const source = from ? this.readMeta(packageName, from) : null
+    const file = source ? this.fileFor(packageName, source.fileName) : null
+    if (!key || !source || !file?.exists) {
+      this.hooks.sendResult(packageName, requestId, false, undefined, {
+        code: MiniappErrorCode.BLOB_NOT_FOUND,
+        message: `Blob ${from} not found`,
+      })
+      return
+    }
+    const cached = payload.cache === true
+    if (!cached && this.rejectOverQuota(packageName, requestId, this.usageWith(packageName, key, source.bytes || 0)))
+      return
+    this.touch(packageName, source)
+    try {
+      const fileName = this.makeId()
+      file.copy(this.fileFor(packageName, fileName))
+      const meta = this.commitFile(packageName, key, fileName, source.mimeType, source.name, source.meta, cached)
+      this.hooks.sendResult(packageName, requestId, true, meta)
+    } catch (err) {
+      this.fail(packageName, requestId, MiniappErrorCode.INTERNAL, err)
     }
   }
 
@@ -569,6 +833,7 @@ export class BlobStore {
       this.hooks.sendResult(packageName, requestId, true, null)
       return
     }
+    this.touch(packageName, meta)
     this.hooks.sendResult(packageName, requestId, true, this.toBlobMeta(packageName, meta))
   }
 
@@ -581,11 +846,12 @@ export class BlobStore {
   }
 
   handleUsage(packageName: string, _payload: Record<string, unknown>, requestId?: string): void {
-    const metas = this.allMeta(packageName)
+    // Usage is what counts toward the quota, so cached blobs are left out.
+    const metas = this.allMeta(packageName).filter((m) => !m.cached)
     this.hooks.sendResult(packageName, requestId, true, {
       bytes: metas.reduce((s, m) => s + (m.bytes || 0), 0),
       count: metas.length,
-      quotaBytes: BLOB_QUOTA_BYTES,
+      quotaBytes: this.quotaBytes(packageName),
     })
   }
 
@@ -625,6 +891,7 @@ export class BlobStore {
       })
       return
     }
+    this.touch(packageName, meta)
     try {
       const handle = file.open()
       const handleId = `r_${this.makeId()}`
@@ -701,7 +968,7 @@ export class BlobStore {
           const encodedTime = /^[0-9a-z]+$/.test(encoded) ? Number.parseInt(encoded, 36) : Number.NaN
           const timestamp = lastUsed.exists
             ? Number(lastUsed.textSync())
-            : info.modificationTime ?? info.creationTime ?? encodedTime
+            : (info.modificationTime ?? info.creationTime ?? encodedTime)
           if (Number.isFinite(timestamp) && timestamp < cutoff) entry.delete()
         } catch {
           // Keep scanning if one cache entry disappears or is unreadable.
@@ -730,6 +997,7 @@ export class BlobStore {
     // directly would hand the recipient a machine-named file. Copy to a temp
     // file that carries the real display name + extension, share that, then
     // clean it up after the recipient has had time to consume it.
+    this.touch(packageName, meta)
     const shareName = shareFileName(meta)
     // Key the cache directory by the immutable stored filename. Repeated or
     // concurrent shares of the same blob can safely reference the same bytes,
@@ -748,6 +1016,13 @@ export class BlobStore {
       if (!temp.exists || temp.size !== meta.bytes) {
         if (temp.exists) temp.delete()
         file.copy(temp)
+      }
+      // Resolve, then verify: the copy is directly in its share directory.
+      const tempPath = filePathOfUri(temp.uri)
+      const real = tempPath ? canonicalPath(tempPath) : null
+      const realDir = canonicalPath(filePathOfUri(tempDir.uri) ?? "")
+      if (!real || !realDir || real.slice(0, real.lastIndexOf("/")) !== realDir) {
+        throw new Error("blob share copy is outside its directory")
       }
       cacheReady = true
       // Persist each handoff's age, even when reusing old bytes. Directory
@@ -814,7 +1089,7 @@ export class BlobStore {
           try {
             up.handle.close()
             up.partFile.rename(up.fileName)
-            this.commitFile(packageName, up.key, up.fileName, up.mimeType, up.name, up.meta)
+            this.commitFile(packageName, up.key, up.fileName, up.mimeType, up.name, up.meta, up.cached)
             this.exportCommitted(packageName, up.key, up.exportHint, false)
           } catch (err) {
             console.log(`${LOG_TAG}: orphan commit for ${up.key} failed`, err)
@@ -854,7 +1129,7 @@ export class BlobStore {
   private dropMeta(packageName: string, meta: StoredBlobMeta): void {
     this.deleteFileQuiet(packageName, meta.fileName)
     mmkvStorage.remove(this.metaKey(packageName, meta.key))
-    this.bumpUsage(packageName, -(meta.bytes || 0))
+    if (!meta.cached) this.bumpUsage(packageName, -(meta.bytes || 0))
   }
 
   private deleteFileQuiet(packageName: string, fileName: string): void {

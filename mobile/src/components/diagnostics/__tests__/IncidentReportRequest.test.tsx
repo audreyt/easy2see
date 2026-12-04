@@ -1,5 +1,8 @@
-import {act, fireEvent, render} from "@testing-library/react-native"
+import {act, fireEvent, render, within} from "@testing-library/react-native"
 import type {ReactNode} from "react"
+import {ScrollView} from "react-native"
+
+import {engine} from "@mentra/engine"
 
 import {useAuth} from "@/contexts/AuthContext"
 import {submitIncidentReportOnce} from "@/services/bugReport/incidentReportAutomation"
@@ -7,7 +10,11 @@ import {submitIncidentReportOnce} from "@/services/bugReport/incidentReportAutom
 import IncidentReportRequest from "../IncidentReportRequest"
 
 const mockDismiss = jest.fn()
-jest.mock("@mentra/engine", () => ({submitIncidentReport: jest.fn()}))
+jest.mock("@mentra/engine", () => ({
+  submitIncidentReport: jest.fn(),
+  SETTINGS: {super_mode: {key: "super_mode"}},
+  engine: {settings: {get: jest.fn()}},
+}))
 jest.mock("@/contexts/AuthContext", () => ({useAuth: jest.fn()}))
 jest.mock("@/services/deployment", () => ({
   useDeployment: () => ({
@@ -39,13 +46,14 @@ const receipt = {
   report_id: "rep_screen",
 }
 const auth = (signedIn: boolean) =>
-  ({user: signedIn ? {id: "user-1"} : null, session: signedIn ? {token: "test-token"} : null} as ReturnType<
+  ({user: signedIn ? {id: "user-1"} : null, session: signedIn ? {token: "test-token"} : null}) as ReturnType<
     typeof useAuth
-  >)
+  >
 
 beforeEach(() => {
   jest.clearAllMocks()
   jest.mocked(useAuth).mockReturnValue(auth(true))
+  jest.mocked(engine.settings.get).mockReturnValue(true)
   jest.mocked(submitIncidentReportOnce).mockResolvedValue(receipt)
 })
 
@@ -74,6 +82,37 @@ it("shows the correlated incident ID and returns to the previous screen with Don
   expect(submitIncidentReportOnce).toHaveBeenCalledWith(expect.stringContaining("user-1"), request)
   fireEvent.press(tree.getByTestId("incident-report-done"))
   expect(mockDismiss).toHaveBeenCalledTimes(1)
+})
+
+it("keeps Done outside the scrolling receipt when collection details grow", async () => {
+  const collectionClock = {requestedAt: "2026-10-11T08:14:05.102Z", deadlineAt: "2026-10-11T08:18:05.102Z"}
+  const detailedReceipt = {
+    ...receipt,
+    collection: {
+      reportId: receipt.report_id,
+      state: "complete" as const,
+      logCollection: {
+        phone: {...collectionClock, state: "received" as const, entryCount: 424},
+        glasses: {...collectionClock, state: "unavailable" as const, reason: "no_paired_mentra_live"},
+        glasses_firmware: {...collectionClock, state: "unavailable" as const, reason: "no_paired_mentra_live"},
+        cloud: {...collectionClock, state: "requested" as const},
+        miniapp_server: {...collectionClock, state: "requested" as const},
+      },
+    },
+  }
+  jest.mocked(submitIncidentReportOnce).mockResolvedValue(detailedReceipt)
+  const tree = render(<IncidentReportRequest params={request} onDismiss={mockDismiss} />)
+  await act(async () => {})
+
+  const scrollingDetails = tree.UNSAFE_getByType(ScrollView)
+  expect(JSON.parse(within(scrollingDetails).getByTestId("incident-report-result").props.children)).toEqual(
+    detailedReceipt,
+  )
+  expect(within(scrollingDetails).queryByTestId("incident-report-done")).toBeNull()
+  expect(mockDismiss).not.toHaveBeenCalled()
+  fireEvent.press(tree.getByTestId("incident-report-done"))
+  expect(mockDismiss).toHaveBeenCalledTimes(1)
+  expect(submitIncidentReportOnce).toHaveBeenCalledTimes(1)
 })
 
 it("shows the partial failed incident and allows teardown to dismiss it", async () => {
@@ -112,6 +151,22 @@ it("lets cleanup return immediately while the report remains pending", () => {
     test_run_id: request.test_run_id,
     status: "submitting",
   })
+  fireEvent.press(tree.getByTestId("incident-report-done"))
+  expect(mockDismiss).toHaveBeenCalledTimes(1)
+})
+
+it("refuses without uploading unless Super Mode is on", () => {
+  jest.mocked(engine.settings.get).mockReturnValue(false)
+  const tree = render(<IncidentReportRequest params={request} onDismiss={mockDismiss} />)
+  expect(engine.settings.get).toHaveBeenCalledWith("super_mode")
+  expect(JSON.parse(tree.getByTestId("incident-report-result").props.children)).toEqual({
+    alert_id: request.alert_id,
+    test_run_id: request.test_run_id,
+    failure_code: request.failure_code,
+    status: "failed",
+    error: "Enable Super Mode to request an incident report from a script",
+  })
+  expect(submitIncidentReportOnce).not.toHaveBeenCalled()
   fireEvent.press(tree.getByTestId("incident-report-done"))
   expect(mockDismiss).toHaveBeenCalledTimes(1)
 })

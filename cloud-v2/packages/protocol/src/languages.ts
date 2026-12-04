@@ -102,6 +102,7 @@ const CANONICAL_TAG_BY_CODE = {
 const EXTRA_REGIONAL_TAGS = [
   "ar-EG",
   "ar-SA",
+  "bo-IN",
   "de-AT",
   "de-CH",
   "en-AU",
@@ -117,6 +118,15 @@ const EXTRA_REGIONAL_TAGS = [
   "zh-HK",
   "zh-TW",
 ] as const;
+
+/**
+ * Bare ISO 639-1 codes that canonicalize to a supported subscription tag for
+ * non-Soniox engines (e.g. Gemini Live Translate) without entering
+ * `SUPPORTED_LANGUAGE_HINTS` (passing an unsupported hint kills Soniox).
+ */
+const NON_SONIOX_CANONICAL_TAGS = {
+  bo: "bo-IN",
+} as const;
 
 type CodeMap = typeof CANONICAL_TAG_BY_CODE;
 
@@ -172,9 +182,10 @@ export function toTranscriptionLanguage(
   value: string,
 ): TranscriptionLanguage | null {
   if (TAG_SET.has(value)) return value as TranscriptionLanguage;
-  const canonical = (CANONICAL_TAG_BY_CODE as Record<string, string>)[
-    value.toLowerCase()
-  ];
+  const lower = value.toLowerCase();
+  const canonical =
+    (CANONICAL_TAG_BY_CODE as Record<string, string>)[lower] ??
+    (NON_SONIOX_CANONICAL_TAGS as Record<string, string>)[lower];
   return (canonical as TranscriptionLanguage) ?? null;
 }
 

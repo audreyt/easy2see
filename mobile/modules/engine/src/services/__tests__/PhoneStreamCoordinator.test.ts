@@ -19,7 +19,6 @@ const setCameraFovOverride = mock(async (request: {fov: number}) => ({
   timestamp: 1,
 }))
 const releaseCameraFovOverride = mock(async () => {})
-const sendExternallyManagedStreamKeepAlive = mock(async (_req: unknown) => {})
 
 import {bluetoothSdk} from "./bluetoothSdkTestMock"
 
@@ -28,7 +27,6 @@ Object.assign(bluetoothSdk, {
   stopStream,
   setCameraFovOverride,
   releaseCameraFovOverride,
-  sendExternallyManagedStreamKeepAlive,
 })
 
 const provisionManagedStream = mock(async (_destinations?: unknown) => ({
@@ -92,13 +90,11 @@ beforeEach(() => {
     stopStream,
     setCameraFovOverride,
     releaseCameraFovOverride,
-    sendExternallyManagedStreamKeepAlive,
-  })
+    })
   startStream.mockClear()
   stopStream.mockClear()
   setCameraFovOverride.mockClear()
   releaseCameraFovOverride.mockClear()
-  sendExternallyManagedStreamKeepAlive.mockClear()
   provisionManagedStream.mockClear()
   getManagedStreamStatus.mockClear()
   getManagedStreamStatus.mockImplementation(async (_id: string) => ({
@@ -127,10 +123,13 @@ const {PhoneCameraFovCoordinator} = await import("../PhoneCameraFovCoordinator")
 const {ManagedWebRtcRelay} = await import("../ManagedWebRtcRelay")
 const relayPrepare = mock(async (_options: unknown) => "http://192.168.43.2:8080/whip")
 const relayStop = mock(async (_id: string) => {})
-const relayHotspot = mock(async (enabled: boolean) => ({
-  state: enabled ? "enabled" : "disabled",
-  ssid: "glasses",
-  password: "password",
+const relayRelease = mock(async () => {})
+const relayBinding = {ssid: "glasses", password: "password", gateway: "192.168.43.1", phoneIpv4: "192.168.43.2"}
+const relayHoldWifi = mock(async (_signal: AbortSignal) => ({
+  binding: relayBinding,
+  onChange: () => () => {},
+  ready: async () => relayBinding,
+  release: relayRelease,
 }))
 class PhoneStreamCoordinator extends BaseCoordinator {
   constructor(...[timings, deps]: ConstructorParameters<typeof BaseCoordinator>) {
@@ -138,7 +137,7 @@ class PhoneStreamCoordinator extends BaseCoordinator {
       relayFactory: (options, status, failure, connected, deferredStop) =>
         new ManagedWebRtcRelay(options, status, failure, {
           native: {prepare: relayPrepare, stop: relayStop, addListener: () => ({remove() {}})},
-          hotspot: relayHotspot,
+          holdWifi: relayHoldWifi,
           startGlasses: (request) => {
             status("connected", "Phone publisher connected")
             return startStream(request) as never
@@ -148,7 +147,6 @@ class PhoneStreamCoordinator extends BaseCoordinator {
           deferredStop,
           sleep: async () => {},
           now: Date.now,
-          acquire: () => () => {},
         }),
       ...deps,
     })
@@ -259,15 +257,12 @@ describe("PhoneStreamCoordinator", () => {
       coord.setStatusSubscriber((_pkg, u) => updates.push({status: u.status, data: u.data}))
       const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
       await settle(35)
-      expect(sendExternallyManagedStreamKeepAlive).not.toHaveBeenCalled()
 
       link.set(false)
-      const sentAtSuspend = sendExternallyManagedStreamKeepAlive.mock.calls.length
       await settle(35)
 
       expect(coord.isSuspended()).toBe(true)
       expect(coord.owns(streamId)).toBe(true)
-      expect(sendExternallyManagedStreamKeepAlive.mock.calls.length).toBe(sentAtSuspend)
       const suspended = updates.find((u) => u.status === LINK_STATUS.suspended)
       expect(suspended?.data).toMatchObject({reason: "glasses_disconnected", graceMs: 60})
       expect(coord.getDiagnosticSnapshot()).toMatchObject({active: true, suspended: true})
@@ -281,7 +276,6 @@ describe("PhoneStreamCoordinator", () => {
       const updates: string[] = []
       coord.setStatusSubscriber((_pkg, u) => updates.push(u.status))
       const {streamId} = await coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})
-      expect(sendExternallyManagedStreamKeepAlive).not.toHaveBeenCalled()
 
       link.set(false)
       await settle()
@@ -291,8 +285,6 @@ describe("PhoneStreamCoordinator", () => {
       expect(coord.isSuspended()).toBe(false)
       expect(coord.owns(streamId)).toBe(true)
       expect(updates).toEqual([LINK_STATUS.suspended, LINK_STATUS.resumed])
-      // Native receive callbacks own controller liveness; JS sends no heartbeat.
-      expect(sendExternallyManagedStreamKeepAlive).not.toHaveBeenCalled()
       expect(stopStream).not.toHaveBeenCalled()
       expect(startStream).toHaveBeenCalledTimes(1)
       await coord.stop("com.a")
@@ -541,9 +533,75 @@ describe("PhoneStreamCoordinator", () => {
         cloudflareStatusPollMs: 1000,
       })
       await expect(coord.startUnmanaged("com.a", {streamUrl: "rtmp://x"})).rejects.toThrow("BLE down")
+      // The glasses answered, so there is no publisher left to stop.
+      expect(stopStream).not.toHaveBeenCalled()
       // Should be able to start another stream after the failure.
       await coord.startUnmanaged("com.a", {streamUrl: "rtmp://y"})
       expect(startStream).toHaveBeenCalledTimes(2)
+    })
+
+    test("a start that times out stops the publisher the glasses may still be retrying", async () => {
+      const timeout = Object.assign(new Error("start stream timed out waiting for glasses response."), {
+        code: "request_timeout",
+      })
+      startStream.mockRejectedValueOnce(timeout)
+      const coord = new PhoneStreamCoordinator({
+        hlsReadinessInitialDelayMs: 5,
+        hlsReadinessPollMs: 5,
+        cloudflareStatusPollMs: 1000,
+      })
+      await expect(coord.startUnmanaged("com.a", {streamUrl: "srt://x:1?passphrase=p"})).rejects.toBe(timeout)
+      expect(stopStream).toHaveBeenCalledTimes(1)
+      expect(coord.getDiagnosticSnapshot().active).toBe(false)
+      await coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})
+      expect(startStream).toHaveBeenCalledTimes(2)
+    })
+
+    test("a failed stop after a start timeout is retried before the next start", async () => {
+      const timeout = Object.assign(new Error("start stream timed out waiting for glasses response."), {
+        code: "request_timeout",
+      })
+      startStream.mockRejectedValueOnce(timeout)
+      stopStream.mockRejectedValueOnce(new Error("stop stream timed out"))
+      const coord = new PhoneStreamCoordinator({
+        hlsReadinessInitialDelayMs: 5,
+        hlsReadinessPollMs: 5,
+        cloudflareStatusPollMs: 1000,
+      })
+      await expect(coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})).rejects.toBe(timeout)
+      expect(coord.getDiagnosticSnapshot().pendingBleStop).not.toBeNull()
+
+      const order: string[] = []
+      stopStream.mockImplementationOnce(async () => {
+        order.push("stop")
+      })
+      startStream.mockImplementationOnce(async (request) => {
+        order.push("start")
+        return streamStatusFor(request)
+      })
+      await coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})
+      expect(order).toEqual(["stop", "start"])
+    })
+
+    test("a start that times out with the link down stops the publisher on reconnect", async () => {
+      const link = fakeLink()
+      const timeout = Object.assign(new Error("start stream timed out waiting for glasses response."), {
+        code: "request_timeout",
+      })
+      startStream.mockImplementationOnce(async () => {
+        link.set(false)
+        throw timeout
+      })
+      const coord = new PhoneStreamCoordinator(
+        {hlsReadinessInitialDelayMs: 5, hlsReadinessPollMs: 5, cloudflareStatusPollMs: 1000},
+        {linkSource: link.source},
+      )
+      await expect(coord.startUnmanaged("com.a", {streamUrl: "srt://x:1"})).rejects.toBe(timeout)
+      expect(stopStream).not.toHaveBeenCalled()
+      link.set(true)
+      await settle()
+      expect(stopStream).toHaveBeenCalledTimes(1)
+      expect(link.listenerCount()).toBe(0)
     })
   })
 
@@ -595,7 +653,7 @@ describe("PhoneStreamCoordinator", () => {
               stop: async () => {},
               cancel() {},
               owns: () => false,
-              handleGlassesStatus() {},
+              handleGlassesStatus: () => false,
             }
           },
         },
@@ -687,6 +745,21 @@ describe("PhoneStreamCoordinator", () => {
       expect(arg.audio).toEqual({bitrate: 64_000})
       expect("keepAlive" in arg).toBe(false)
       expect("keepAliveIntervalSeconds" in arg).toBe(false)
+    })
+
+    test("a managed start that times out stops the glasses publisher", async () => {
+      const timeout = Object.assign(new Error("start stream timed out waiting for glasses response."), {
+        code: "request_timeout",
+      })
+      startStream.mockRejectedValueOnce(timeout)
+      const coord = new PhoneStreamCoordinator({
+        hlsReadinessInitialDelayMs: 5,
+        hlsReadinessPollMs: 5,
+        cloudflareStatusPollMs: 1000,
+      })
+      await expect(coord.startManaged("com.a", {})).rejects.toBe(timeout)
+      expect(stopStream).toHaveBeenCalledTimes(1)
+      expect(coord.getDiagnosticSnapshot().active).toBe(false)
     })
 
     test("startManaged forwards captureAudio=false onto the BLE start_stream payload", async () => {
@@ -1031,43 +1104,6 @@ describe("PhoneStreamCoordinator", () => {
 })
 
 describe("managed relay ownership", () => {
-  test("failed hotspot startup retains its error and recovers cleanup across a BLE reconnect", async () => {
-    const link = fakeLink()
-    const coord = new PhoneStreamCoordinator({}, {linkSource: link.source})
-    const startupError = new Error("hotspot enable timed out")
-    relayHotspot.mockRejectedValueOnce(startupError)
-    relayHotspot.mockRejectedValueOnce(new Error("hotspot disable timed out"))
-    const setHotspotState = mock(async () => ({state: "disabled"}))
-    bluetoothSdk.setHotspotState = setHotspotState
-    const preparesBefore = relayPrepare.mock.calls.length
-    try {
-      await expect(coord.startManaged("com.a", {ingest: "whip"})).rejects.toBe(startupError)
-      expect(relayPrepare.mock.calls.length).toBe(preparesBefore)
-      expect(coord.getDiagnosticSnapshot()).toMatchObject({active: true, stopping: true, playbackReady: false})
-      expect(link.listenerCount()).toBe(1)
-      await expect(coord.startManaged("com.b", {ingest: "whip"})).rejects.toThrow("cleanup has not completed")
-      relayHotspot.mockRejectedValueOnce(new Error("hotspot disable still timed out"))
-      await expect(coord.stop("com.a")).rejects.toThrow("hotspot disable still timed out")
-      expect(coord.getDiagnosticSnapshot().subscribers).toEqual([])
-
-      link.set(false)
-      await settle()
-      expect(coord.getDiagnosticSnapshot()).toMatchObject({active: false, pendingBleStop: expect.any(String)})
-      expect(stopStream).not.toHaveBeenCalled()
-      link.set(true)
-      await settle()
-      expect(stopStream).toHaveBeenCalledTimes(1)
-      expect(setHotspotState).toHaveBeenCalledWith(false)
-      expect(coord.getDiagnosticSnapshot()).toEqual({active: false, pendingBleStop: null})
-      expect(link.listenerCount()).toBe(0)
-
-      await coord.startManaged("com.b", {ingest: "whip"})
-      expect(coord.getDiagnosticSnapshot()).toMatchObject({active: true, stopping: false, playbackReady: true})
-    } finally {
-      await coord.stop("com.a")
-      await coord.stop("com.b")
-    }
-  })
 
   test("a failed start returns without waiting for remote cleanup and releases the transition lock", async () => {
     const coord = new PhoneStreamCoordinator()
@@ -1079,7 +1115,7 @@ describe("managed relay ownership", () => {
         }),
     )
     const startupError = new Error("hotspot enable timed out")
-    relayHotspot.mockRejectedValueOnce(startupError)
+    relayHoldWifi.mockRejectedValueOnce(startupError)
     try {
       await expect(coord.startManaged("com.a", {ingest: "whip"})).rejects.toBe(startupError)
       expect(coord.getDiagnosticSnapshot().active).toBe(false)
@@ -1198,21 +1234,23 @@ describe("managed relay ownership", () => {
     expect(teardownManagedStream).toHaveBeenCalledWith("no-whip")
   })
 
-  test("stop without BLE releases phone resources and disables the hotspot when BLE returns", async () => {
+  test("stop without BLE releases phone resources and stops the glasses stream when BLE returns", async () => {
     const link = fakeLink()
-    const setHotspotState = mock(async () => ({state: "disabled"}))
-    bluetoothSdk.setHotspotState = setHotspotState
     const coord = new PhoneStreamCoordinator({}, {linkSource: link.source})
+    const releasesBefore = relayRelease.mock.calls.length
     await coord.startManaged("com.a", {ingest: "whip"})
     link.set(false)
     await coord.stop("com.a")
     expect(stopStream).not.toHaveBeenCalled()
+    // The Wi-Fi hold goes back to the service at once; it turns the AP off when nobody holds it.
+    expect(relayRelease.mock.calls.length).toBe(releasesBefore + 1)
     link.set(true)
     await settle()
     expect(stopStream).toHaveBeenCalledTimes(1)
-    expect(setHotspotState).toHaveBeenCalledWith(false)
     expect(link.listenerCount()).toBe(0)
   })
+
+
 })
 
 describe("relay stop while playback is warming up", () => {
@@ -1275,4 +1313,271 @@ test("automatic timeout reports native cleanup failure and keeps its owner until
   expect(coord.getDiagnosticSnapshot().active).toBe(true)
   await coord.stop("com.a")
   expect(coord.getDiagnosticSnapshot().active).toBe(false)
+})
+
+describe("glasses status in WHIP relay mode", () => {
+  test("the live attempt's glasses status reaches miniapps under the managed streamId", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const updates: Array<{source: string; status: string; streamId: string; data?: Record<string, unknown>}> = []
+    coord.setStatusSubscriber((_pkg, update) => updates.push(update))
+    const {streamId} = await coord.startManaged("com.a", {ingest: "whip"})
+    try {
+      coord.handleGlassesStatus({
+        type: "stream_status",
+        kind: "reconnect",
+        status: "reconnecting",
+        streamId: `${streamId}-relay-1`,
+        attempt: 1,
+        maxAttempts: 5,
+      } as never)
+      // A late status from an attempt that is not live stays internal.
+      coord.handleGlassesStatus({
+        type: "stream_status",
+        kind: "lifecycle",
+        status: "streaming",
+        streamId: `${streamId}-relay-0`,
+      } as never)
+
+      const glasses = updates.filter((u) => u.source === "glasses")
+      expect(glasses).toHaveLength(1)
+      expect(glasses[0]).toMatchObject({
+        streamId,
+        status: "reconnecting",
+        data: {streamId, kind: "reconnect", attempt: 1, maxAttempts: 5},
+      })
+    } finally {
+      await coord.stop("com.a")
+    }
+  })
+
+  test("a glasses stop is reported as the relay reconnecting, not as the stream stopping", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const updates: Array<{source: string; status: string}> = []
+    coord.setStatusSubscriber((_pkg, update) => updates.push(update))
+    const {streamId} = await coord.startManaged("com.a", {ingest: "whip"})
+    try {
+      coord.handleGlassesStatus({
+        type: "stream_status",
+        kind: "lifecycle",
+        status: "stopped",
+        streamId: `${streamId}-relay-1`,
+      } as never)
+      await settle()
+      expect(updates.some((u) => u.source === "glasses" && u.status === "stopped")).toBe(false)
+      expect(updates).toContainEqual(expect.objectContaining({source: "coordinator", status: "reconnecting"}))
+    } finally {
+      await coord.stop("com.a")
+    }
+  })
+})
+
+describe("relay preview source", () => {
+  const stubRelay = () => ({
+    start: async () => undefined,
+    stop: async () => {},
+    cancel() {},
+    owns: () => false,
+    handleGlassesStatus: () => false,
+  })
+
+  test("the package that provisioned a WHIP stream owns its relay preview", async () => {
+    const coord = new PhoneStreamCoordinator()
+    try {
+      expect(coord.relayPreviewSource()).toBeNull()
+      await coord.startManaged("com.call", {ingest: "whip"})
+      const streamId = coord.getDiagnosticSnapshot().streamId as string
+      expect(coord.relayPreviewSource()).toEqual({ownerPackage: "com.call", instanceId: `relay-${streamId}`})
+      expect(coord.getDiagnosticSnapshot()).toMatchObject({previewOwner: "com.call", relayPreview: true})
+    } finally {
+      await coord.stop("com.call")
+    }
+  })
+
+  test("a package that joins the stream never becomes the owner", async () => {
+    const coord = new PhoneStreamCoordinator()
+    try {
+      await coord.startManaged("com.call", {ingest: "whip"})
+      const before = coord.relayPreviewSource()
+      await coord.startManaged("com.other", {ingest: "whip"})
+      expect(coord.relayPreviewSource()).toEqual(before)
+      expect(coord.relayPreviewSource()?.ownerPackage).toBe("com.call")
+    } finally {
+      await coord.stop("com.call")
+      await coord.stop("com.other")
+    }
+  })
+
+  test("a stream the phone does not relay has no preview source", async () => {
+    const coord = new PhoneStreamCoordinator({hlsReadinessInitialDelayMs: 1, hlsReadinessPollMs: 5})
+    const released: string[] = []
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    await coord.startManaged("com.call", {ingest: "srt"})
+    expect(coord.relayPreviewSource()).toBeNull()
+    expect(coord.getDiagnosticSnapshot()).toMatchObject({relayPreview: false})
+    await coord.stop("com.call")
+    expect(released).toEqual([])
+  })
+
+  test("encoded passthrough has no preview source: the phone holds no decoded frame", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const released: string[] = []
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    await coord.startManaged("com.call", {ingest: "whip", videoPassthrough: true})
+    expect(coord.relayPreviewSource()).toBeNull()
+    await coord.stop("com.call")
+    expect(released).toEqual([])
+  })
+
+  test("the owner unsubscribing ends the source even while the stream lives on for another package", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const released: string[] = []
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    try {
+      await coord.startManaged("com.call", {ingest: "whip"})
+      const instanceId = coord.relayPreviewSource()!.instanceId
+      await coord.startManaged("com.other", {ingest: "whip"})
+      await coord.stop("com.call")
+      expect(released).toEqual([instanceId])
+      expect(coord.relayPreviewSource()).toBeNull()
+      expect(coord.getDiagnosticSnapshot()).toMatchObject({
+        active: true,
+        subscribers: ["com.other"],
+        previewOwner: null,
+      })
+      // Neither the remaining subscriber nor the returning provisioner inherits the picture.
+      await coord.startManaged("com.call", {ingest: "whip"})
+      expect(coord.relayPreviewSource()).toBeNull()
+    } finally {
+      await coord.stop("com.call")
+      await coord.stop("com.other")
+    }
+    expect(released).toHaveLength(1)
+  })
+
+  test("a joiner leaving does not end the owner's source", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const released: string[] = []
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    try {
+      await coord.startManaged("com.call", {ingest: "whip"})
+      await coord.startManaged("com.other", {ingest: "whip"})
+      await coord.stop("com.other")
+      expect(released).toEqual([])
+      expect(coord.relayPreviewSource()?.ownerPackage).toBe("com.call")
+    } finally {
+      await coord.stop("com.call")
+    }
+  })
+
+  test("teardown ends the source exactly once, and the next stream gets a new id", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const released: string[] = []
+    const unsubscribe = coord.onRelayPreviewReleased((id) => released.push(id))
+    await coord.startManaged("com.call", {ingest: "whip"})
+    const first = coord.relayPreviewSource()!.instanceId
+    await coord.stop("com.call")
+    expect(released).toEqual([first])
+    expect(coord.relayPreviewSource()).toBeNull()
+
+    await coord.startManaged("com.call", {ingest: "whip"})
+    const second = coord.relayPreviewSource()!.instanceId
+    expect(second).not.toBe(first)
+    unsubscribe()
+    await coord.stop("com.call")
+    expect(released).toEqual([first])
+  })
+
+  test("a relay retry keeps the source, because the managed stream id outlives its attempts", async () => {
+    let relayStatus!: (status: string, reason: string) => void
+    const coord = new PhoneStreamCoordinator(
+      {cloudflareStartupPollInitialMs: 5, cloudflareStatusPollMs: 5},
+      {
+        relayFactory: (_options, status) => {
+          relayStatus = status
+          return {
+            ...stubRelay(),
+            start: async () => {
+              status("connected", "Phone publisher connected")
+              return undefined
+            },
+          }
+        },
+      },
+    )
+    const released: string[] = []
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    try {
+      await coord.startManaged("com.call", {ingest: "whip"})
+      const before = coord.relayPreviewSource()
+      relayStatus("reconnecting", "Reconnecting to the glasses")
+      expect(coord.relayPreviewSource()).toEqual(before)
+      relayStatus("reconnected", "Phone publisher connected")
+      expect(coord.relayPreviewSource()).toEqual(before)
+      expect(released).toEqual([])
+    } finally {
+      await coord.stop("com.call")
+    }
+  })
+
+  test("a relay that fails for good ends the source", async () => {
+    let relayFailure!: (error: Error) => void
+    const coord = new PhoneStreamCoordinator(
+      {cloudflareStartupPollInitialMs: 5, cloudflareStatusPollMs: 5},
+      {
+        relayFactory: (_options, status, failure) => {
+          relayFailure = failure
+          return {
+            ...stubRelay(),
+            start: async () => {
+              status("connected", "Phone publisher connected")
+              return undefined
+            },
+          }
+        },
+      },
+    )
+    const released: string[] = []
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    await coord.startManaged("com.call", {ingest: "whip"})
+    const instanceId = coord.relayPreviewSource()!.instanceId
+    relayFailure(new Error("Glasses hotspot connection was lost"))
+    await settle()
+    expect(released).toEqual([instanceId])
+    expect(coord.relayPreviewSource()).toBeNull()
+    expect(coord.getDiagnosticSnapshot().active).toBe(false)
+  })
+
+  test("a stream that fails to start was never a usable source and is released", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const released: string[] = []
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    relayHoldWifi.mockRejectedValueOnce(new Error("hotspot enable timed out"))
+    await expect(coord.startManaged("com.call", {ingest: "whip"})).rejects.toThrow("hotspot enable timed out")
+    expect(coord.relayPreviewSource()).toBeNull()
+    expect(released).toHaveLength(1)
+    await coord.stop("com.call")
+  })
+
+  test("a stream whose cleanup is still pending is not a source", async () => {
+    const coord = new PhoneStreamCoordinator()
+    relayPrepare.mockRejectedValueOnce(new Error("prepare failed"))
+    relayStop.mockRejectedValueOnce(new Error("native still draining"))
+    await expect(coord.startManaged("com.call", {ingest: "whip"})).rejects.toThrow("prepare failed")
+    expect(coord.getDiagnosticSnapshot()).toMatchObject({active: true, stopping: true, relayPreview: false})
+    expect(coord.relayPreviewSource()).toBeNull()
+    await coord.stop("com.call")
+  })
+
+  test("a throwing release observer cannot break teardown or starve the next observer", async () => {
+    const coord = new PhoneStreamCoordinator()
+    const released: string[] = []
+    coord.onRelayPreviewReleased(() => {
+      throw new Error("observer")
+    })
+    coord.onRelayPreviewReleased((id) => released.push(id))
+    await coord.startManaged("com.call", {ingest: "whip"})
+    await coord.stop("com.call")
+    expect(released).toHaveLength(1)
+    expect(coord.getDiagnosticSnapshot().active).toBe(false)
+  })
 })

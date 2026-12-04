@@ -10,6 +10,7 @@ import {candidateAssets, fingerprintMobile, MOBILE_INPUT_PATHS, MOBILE_PR_PATHS,
 const input = {tree: "mobile tree", env: {EXPO_PUBLIC_BUILD_ENV: "dev"}, tools: {node: "20", java: "17"}}
 test("configuration-only packaging inputs do not invalidate compiled APK reuse", () => {
   const a = fingerprintMobile(input)
+  assert.notEqual(a, fingerprintMobile({...input, env: {...input.env, MENTRA_NIMO_DIAGNOSTIC: "true"}}))
   assert.equal(
     a,
     fingerprintMobile({
@@ -43,11 +44,31 @@ test("staging-targeted PR binaries are compiled separately and never reuse a dev
   // Every workflow step after environment setup, including the fingerprint, sees the pinned backend.
   for (const name of ["mentra-app-android-build.yml", "mentra-app-ios-build.yml"]) {
     const workflow = readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")
-    const selection = workflow.indexOf('case "$GITHUB_BASE_REF" in\n              staging) CLOUD_ENV="staging" ;;\n              *) CLOUD_ENV="dev" ;;')
-    assert.ok(selection > 0 && workflow.lastIndexOf('if [ "${{ github.event_name }}" = "pull_request" ]; then', selection) > workflow.indexOf("- name: Setup environment"))
+    const selection = workflow.indexOf('case "${MENTRA_PR_BASE_REF:-$GITHUB_BASE_REF}" in\n              staging) CLOUD_ENV="staging" ;;\n              *) CLOUD_ENV="dev" ;;')
+    assert.ok(selection > 0 && workflow.lastIndexOf('if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.routine_pr }}" != "" ]; then', selection) > workflow.indexOf("- name: Setup environment"))
     assert.match(workflow, /case "\$\{\{ github\.ref_name \}\}" in\n\s+main\) CLOUD_ENV="prod" ;;\n\s+\*\) CLOUD_ENV="dev" ;;/)
     assert.ok(workflow.indexOf('echo "EXPO_PUBLIC_BUILD_ENV=$CLOUD_ENV"') < workflow.indexOf("node .github/scripts/pr-mobile-build.mjs"))
     assert.doesNotMatch(workflow, /\$\{\{ github\.(base_ref|event\.pull_request\.base\.ref) \}\}/)
+  }
+})
+
+test("workflow backend selection uses authenticated PR-base overrides for explicit dispatch", () => {
+  for (const name of ["mentra-app-android-build.yml", "mentra-app-ios-build.yml"]) {
+    const workflow = readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")
+    const start = workflow.indexOf('if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.routine_pr }}" != "" ]; then', workflow.indexOf("- name: Setup environment"))
+    const end = workflow.indexOf('case "$CLOUD_ENV" in', start)
+    assert.ok(start > 0 && end > start)
+    const selectedBackend = ({event, routinePr = "", baseRef = "", override = "", ref = "dev"}) => {
+      const selection = workflow.slice(start, end).replaceAll("${{ github.event_name }}", event)
+        .replaceAll("${{ inputs.routine_pr }}", routinePr).replaceAll("${{ github.ref_name }}", ref)
+      return execFileSync("bash", ["-eu", "-c", selection + '\nprintf "%s" "$CLOUD_ENV"'],
+        {encoding: "utf8", env: {...process.env, GITHUB_BASE_REF: baseRef, MENTRA_PR_BASE_REF: override}})
+    }
+    assert.equal(selectedBackend({event: "workflow_dispatch", routinePr: "42", override: "staging", baseRef: "dev", ref: "dev"}), "staging", name)
+    assert.equal(selectedBackend({event: "workflow_dispatch", routinePr: "42", override: "dev", baseRef: "staging", ref: "main"}), "dev", name)
+    assert.equal(selectedBackend({event: "pull_request", baseRef: "staging", ref: "feature"}), "staging", name)
+    assert.equal(selectedBackend({event: "workflow_dispatch", ref: "main"}), "prod", name)
+    assert.equal(selectedBackend({event: "push", ref: "dev"}), "dev", name)
   }
 })
 
@@ -110,19 +131,22 @@ test("reuse requires exact fingerprint and checksum metadata, newest first", () 
         {...asset, id: 2},
         {...asset, id: 3, label: "old"},
         {...asset, id: 4, name: "asg-pr-123-abcdef0.apk"},
+        // A publication's receipt-named APK, and still the older mobile-pr-* copies until they age out.
+        {...asset, id: 5, name: `mentra-android-pr-123-${"c".repeat(40)}-9-1.apk`},
+        {...asset, id: 6, name: `mentra-android-nimo-diagnostic-pr-123-${"c".repeat(40)}-9-1.apk`},
       ],
       fp,
     ).map((a) => a.id),
-    [2, 1],
+    [5, 2, 1],
   )
 })
 
 test("Android triggers are covered by ASG, and PR binaries are not duplicated as Actions artifacts", () => {
   const android = readFileSync(new URL("../workflows/mentra-app-android-build.yml", import.meta.url), "utf8")
   const asg = readFileSync(new URL("../workflows/mentra-asg-client-build.yml", import.meta.url), "utf8")
-  const paths = (s) => s.split("    paths:\n")[1].split("\n  push:")[0]
+  const paths = (s) => s.split("    paths:\n")[1].split("\n  workflow_dispatch:")[0]
   assert.equal(paths(android), paths(asg))
-  assert.match(android, /Upload Release APK \(artifact\)\n        if: github.event_name != 'pull_request'/)
+  assert.match(android, /Upload Release APK \(artifact\)\n        if: \(github.event_name != 'pull_request' && inputs.routine_pr == ''\)/)
   assert.match(android, /Package this PR's configuration and sign/)
   assert.match(android, /notify-pr-builds:[\s\S]*needs: build/)
 })
@@ -169,7 +193,7 @@ test("iOS and Android never select each other's binaries, and all producer trigg
   const paths = (name) =>
     readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")
       .split("    paths:\n")[1]
-      .split("\n  push:")[0]
+      .split("\n  workflow_dispatch:")[0]
       .trim()
   assert.equal(paths("mentra-app-ios-build.yml"), paths("mentra-app-android-build.yml"))
   assert.equal(paths("mentra-asg-client-build.yml"), paths("mentra-app-android-build.yml"))
@@ -178,7 +202,7 @@ test("iOS and Android never select each other's binaries, and all producer trigg
 test("every producer trigger path is a shared mobile PR path, and every shared path triggers each producer", () => {
   for (const name of ["mentra-app-android-build.yml", "mentra-app-ios-build.yml", "mentra-asg-client-build.yml"]) {
     const block = readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")
-      .split("\n  pull_request:\n")[1].split("\n  push:")[0].split("    paths:\n")[1].split("\n")
+      .split("\n  pull_request:\n")[1].split("\n  workflow_dispatch:")[0].split("    paths:\n")[1].split("\n")
     // Keep the existing shape: the block is only quoted path entries.
     const triggers = block.map(line => /^      - "([^"]+)"$/.exec(line)?.[1])
     assert.ok(triggers.every(Boolean), `${name} has an unexpected trigger line`)
@@ -190,17 +214,12 @@ test("every producer trigger path is a shared mobile PR path, and every shared p
     assert.ok(MOBILE_PR_PATHS.includes(path))
 })
 
-test("standalone push compile checks use the app input boundary while coordinated releases still deploy every dev/staging push", () => {
-  for (const name of ["mentra-app-android-build.yml", "mentra-app-ios-build.yml", "mentra-asg-client-build.yml"]) {
+test("no mobile or release workflow runs on a branch push: the monorepo builds and releases", () => {
+  for (const name of ["mentra-app-android-build.yml", "mentra-app-ios-build.yml", "mentra-asg-client-build.yml", "coordinated-release.yml"]) {
     const workflow = readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")
-    const push = workflow.split("\n  push:\n")[1].split("\n  workflow_dispatch:")[0]
-    const triggers = push.split("    paths:\n")[1].split("\n").map(line => /^      - "([^"]+)"$/.exec(line)?.[1])
-    assert.deepEqual(triggers, MOBILE_PR_PATHS)
+    assert.doesNotMatch(workflow, /^  push:$/m, name)
   }
   const release = readFileSync(new URL("../workflows/coordinated-release.yml", import.meta.url), "utf8")
-  const push = release.split("\n  push:\n")[1].split("\n  workflow_dispatch:")[0]
-  assert.match(push, /branches: \[dev, staging\]/)
-  assert.doesNotMatch(push, /paths:/)
   assert.match(release, /uses: \.\/\.github\/workflows\/reusable-coordinated-cloud-v2\.yml/)
 })
 
@@ -237,7 +256,7 @@ test("iOS selection skips corrupt candidates, verifies signature/provenance and 
         github,
         context: {repo: {owner: "o", repo: "r"}},
         platform: "ios",
-        env: {MENTRA_PR_MOBILE_FINGERPRINT: fp},
+        env: {MENTRA_MOBILE_FINGERPRINT: fp},
         readIndex: async () => {
           if (unavailableIndex) throw Object.assign(new Error("temporary outage"), {code: "ETIMEDOUT"})
           return {assets: []}
@@ -271,7 +290,7 @@ function selectionWithoutCandidates(readIndex) {
       },
       context: {repo: {owner: "o", repo: "r"}},
       platform: "ios",
-      env: {MENTRA_PR_MOBILE_FINGERPRINT: "a".repeat(64)},
+      env: {MENTRA_MOBILE_FINGERPRINT: "a".repeat(64)},
       readIndex,
       core: {
         setOutput: (key, value) => (outputs[key] = value),
@@ -319,4 +338,12 @@ test("reuse index authentication, configuration and malformed-data failures rema
     assert.equal(outputs.reused, undefined)
     assert.deepEqual(warnings, [])
   }
+})
+
+test("every workflow and script names the fingerprint variable pr-mobile-build.mjs exports", () => {
+  const exported = readFileSync(new URL("./pr-mobile-build.mjs", import.meta.url), "utf8").match(/(MENTRA_\w*MOBILE_FINGERPRINT)=/)[1]
+  // The MentraOS tree, and in the monorepo the root workflows that call it too.
+  const trees = ["../..", "../../../../.github"].map((tree) => path.resolve(import.meta.dirname, tree))
+  const names = execFileSync("git", ["grep", "-ohE", "MENTRA_[A-Z_]*MOBILE_FINGERPRINT", "--", ...trees], {encoding: "utf8"})
+  assert.deepEqual([...new Set(names.trim().split("\n"))], [exported])
 })

@@ -23,6 +23,30 @@ data class SwipeEvent(
     val timestamp: Long? get() = longValue(values, "timestamp")
 }
 
+/**
+ * A message to the glasses that didn't get through: no ACK after its retries (`no_ack`), no
+ * version_info answer to request_version (`no_version_info`), or no BLE link to write it on
+ * (`not_written`). `mId` is absent when the message carried none.
+ */
+data class MessageDeliveryFailedEvent(
+    val commandType: String,
+    val reason: String,
+    val messageId: Long?,
+) {
+    constructor(values: Map<String, Any>) : this(
+        commandType = values["commandType"] as? String ?: "unknown",
+        reason = values["reason"] as? String ?: "unknown",
+        messageId = (values["mId"] as? Number)?.toLong(),
+    )
+
+    val values: Map<String, Any>
+        get() = buildMap {
+            put("commandType", commandType)
+            put("reason", reason)
+            messageId?.let { put("mId", it) }
+        }
+}
+
 data class BatteryStatusEvent(
     val level: Int?,
     val charging: Boolean?,
@@ -106,6 +130,21 @@ data class OtaStatusEvent(
     }
 }
 
+/** Mentra Live stored a BES crash incident; [values] is the glasses message with JSON nulls omitted. */
+data class BesCrashDetectedEvent(
+    val values: Map<String, Any>,
+) {
+    val incidentKey: String get() = stringValue(values, "incidentKey").orEmpty()
+    val reason: String get() = stringValue(values, "reason").orEmpty()
+    val state: String get() = stringValue(values, "state").orEmpty()
+    val reportId: String? get() = stringValue(values, "reportId")?.takeIf { it.isNotEmpty() }
+    @Suppress("UNCHECKED_CAST")
+    val summary: Map<String, Any> get() = values["summary"] as? Map<String, Any> ?: emptyMap()
+
+    /** Event body for JavaScript; `reportId` is null rather than absent before a report exists. */
+    fun toEventMap(): Map<String, Any?> = values + ("reportId" to reportId)
+}
+
 data class OtaQueryResult(
     val values: Map<String, Any>,
 ) {
@@ -167,9 +206,10 @@ interface MentraBluetoothSdkListener {
     fun onMediaUpload(event: MediaUploadEvent) {}
     fun onRgbLedControlResponse(event: RgbLedControlResponseEvent) {}
     fun onStreamStatus(event: StreamStatusEvent) {}
-    fun onKeepAliveAck(event: KeepAliveAckEvent) {}
+    fun onMessageDeliveryFailed(event: MessageDeliveryFailedEvent) {}
     fun onOtaStartAck(event: OtaStartAckEvent) {}
     fun onOtaStatus(event: OtaStatusEvent) {}
+    fun onBesCrashDetected(event: BesCrashDetectedEvent) {}
     fun onSettingsAck(event: SettingsAckEvent) {}
     fun onVersionInfo(event: VersionInfoResult) {}
     fun onMicPcm(event: MicPcmEvent) {}

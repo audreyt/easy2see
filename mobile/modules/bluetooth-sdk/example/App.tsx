@@ -1,7 +1,10 @@
 import BluetoothSdk, {DeviceModels} from "@mentra/bluetooth-sdk"
 import type {
+  GlassesAudioSetupState,
+  MentraLivePairingState,
+  PairFailureEvent,
   PhotoCaptureMetadata,
-  PhotoRequestParams,
+  PhotoUploadParams,
   PhotoSize,
   PhotoStatusEvent,
 } from "@mentra/bluetooth-sdk"
@@ -63,17 +66,18 @@ export default function App() {
   const [aeDivisor, setAeDivisor] = useState<3 | 5>(3)
   const [isoCap, setIsoCap] = useState(800)
   const [capturing, setCapturing] = useState(false)
-  const [presendThumbnail, setPresendThumbnail] = useState(false)
-  const [thumbnail, setThumbnail] = useState<{uri: string; bytes: number} | null>(null)
   const [lastCapture, setLastCapture] = useState<CaptureResult | null>(null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [pairingState, setPairingState] = useState<MentraLivePairingState>({state: "normal"})
+  const [audioSetup, setAudioSetup] = useState<GlassesAudioSetupState>({state: "idle"})
+  const [pairNotice, setPairNotice] = useState<string | null>(null)
   const receiverStarted = useRef(false)
   const uploadUrlRef = useRef<string | null>(null)
   const pendingRequestId = useRef<string | null>(null)
   const metadataRef = useRef<PhotoCaptureMetadata | undefined>(undefined)
   const uploadedUriRef = useRef<string | null>(null)
 
-  const scanFields = useCallback((): Partial<PhotoRequestParams> => {
+  const scanFields = useCallback((): Partial<PhotoUploadParams> => {
     if (!scanMode) {
       return {size: "medium", compress: "none", sound: true, zsl, mfnr}
     }
@@ -87,12 +91,36 @@ export default function App() {
   }, [scanMode, aeDivisor, isoCap, zsl, mfnr])
 
   useEffect(() => {
+    let cancelled = false
+    void BluetoothSdk.getGlassesStatus()
+      .then(status => {
+        if (cancelled) return
+        if (status.pairingState) setPairingState(status.pairingState)
+        if (status.audioSetup) setAudioSetup(status.audioSetup)
+      })
+      .catch(() => {})
+    const pairingSub = BluetoothSdk.addListener("pairing_state_changed", event => {
+      setPairingState(event.state)
+    })
+    // The SDK decides when audio needs the user; the app only renders the Settings step.
+    const audioSub = BluetoothSdk.addListener("audio_setup_changed", event => {
+      setAudioSetup(event.state)
+    })
+    const failureSub = BluetoothSdk.addListener("pair_failure", (event: PairFailureEvent) => {
+      setPairNotice(pairFailureMessage(event))
+    })
+    return () => {
+      cancelled = true
+      pairingSub.remove()
+      audioSub.remove()
+      failureSub.remove()
+    }
+  }, [])
+
+  useEffect(() => {
     const statusSub = BluetoothSdk.addListener("photo_status", (event: PhotoStatusEvent) => {
       if (pendingRequestId.current && event.requestId === pendingRequestId.current) {
         setStatusMessage(event.status)
-        if (event.status === "thumbnail_received" && event.thumbnailUrl) {
-          setThumbnail({uri: event.thumbnailUrl, bytes: event.fileSizeBytes ?? 0})
-        }
         if (event.captureMetadata) {
           metadataRef.current = event.captureMetadata
         }
@@ -179,7 +207,6 @@ export default function App() {
   const handleTakePhoto = async () => {
     if (pendingRequestId.current) return
     setCapturing(true)
-    setThumbnail(null)
     setLastCapture(null)
     setStatusMessage("starting")
     metadataRef.current = undefined
@@ -189,11 +216,10 @@ export default function App() {
     try {
       const webhookUrl = await ensureReceiver()
       const fields = scanFields()
-      const response = await BluetoothSdk.requestPhoto({
+      const response = await BluetoothSdk.uploadPhoto({
         requestId,
         webhookUrl,
         authToken: null,
-        presend_thumbnail: presendThumbnail,
         ...fields,
         size: fields.size ?? "medium",
         compress: fields.compress ?? "none",
@@ -239,6 +265,9 @@ export default function App() {
       <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
         {tab === "connection" ? (
           <Group name="Connection">
+            <Text style={styles.hint}>{pairingStatusLabel(pairingState)}</Text>
+            <Text style={styles.hint}>{audioSetupLabel(audioSetup)}</Text>
+            {pairNotice ? <Text style={styles.status}>{pairNotice}</Text> : null}
             <Button
               title="Scan and connect Mentra Live"
               onPress={async () => {
@@ -248,6 +277,23 @@ export default function App() {
                 }
               }}
             />
+            {pairingState.state === "pairing_rejected" ? (
+              <View style={styles.buttonSpacing}>
+                <Button
+                  title="Pair Again"
+                  onPress={async () => {
+                    setPairNotice(null)
+                    try {
+                      const devices = await BluetoothSdk.scan(DeviceModels.MentraLive)
+                      const target = devices.find(device => device.pairingMode) ?? devices[0]
+                      if (target) await BluetoothSdk.connect(target)
+                    } catch (err) {
+                      setPairNotice(err instanceof Error ? err.message : "Pairing failed")
+                    }
+                  }}
+                />
+              </View>
+            ) : null}
             <Button title="Disconnect" onPress={() => BluetoothSdk.disconnect()} />
           </Group>
         ) : (
@@ -264,21 +310,6 @@ export default function App() {
               ))}
             </Group>
             <Group name="Scan Mode capture">
-              <View style={styles.row}>
-                <View style={styles.labelBlock}>
-                  <Text style={styles.label}>Presend thumbnail</Text>
-                  <Text style={styles.hintInline}>500px long edge, JPEG quality 50, then the full photo.</Text>
-                </View>
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityLabel="Presend thumbnail"
-                  accessibilityState={{checked: presendThumbnail, disabled: capturing}}
-                  disabled={capturing}
-                  hitSlop={12}
-                  onPress={() => setPresendThumbnail(value => !value)}>
-                  <Text style={{fontSize: 28}}>{presendThumbnail ? "☑" : "☐"}</Text>
-                </Pressable>
-              </View>
               <View style={styles.row}>
                 <View style={styles.labelBlock}>
                   <Text style={styles.label}>ZSL</Text>
@@ -306,7 +337,7 @@ export default function App() {
                 <>
                   <Text style={styles.hint}>
                     Preset: max, AE÷{aeDivisor}, ISO cap {isoCap}, compress none, sound off. Sends granular
-                    requestPhoto fields only (never scanMode:true).
+                    uploadPhoto fields only (never scanMode:true).
                   </Text>
                   <View style={styles.row}>
                     <Text style={styles.label}>AE divisor</Text>
@@ -338,12 +369,6 @@ export default function App() {
               </View>
               {statusMessage ? <Text style={styles.status}>Status: {statusMessage}</Text> : null}
             </Group>
-            {thumbnail ? (
-              <Group name="Thumbnail">
-                <Image source={{uri: thumbnail.uri}} style={styles.preview} resizeMode="contain" />
-                <Text style={styles.meta}>{(thumbnail.bytes / 1024).toFixed(1)} KB</Text>
-              </Group>
-            ) : null}
             {lastCapture?.fileUri ? (
               <Group name="Last capture">
                 <Image source={{uri: lastCapture.fileUri}} style={styles.preview} resizeMode="contain" />
@@ -361,6 +386,37 @@ export default function App() {
       </ScrollView>
     </SafeAreaView>
   )
+}
+
+function pairingStatusLabel(state: MentraLivePairingState): string {
+  if (state.state === "pairing_mode") {
+    const secondsLeft = Math.max(0, Math.ceil((state.endsAtMs - Date.now()) / 1000))
+    return `Pairing window open for about ${secondsLeft}s. Automatic reconnect is paused.`
+  }
+  if (state.state === "pairing_rejected") {
+    return "These glasses no longer accept this phone. Pair Again."
+  }
+  return "No pairing window."
+}
+
+function audioSetupLabel(state: GlassesAudioSetupState): string {
+  switch (state.state) {
+    case "connecting":
+      return "Connecting audio..."
+    case "connected":
+      return "Audio connected."
+    case "needs_user":
+      return "Connect the glasses in Settings > Bluetooth to finish audio setup."
+    default:
+      return ""
+  }
+}
+
+function pairFailureMessage(event: PairFailureEvent): string {
+  if (event.code === "ios_forget_pairing") {
+    return "This iPhone still has a Bluetooth pairing for these glasses. Open Settings > Bluetooth, tap Forget This Device, then pair again."
+  }
+  return event.error
 }
 
 function TabButton(props: {label: string; active: boolean; onPress: () => void}) {

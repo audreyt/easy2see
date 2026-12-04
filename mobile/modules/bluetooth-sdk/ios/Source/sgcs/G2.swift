@@ -1532,7 +1532,15 @@ class G2: NSObject, SGCManager {
     private var receiveManager = G2ReceiveManager()
     private var foregroundObserver: NSObjectProtocol?
     private var startupPageCreated: Bool = false // createStartUpPageContainer can only be called once
-    private var pageCreated: Bool = false
+    private var pageCreated: Bool = false {
+        didSet {
+            if !pageCreated {
+                // Any page teardown (rebuild, dashboard, disconnect, firmware shutdown) discards
+                // on-glass image buffers; never skip re-uploading tiles against a stale cache.
+                uploadedTileBmpCache.removeAll()
+            }
+        }
+    }
     private var pageGeneration: UInt64 = 0
     private var lastImuReportTimestamp: Int64?
     // Live hardware truth: is the firmware mic actually streaming. DISTINCT from the
@@ -1652,6 +1660,31 @@ class G2: NSObject, SGCManager {
     /// the previous app's elements on an app switch).
     private var sceneTextByElement: [String: Int32] = [:]
     private var sceneImageByElement: [String: [Int32]] = [:]
+
+    /// Last ACK-confirmed 4-bit BMP uploaded to each image container on the CURRENT live page.
+    /// Cleared on every page teardown (`pageCreated = false`), `clearDisplay()`, `onSceneReplay()`,
+    /// `createPageWithContainers()`, and container removal/eviction so a fresh page never skips
+    /// uploading pixels.
+    private var uploadedTileBmpCache: [Int32: Data] = [:]
+    /// Container ID currently inside `await sendImageData(...)` so `applyGrayscaleTiles` never
+    /// clears `dirty` while an older in-flight BLE upload is overwriting glass pixels.
+    private var inFlightImageContainerID: Int32?
+
+    /// Mid-clause `rich_text` progress coalescing (~220ms trailing cadence so rapid ASR partials
+    /// never thrash CoreGraphics/BLE, while clause/window shifts, start/end, and replays land at 0ms).
+    private var richTextCoalesceTask: Task<Void, Never>?
+    private var richTextGeneration: UInt64 = 0
+    private var lastRichTextRenderUptimeNs: UInt64 = 0
+    private var lastRichTextContextKey: String = ""
+    private var lastCommittedRichTextInput: G2TwoToneCaptionRenderer.Input?
+    private static let richTextMidClauseMinIntervalNs: UInt64 = 220_000_000
+
+    private func cancelPendingRichText() {
+        richTextGeneration &+= 1
+        richTextCoalesceTask?.cancel()
+        richTextCoalesceTask = nil
+        lastRichTextContextKey = ""
+    }
 
     /// Max image-container size the firmware accepts pixels for
     /// (hardware-verified 2026-07-03: 150x150 refused, 100x100 clean; 200x100
@@ -2227,6 +2260,33 @@ class G2: NSObject, SGCManager {
             return
         }
 
+        // Driver-level Tibetan safety net: Even G2 firmware TextContainer has NO Tibetan glyphs
+        // (renders `?` + box/grid mojibake). Route ANY Tibetan text through 4-bit grayscale BMP!
+        if G2TwoToneCaptionRenderer.containsTibetan(text) {
+            if !textContainers.isEmpty {
+                textContainers.removeAll()
+                sceneTextByElement.removeAll()
+                await requestPageRebuild()
+            }
+            _ = await drawLayoutRichText(
+                text,
+                spokenChars: text.utf16.count,
+                upcoming: "",
+                secondary: "",
+                layout: G2TwoToneCaptionRenderer.LayoutMode.inline.rawValue,
+                dimLevel: Int(G2TwoToneCaptionRenderer.defaultDimLevel),
+                fontSize: 22,
+                x: G2TwoToneCaptionRenderer.defaultBoxX,
+                y: G2TwoToneCaptionRenderer.defaultBoxY,
+                width: Int32(G2TwoToneCaptionRenderer.defaultBoxWidth),
+                height: Int32(G2TwoToneCaptionRenderer.defaultBoxHeight),
+                elementId: "__legacy_tibetan__",
+                layoutId: nil,
+                forceDirty: false
+            )
+            return
+        }
+
         let rx = x ?? G2.defaultTextContainer.x
         // Legacy callers can hand us y beyond the canvas — clamp it first so
         // the height formula below can't go negative/below one fw line.
@@ -2292,6 +2352,30 @@ class G2: NSObject, SGCManager {
 
     func sendDoubleTextWall(_ top: String, _ bottom: String) async {
         Bridge.log("G2: sendDoubleTextWall() - top: \(top), bottom: \(bottom)")
+        if G2TwoToneCaptionRenderer.containsTibetan(top) || G2TwoToneCaptionRenderer.containsTibetan(bottom) {
+            if !textContainers.isEmpty {
+                textContainers.removeAll()
+                sceneTextByElement.removeAll()
+                await requestPageRebuild()
+            }
+            _ = await drawLayoutRichText(
+                bottom,
+                spokenChars: bottom.utf16.count,
+                upcoming: "",
+                secondary: top,
+                layout: G2TwoToneCaptionRenderer.LayoutMode.splitBilingual.rawValue,
+                dimLevel: Int(G2TwoToneCaptionRenderer.defaultDimLevel),
+                fontSize: 22,
+                x: G2TwoToneCaptionRenderer.defaultBoxX,
+                y: G2TwoToneCaptionRenderer.defaultBoxY,
+                width: Int32(G2TwoToneCaptionRenderer.defaultBoxWidth),
+                height: Int32(G2TwoToneCaptionRenderer.defaultBoxHeight),
+                elementId: "__legacy_tibetan__",
+                layoutId: nil,
+                forceDirty: false
+            )
+            return
+        }
         // G2 doesn't have native double text wall, combine them
         let combined = top + "\n\n" + bottom
         await sendTextWall(combined)
@@ -2341,8 +2425,10 @@ class G2: NSObject, SGCManager {
         if frame.replay {
             await onSceneReplay(frame.appId)
         }
+        if sceneBatchDepth == 0 {
+            sceneStructuralPending = false
+        }
         sceneBatchDepth += 1
-        sceneStructuralPending = false
         // Type-changed ids (removed AND re-painted this frame) must be removed
         // BEFORE the paint — post-paint removal would delete the just-painted
         // replacement (registries key by id).
@@ -2372,12 +2458,31 @@ class G2: NSObject, SGCManager {
                         elementId: el.id, layoutId: frame.appId
                     )
                 }
+            case "rich_text":
+                _ = await drawLayoutRichText(
+                    el.text ?? "",
+                    spokenChars: el.spokenChars ?? 0,
+                    upcoming: el.upcoming ?? "",
+                    secondary: el.secondary ?? "",
+                    layout: el.layout,
+                    dimLevel: el.dimLevel,
+                    fontSize: el.fontSize,
+                    x: el.x, y: el.y, width: el.w, height: el.h,
+                    elementId: el.id, layoutId: frame.appId,
+                    forceDirty: frame.replay || el.change == "created"
+                )
             default:
                 Bridge.log("G2: applySceneFrame: unknown element type \(el.type)")
             }
         }
         for id in frame.removed where !paintedIds.contains(id) {
             await removeLayoutElement(id, layoutId: frame.appId)
+        }
+        if !frame.elements.contains(where: {
+            $0.type == "rich_text"
+                || ($0.type == "text" && G2TwoToneCaptionRenderer.containsTibetan($0.text ?? ""))
+        }) {
+            cancelPendingRichText()
         }
         sceneBatchDepth -= 1
         if sceneStructuralPending {
@@ -2389,15 +2494,52 @@ class G2: NSObject, SGCManager {
 
     func onSceneReplay(_: String) async {
         // A replay frame repaints from scratch through the create path; forget
-        // the element mapping so creates re-match/re-register cleanly.
+        // the element mapping and uploaded-tile cache so every container repaints.
+        cancelPendingRichText()
+        uploadedTileBmpCache.removeAll()
         sceneTextByElement.removeAll()
         sceneImageByElement.removeAll()
     }
 
     func drawLayoutText(
         _ text: String, x: Int32, y: Int32, width: Int32, height: Int32,
-        borderWidth: Int32, borderRadius: Int32, elementId: String, layoutId _: String?
+        borderWidth: Int32, borderRadius: Int32, elementId: String, layoutId: String?
     ) async {
+        // Driver-level Tibetan safety net: NEVER send Tibetan Unicode (U+0F00..U+0FFF) to Even G2
+        // firmware TextContainer (lacks Tibetan glyphs -> renders `?`/box mojibake). Route cleanly
+        // to the 4-bit grayscale BMP renderer (full-canvas 6-line Kailasa-Bold 15/15) instead.
+        if G2TwoToneCaptionRenderer.containsTibetan(text) {
+            if let oldTextId = sceneTextByElement.removeValue(forKey: elementId),
+               let idx = textContainers.firstIndex(where: { $0.id == oldTextId })
+            {
+                textContainers.remove(at: idx)
+                await requestPageRebuild()
+            }
+            _ = await drawLayoutRichText(
+                text,
+                spokenChars: text.utf16.count,
+                upcoming: "",
+                secondary: "",
+                layout: G2TwoToneCaptionRenderer.LayoutMode.inline.rawValue,
+                dimLevel: Int(G2TwoToneCaptionRenderer.defaultDimLevel),
+                fontSize: 22,
+                x: G2TwoToneCaptionRenderer.defaultBoxX,
+                y: G2TwoToneCaptionRenderer.defaultBoxY,
+                width: Int32(G2TwoToneCaptionRenderer.defaultBoxWidth),
+                height: Int32(G2TwoToneCaptionRenderer.defaultBoxHeight),
+                elementId: elementId,
+                layoutId: layoutId,
+                forceDirty: false
+            )
+            return
+        }
+
+        // If this element previously rendered Tibetan via bitmap tiles and has switched back to
+        // non-Tibetan plain text, clear the old image tiles so they don't linger underneath.
+        if sceneImageByElement[elementId] != nil {
+            await removeLayoutElement(elementId, layoutId: layoutId)
+        }
+
         // Same firmware min-height guard as sendTextAt, applied before the
         // registry rect checks so grown rects stay consistent across calls.
         // y is clamped first so the height term can't go negative.
@@ -2508,32 +2650,13 @@ class G2: NSObject, SGCManager {
                 return false
             }
             Bridge.log("G2: drawLayoutBitmap '\(elementId)' \(width)x\(height) → \(tiles.count) tiles")
-            for t in tiles {
-                var tilePixels = Data(capacity: Int(t.w * t.h))
-                for row in 0 ..< Int(t.h) {
-                    let start = (Int(t.dy) + row) * Int(width) + Int(t.dx)
-                    tilePixels.append(gray.subdata(in: (gray.startIndex + start) ..< (gray.startIndex + start + Int(t.w))))
-                }
-                guard let bmp = build4BitBmp(grayscalePixels: tilePixels, width: Int(t.w), height: Int(t.h)) else {
-                    Bridge.log("G2: drawLayoutBitmap - tile encode failed")
-                    return false
-                }
-                let tx = x + t.dx
-                let ty = y + t.dy
-                if let i = imageContainers.firstIndex(where: { $0.matches(x: tx, y: ty, width: t.w, height: t.h) }) {
-                    imageContainers[i].bmpData = bmp
-                    imageContainers[i].dirty = true
-                    cids.append(imageContainers[i].id)
-                } else {
-                    let container = addImageContainer(x: tx, y: ty, width: t.w, height: t.h, bmpData: bmp)
-                    if let j = imageContainers.firstIndex(where: { $0.id == container.id }) {
-                        imageContainers[j].dirty = true
-                    }
-                    cids.append(container.id)
-                    await requestPageRebuild()
-                }
+            guard let tileCids = await applyGrayscaleTiles(
+                gray: gray, tiles: tiles, x: x, y: y, width: width, forceDirty: false
+            ) else {
+                Bridge.log("G2: drawLayoutBitmap - tile encode failed")
+                return false
             }
-            signalDisplayDirty()
+            cids = tileCids
         }
 
         // Container ids may have been LRU-recycled from other elements.
@@ -2546,6 +2669,238 @@ class G2: NSObject, SGCManager {
         }
         sceneImageByElement[elementId] = cids
         return true
+    }
+
+    /// Render two-brightness captions (inline teleprompter sweep or split bilingual translation)
+    /// directly into G2's fixed 2×2 (400×200) 4-bit grayscale image tile pool, diffing each tile's
+    /// BMP bytes so incremental updates only push the changed tile(s) with ZERO page rebuilds and
+    /// ZERO mic interruption.
+    func drawLayoutRichText(
+        _ text: String, spokenChars: Int, upcoming: String, secondary: String, layout: String?,
+        dimLevel: Int?, fontSize: Int?,
+        x: Int32, y: Int32, width: Int32, height: Int32,
+        elementId: String, layoutId _: String?, forceDirty: Bool
+    ) async -> Bool {
+        let useNativeDashboard =
+            DeviceStore.shared.get("bluetooth", "use_native_dashboard") as? Bool ?? false
+        if useNativeDashboard && dashboardShowing > 0 {
+            return false
+        }
+
+        // If this element previously used a firmware TextContainer (e.g. target switched from
+        // plain English `type: "text"` to Tibetan `type: "rich_text"` under the same id), drop
+        // the stale TextContainer so firmware text never collides with the bitmap tiles.
+        if let oldTextId = sceneTextByElement.removeValue(forKey: elementId),
+           let idx = textContainers.firstIndex(where: { $0.id == oldTextId })
+        {
+            textContainers.remove(at: idx)
+            await requestPageRebuild()
+        }
+
+        let rw = width > 0 ? min(width, Int32(G2TwoToneCaptionRenderer.defaultBoxWidth)) : Int32(G2TwoToneCaptionRenderer.defaultBoxWidth)
+        let rh = height > 0 ? min(height, Int32(G2TwoToneCaptionRenderer.defaultBoxHeight)) : Int32(G2TwoToneCaptionRenderer.defaultBoxHeight)
+        let rx = min(max(x, 0), Int32(G2TwoToneCaptionRenderer.canvasWidth) - rw)
+        let ry = min(max(y, 0), Int32(G2TwoToneCaptionRenderer.canvasHeight) - rh)
+
+        let tiles = G2.imageTileRects(w: rw, h: rh)
+        guard tiles.count <= imageContainerIDPool.count else {
+            Bridge.log("G2: drawLayoutRichText '\(elementId)' \(rw)x\(rh) needs \(tiles.count) tiles — exceeds pool")
+            return false
+        }
+
+        let resolvedDim = UInt8(max(1, min(14, dimLevel ?? Int(G2TwoToneCaptionRenderer.defaultDimLevel))))
+        let resolvedFont = CGFloat(max(12, min(40, fontSize ?? Int(G2TwoToneCaptionRenderer.defaultFontSize))))
+        let resolvedLayout = G2TwoToneCaptionRenderer.LayoutMode(rawValue: layout ?? "") ?? .inline
+        let clampedSpoken = max(0, min(text.utf16.count, spokenChars))
+
+        let hasAllContainers: Bool = {
+            guard let existing = sceneImageByElement[elementId], existing.count == tiles.count else { return false }
+            let wanted = tiles.map { (rx + $0.dx, ry + $0.dy, $0.w, $0.h) }
+            return wanted.allSatisfy { rect in
+                existing.contains { cid in
+                    imageContainers.contains { $0.id == cid && $0.matches(x: rect.0, y: rect.1, width: rect.2, height: rect.3) }
+                }
+            }
+        }()
+
+        let contextKey = resolvedLayout == .splitBilingual
+            ? "\(elementId)|\(rx),\(ry),\(rw)x\(rh)|\(resolvedLayout.rawValue)|\(resolvedDim)|\(Int(resolvedFont))"
+            : "\(elementId)|\(rx),\(ry),\(rw)x\(rh)|\(resolvedLayout.rawValue)|\(resolvedDim)|\(Int(resolvedFont))|\(text)|\(upcoming)"
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let elapsedNs = nowNs >= lastRichTextRenderUptimeNs ? (nowNs - lastRichTextRenderUptimeNs) : G2.richTextMidClauseMinIntervalNs
+
+        // Structural first frame, layout/box/style change (or clause/upcoming/start/finish in inline
+        // mode), replay, or elapsed >= 220ms render IMMEDIATELY (0ms). Rapid streaming partials
+        // coalesce into a trailing flush so BLE & CoreGraphics stay smooth without dropping updates.
+        let immediate: Bool
+        if resolvedLayout == .splitBilingual {
+            immediate = forceDirty
+                || !hasAllContainers
+                || contextKey != lastRichTextContextKey
+                || elapsedNs >= G2.richTextMidClauseMinIntervalNs
+        } else {
+            immediate = forceDirty
+                || !hasAllContainers
+                || contextKey != lastRichTextContextKey
+                || clampedSpoken == 0
+                || clampedSpoken >= text.utf16.count
+                || elapsedNs >= G2.richTextMidClauseMinIntervalNs
+        }
+
+        richTextGeneration &+= 1
+        let gen = richTextGeneration
+        richTextCoalesceTask?.cancel()
+        richTextCoalesceTask = nil
+
+        let input = G2TwoToneCaptionRenderer.Input(
+            current: text,
+            spokenChars: clampedSpoken,
+            upcoming: upcoming,
+            secondary: secondary,
+            layout: resolvedLayout,
+            width: Int(rw),
+            height: Int(rh),
+            dimLevel: resolvedDim,
+            fontSize: resolvedFont
+        )
+
+        if immediate {
+            lastRichTextContextKey = contextKey
+            lastRichTextRenderUptimeNs = nowNs
+            return await commitRichText(
+                input: input, tiles: tiles, x: rx, y: ry, width: rw, elementId: elementId,
+                forceDirty: forceDirty, expectedGeneration: gen
+            )
+        }
+
+        let delayNs = G2.richTextMidClauseMinIntervalNs - elapsedNs
+        richTextCoalesceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled, self.richTextGeneration == gen else { return }
+            self.richTextCoalesceTask = nil
+            self.lastRichTextContextKey = contextKey
+            self.lastRichTextRenderUptimeNs = DispatchTime.now().uptimeNanoseconds
+            _ = await self.commitRichText(
+                input: input, tiles: tiles, x: rx, y: ry, width: rw, elementId: elementId,
+                forceDirty: false, expectedGeneration: gen
+            )
+        }
+        return true
+    }
+
+    private func commitRichText(
+        input: G2TwoToneCaptionRenderer.Input,
+        tiles: [(dx: Int32, dy: Int32, w: Int32, h: Int32)],
+        x: Int32, y: Int32, width: Int32,
+        elementId: String,
+        forceDirty: Bool,
+        expectedGeneration: UInt64? = nil
+    ) async -> Bool {
+        if let expectedGeneration, richTextGeneration != expectedGeneration {
+            return false
+        }
+        // If the element moved or changed tile grid, blank any retired containers.
+        if let existing = sceneImageByElement[elementId] {
+            let wantedRects = tiles.map { t in (x + t.dx, y + t.dy, t.w, t.h) }
+            for cid in existing {
+                if let i = imageContainers.firstIndex(where: { $0.id == cid }) {
+                    let c = imageContainers[i]
+                    let stillWanted = wantedRects.contains { $0 == (c.x, c.y, c.width, c.height) }
+                    if !stillWanted {
+                        uploadedTileBmpCache.removeValue(forKey: cid)
+                        if !c.bmpData.isEmpty {
+                            imageContainers[i].bmpData = Data()
+                            imageContainers[i].dirty = true
+                            signalDisplayDirty()
+                        }
+                    }
+                }
+            }
+        }
+
+        let output = G2TwoToneCaptionRenderer.render(input)
+        // Atomic 4-tile write (zero `await` between tiles!) before any optional page rebuild.
+        guard let cids = await applyGrayscaleTiles(
+            gray: output.grayscalePixels, tiles: tiles, x: x, y: y, width: width, forceDirty: forceDirty
+        ) else {
+            Bridge.log("G2: drawLayoutRichText '\(elementId)' - tile encode failed")
+            return false
+        }
+
+        lastCommittedRichTextInput = input
+        let taken = Set(cids)
+        for (key, value) in sceneImageByElement where key != elementId && value.contains(where: taken.contains) {
+            sceneImageByElement[key] = value.filter { !taken.contains($0) }
+            if sceneImageByElement[key]?.isEmpty == true {
+                sceneImageByElement.removeValue(forKey: key)
+            }
+        }
+        sceneImageByElement[elementId] = cids
+        return true
+    }
+
+    /// Slice an 8-bit grayscale framebuffer (`width × height`) into firmware-sized 4-bit BMP tiles,
+    /// reusing existing containers in place and skipping BLE uploads for byte-identical tiles.
+    /// Commits ALL tiles synchronously before triggering any structural page rebuild so a newer
+    /// frame can never interleave mid-tile and tear the 2×2 grid.
+    private func applyGrayscaleTiles(
+        gray: Data,
+        tiles: [(dx: Int32, dy: Int32, w: Int32, h: Int32)],
+        x: Int32, y: Int32, width: Int32,
+        forceDirty: Bool
+    ) async -> [Int32]? {
+        var encodedTiles: [(t: (dx: Int32, dy: Int32, w: Int32, h: Int32), bmp: Data)] = []
+        encodedTiles.reserveCapacity(tiles.count)
+        for t in tiles {
+            var tilePixels = Data(capacity: Int(t.w * t.h))
+            for row in 0 ..< Int(t.h) {
+                let start = (Int(t.dy) + row) * Int(width) + Int(t.dx)
+                tilePixels.append(gray.subdata(in: (gray.startIndex + start) ..< (gray.startIndex + start + Int(t.w))))
+            }
+            guard let bmp = build4BitBmp(grayscalePixels: tilePixels, width: Int(t.w), height: Int(t.h)) else {
+                return nil
+            }
+            encodedTiles.append((t, bmp))
+        }
+
+        var cids: [Int32] = []
+        var anyDirty = false
+        var needsPageRebuild = false
+        for (t, bmp) in encodedTiles {
+            let tx = x + t.dx
+            let ty = y + t.dy
+            if let i = imageContainers.firstIndex(where: { $0.matches(x: tx, y: ty, width: t.w, height: t.h) }) {
+                let cid = imageContainers[i].id
+                let unchangedOnGlass = !forceDirty
+                    && pageCreated
+                    && inFlightImageContainerID != cid
+                    && uploadedTileBmpCache[cid] == bmp
+                imageContainers[i].bmpData = bmp
+                if unchangedOnGlass {
+                    imageContainers[i].dirty = false
+                } else {
+                    imageContainers[i].dirty = true
+                    anyDirty = true
+                }
+                cids.append(cid)
+            } else {
+                let container = addImageContainer(x: tx, y: ty, width: t.w, height: t.h, bmpData: bmp)
+                uploadedTileBmpCache.removeValue(forKey: container.id)
+                if let j = imageContainers.firstIndex(where: { $0.id == container.id }) {
+                    imageContainers[j].dirty = true
+                    anyDirty = true
+                }
+                cids.append(container.id)
+                needsPageRebuild = true
+            }
+        }
+        if anyDirty {
+            signalDisplayDirty()
+        }
+        if needsPageRebuild {
+            await requestPageRebuild()
+        }
+        return cids
     }
 
     func removeLayoutElement(_ elementId: String, layoutId _: String?) async {
@@ -2564,7 +2919,9 @@ class G2: NSObject, SGCManager {
             await requestPageRebuild()
         }
         if let ids = sceneImageByElement.removeValue(forKey: elementId) {
+            cancelPendingRichText()
             for id in ids {
+                uploadedTileBmpCache.removeValue(forKey: id)
                 if let i = imageContainers.firstIndex(where: { $0.id == id }),
                    !imageContainers[i].bmpData.isEmpty
                 {
@@ -2629,6 +2986,8 @@ class G2: NSObject, SGCManager {
 
     func clearDisplay() {
         Bridge.log("G2: clearDisplay()")
+        cancelPendingRichText()
+        uploadedTileBmpCache.removeAll()
         // Blank the text in place — do NOT shut down + rebuild the page. A teardown kills audio
         // and triggers a firmware systemExit→recovery→rebuild; the cloud sends clearDisplay in
         // bursts, so that turned into a rebuild storm. The reconcile loop pushes the blanked text.
@@ -2676,14 +3035,15 @@ class G2: NSObject, SGCManager {
     /// counts as a failure and the entire image is re-sent (fresh sessions) up to
     /// `IMG_MAX_ATTEMPTS` times. On exhausting all attempts it logs a warning and returns
     /// (best-effort — callers are unaffected).
-    private func sendImageData(containerID: Int32, containerName: String, bmpData: Data) async {
+    @discardableResult
+    private func sendImageData(containerID: Int32, containerName: String, bmpData: Data) async -> Bool {
         let fragmentSize = 4096
         let totalSize = Int32(bmpData.count)
         let fragmentCount = (bmpData.count + fragmentSize - 1) / fragmentSize
 
         // skip if the image is empty:
         if bmpData.count == 0 {
-            return
+            return true
         }
 
         // Bridge.log(
@@ -2741,11 +3101,12 @@ class G2: NSObject, SGCManager {
 
             if transferOk {
                 // Bridge.log("G2: img_sen: container=\(containerName) - success=true")
-                return
+                return true
             }
         }
 
         Bridge.log("G2: img_sen: container=\(containerName) - failed after \(IMG_MAX_ATTEMPTS) attempts")
+        return false
     }
 
     /// Suspend until correlateImageAck() resolves the ACK for this `(sessionId, fragmentIndex)`, or
@@ -2892,13 +3253,13 @@ class G2: NSObject, SGCManager {
             textContainers[i].pendingSends -= 1
         }
 
-        // Images: ACK-gated, exactly one in flight. Cap iterations defensively so a container that
-        // keeps being re-dirtied mid-send can't spin this pass forever (next tick picks it up).
-        var guardCount = 0
-        while pageCreated, guardCount < imageContainerIDPool.count,
-              let i = imageContainers.firstIndex(where: { $0.dirty })
-        {
-            guardCount += 1
+        // Images: ACK-gated, exactly one in flight, single-pass sweep over currently-dirty
+        // container IDs so bottom tiles (upcoming text) can never be starved if Tile 0 gets
+        // re-dirtied mid-pass. Newly-dirtied tiles wake the next pass immediately.
+        let dirtyIds = imageContainers.filter(\.dirty).map(\.id)
+        for targetId in dirtyIds {
+            guard pageCreated else { break }
+            guard let i = imageContainers.firstIndex(where: { $0.id == targetId && $0.dirty }) else { continue }
             let container = imageContainers[i]
             let sentBytes = container.bmpData
             // Empty + dirty means "just cleared": the firmware still shows the old image, so push an
@@ -2906,11 +3267,16 @@ class G2: NSObject, SGCManager {
             // teardown, no mic churn). A container only reaches here when dirty, and clearDisplay is
             // the sole source of an empty-but-dirty container, so this fires exactly on a clear.
             if sentBytes.isEmpty {
+                var ok = true
                 if let blank = blankBmp(width: Int(container.width), height: Int(container.height)) {
-                    await sendImageData(
+                    inFlightImageContainerID = container.id
+                    ok = await sendImageData(
                         containerID: container.id, containerName: container.name, bmpData: blank
                     )
+                    inFlightImageContainerID = nil
                 }
+                _ = ok
+                uploadedTileBmpCache.removeValue(forKey: container.id)
                 // Only settle the flag if it's still empty — a displayBitmap during the await would
                 // have set new bytes, so leave it dirty for the next pass to send the real image.
                 if let j = imageContainers.firstIndex(where: { $0.id == container.id }),
@@ -2920,16 +3286,73 @@ class G2: NSObject, SGCManager {
                 }
                 continue
             }
-            await sendImageData(
+            inFlightImageContainerID = container.id
+            let ok = await sendImageData(
                 containerID: container.id, containerName: container.name, bmpData: sentBytes
             )
+            inFlightImageContainerID = nil
+            // Always update `uploadedTileBmpCache` to reflect what the glasses ACTUALLY ACKed on
+            // the live page — even if a newer frame changed `bmpData` while `sendImageData` was in
+            // flight — so the cache never diverges from physical glass pixels.
+            if ok && pageCreated {
+                uploadedTileBmpCache[container.id] = sentBytes
+            } else {
+                uploadedTileBmpCache.removeValue(forKey: container.id)
+            }
             // Re-find by id: the array may have shifted (eviction) during the await.
+            // Only clear `dirty` if no newer bytes arrived mid-send.
             if let j = imageContainers.firstIndex(where: { $0.id == container.id }),
                imageContainers[j].bmpData == sentBytes
             {
                 imageContainers[j].dirty = false
             }
         }
+        if pageCreated && imageContainers.contains(where: \.dirty) {
+            signalDisplayDirty()
+        }
+    }
+
+    /// Test-only inspection & simulation hooks (internal, used by MentraBluetoothSDKTests).
+    var testImageContainerSnapshots: [(id: Int32, x: Int32, y: Int32, w: Int32, h: Int32, dirty: Bool, byteCount: Int)] {
+        imageContainers.map { ($0.id, $0.x, $0.y, $0.width, $0.height, $0.dirty, $0.bmpData.count) }
+    }
+
+    var testUploadedTileCacheCount: Int {
+        uploadedTileBmpCache.count
+    }
+
+    var testPageCreated: Bool {
+        get { pageCreated }
+        set { pageCreated = newValue }
+    }
+
+    func testMarkAllCurrentTilesUploaded() {
+        for i in imageContainers.indices {
+            if !imageContainers[i].bmpData.isEmpty {
+                uploadedTileBmpCache[imageContainers[i].id] = imageContainers[i].bmpData
+            }
+            imageContainers[i].dirty = false
+        }
+    }
+
+    func testResetRichTextThrottle() {
+        lastRichTextRenderUptimeNs = 0
+    }
+
+    var testLastCommittedRichTextSpokenChars: Int? {
+        lastCommittedRichTextInput?.spokenChars
+    }
+
+    var testLastCommittedRichTextText: String? {
+        lastCommittedRichTextInput?.current
+    }
+
+    var testHasPendingRichTextCoalesceTask: Bool {
+        richTextCoalesceTask != nil
+    }
+
+    var testTextContainerCount: Int {
+        textContainers.count
     }
 
     /// Add a new image container for `rect`, evicting the oldest when the list is full (max 4).
@@ -2940,6 +3363,7 @@ class G2: NSObject, SGCManager {
         // Evict the oldest container when at capacity, freeing its ID for reuse.
         if imageContainers.count >= imageContainerIDPool.count {
             let evicted = imageContainers.removeFirst()
+            uploadedTileBmpCache.removeValue(forKey: evicted.id)
             Bridge.log("G2: evicting oldest image container \(evicted.id)")
         }
         // Pick the lowest free ID from the pool.
@@ -2997,6 +3421,7 @@ class G2: NSObject, SGCManager {
         // Doing the sends here directly is what used to race a concurrent displayBitmap and clobber
         // imgAckBox; routing through the dirty flag keeps a single sender (see displayReconcileTask).
         // Text needs no resend here: createPageWithContainers already embeds each container's content.
+        uploadedTileBmpCache.removeAll()
         for i in imageContainers.indices where !imageContainers[i].bmpData.isEmpty {
             Bridge.log(
                 "G2: rebuildState() - marking container \(imageContainers[i].id) dirty (\(imageContainers[i].bmpData.count) bytes)"
@@ -3291,6 +3716,7 @@ class G2: NSObject, SGCManager {
     /// The glasses fall back to the dashboard automatically when no page is up.
     func showDashboard() {
         Bridge.log("G2: showDashboard()")
+        cancelPendingRichText()
         // Dashboard is open: a 0/1 flag (the old +=2/-=1 depth dance drifted >0 and wedged the
         // mic). dashboardOpening latches so the open-confirm 08011A00 doesn't trigger recovery.
         dashboardShowing = 1
@@ -3303,7 +3729,7 @@ class G2: NSObject, SGCManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self = self else { return }
             // activate the dashboard by setting dept to the current setting:
-            let currentDepth = DeviceStore.shared.get("bluetooth", "dashboard_depth") as? Int ?? 0
+            let currentDepth = intValue(DeviceStore.shared.get("bluetooth", "dashboard_depth")) ?? 0
             self.setDashboardDepthOnly(currentDepth)
         }
     }
@@ -3540,6 +3966,7 @@ class G2: NSObject, SGCManager {
         }
         pageGeneration &+= 1
         lastImuReportTimestamp = nil
+        uploadedTileBmpCache.removeAll()
         sendEvenHubCommand(msg)
         pageCreated = true
     }
@@ -3766,6 +4193,7 @@ class G2: NSObject, SGCManager {
         rightDraining = false
         receiveManager = G2ReceiveManager()
         startupPageCreated = false
+        cancelPendingRichText()
         pageCreated = false
         pageGeneration &+= 1
         evenHubMicActive = false
@@ -4214,11 +4642,10 @@ class G2: NSObject, SGCManager {
 
     // MARK: - SGCManager: Camera & Media (not supported on G2)
 
-    func requestPhoto(_: PhotoRequest) {}
+    func uploadPhoto(_: PhotoRequest) {}
     func startVideoRecording(requestId _: String, save _: Bool, sound _: Bool) {}
     func startStream(_: [String: Any]) {}
     func stopStream() {}
-    func sendStreamKeepAlive(_: [String: Any]) {}
     func stopVideoRecording(requestId _: String) {}
     func sendButtonPhotoSettings() {}
     func sendButtonVideoRecordingSettings() {}

@@ -1,14 +1,16 @@
 {
   "name": "mentraos",
-  "version": "3.3.0",
+  "version": "3.6.0",
   "private": true,
   "main": "index.js",
   "workspaces": [
     "modules/*",
     "../cloud-v2/packages/cloud-client",
-    "../cloud-v2/packages/protocol"
+    "../cloud-v2/packages/protocol",
+    "../cloud-v2/packages/workspace-contract"
   ],
   "scripts": {
+    "prepare:easy2see": "bun ./scripts/prepare-easy2see-miniapps.ts",
     "preinstall": "zx ./scripts/preinstall.mjs",
     "postinstall": "zx ./scripts/postinstall.mjs",
     "start": "zx ./scripts/start.mjs",
@@ -40,7 +42,6 @@
     "release-all": "zx ./scripts/release-all.mjs",
     "release-android": "zx ./scripts/release-android.mjs",
     "release-ios": "zx ./scripts/release-ios.mjs",
-    "generate-bundled-miniapps": "zx ./scripts/generate-bundled-miniapps.mjs",
     "pull:glasses-photos": "bash ./scripts/pull-glasses-photos.sh",
     "wipe:glasses-photos": "bash ./scripts/wipe-glasses-photos.sh",
     "compile": "tsc --noEmit -p . --pretty",
@@ -49,8 +50,6 @@
     "patch": "patch-package",
     "test": "jest --no-watchman",
     "test:watch": "jest --watch",
-    "test:maestro": "maestro test -e MAESTRO_APP_ID=${APP_PACKAGE_NAME:-com.mentra.mentra} .maestro/flows",
-    "test:maestro:ci": "maestro test -e MAESTRO_APP_ID=${APP_PACKAGE_NAME:-com.mentra.mentra} .maestro/flows",
     "adb": "adb reverse tcp:9090 tcp:9090 && adb reverse tcp:3000 tcp:3000 && adb reverse tcp:3001 tcp:3001 && adb reverse tcp:9001 tcp:9001 && adb reverse tcp:8081 tcp:8081",
     "dev:logs": "bunx zx ./scripts/start.mjs 2>&1 | ./scripts/log-viewer.sh",
     "dev:logs-dashboard": "bunx zx ./scripts/start.mjs 2>&1 | ./scripts/log-dashboard.sh",
@@ -61,7 +60,7 @@
     "@config-plugins/react-native-webrtc": "^13.0.0",
     "@craftzdog/react-native-buffer": "^6.1.2",
     "@douglowder/expo-av-route-picker-view": "^0.0.5",
-    "@dr.pogodin/react-native-fs": "^2.37.0",
+    "@dr.pogodin/react-native-fs": "2.38.2",
     "@expo-google-fonts/red-hat-display": "^0.4.1",
     "@expo-google-fonts/space-grotesk": "^0.4.1",
     "@expo/metro-runtime": "~55.0.11",
@@ -108,6 +107,7 @@
     "expo-clipboard": "~55.0.13",
     "expo-constants": "~55.0.16",
     "expo-device": "~55.0.17",
+    "expo-document-picker": "~55.0.17",
     "expo-file-system": "~55.0.20",
     "expo-font": "~55.0.7",
     "expo-glass-effect": "~55.0.11",
@@ -124,6 +124,7 @@
     "expo-notifications": "~55.0.23",
     "expo-router": "~55.0.14",
     "expo-screen-capture": "~55.0.14",
+    "expo-secure-store": "~55.0.14",
     "expo-splash-screen": "~55.0.21",
     "expo-squircle-view": "^1.1.0",
     "expo-status-bar": "~55.0.6",
@@ -174,7 +175,7 @@
     "react-native-video": "^6.19.0",
     "react-native-view-shot": "^4.0.3",
     "react-native-webview": "13.16.0",
-    "react-native-wifi-reborn": "^4.13.6",
+    "react-native-wifi-reborn": "4.13.6",
     "react-native-worklets": "0.7.4",
     "react-native-zip-archive": "7.1.1",
     "semver": "^7.7.4",
@@ -211,18 +212,20 @@
     }
   },
   "patchedDependencies": {
+    "react-native@0.83.6": "patches/react-native@0.83.6.patch",
     "react-native-draggable-masonry@1.3.0": "patches/react-native-draggable-masonry@1.3.0.patch",
     "react-native-executorch@0.7.2": "patches/react-native-executorch@0.7.2.patch",
     "expo-speech-transcriber@0.1.9": "patches/expo-speech-transcriber@0.1.9.patch",
     "react-native-inner-shadow@2.4.0": "patches/react-native-inner-shadow@2.4.0.patch",
     "react-native-webview@13.16.0": "patches/react-native-webview@13.16.0.patch",
+    "expo@55.0.26": "patches/expo@55.0.26.patch",
     "expo-audio@55.0.14": "patches/expo-audio@55.0.14.patch",
     "@livekit/react-native-webrtc@137.0.3": "patches/@livekit%2Freact-native-webrtc@137.0.3.patch",
     "@dr.pogodin/react-native-fs@2.38.2": "patches/@dr.pogodin%2Freact-native-fs@2.38.2.patch",
     "expo-router@55.0.16": "patches/expo-router@55.0.16.patch",
     "react-native-udp@4.1.7": "patches/react-native-udp@4.1.7.patch",
-    "react-native-wifi-reborn@4.13.6": "patches/react-native-wifi-reborn@4.13.6.patch",
-    "react-native-gesture-handler@2.30.1": "patches/react-native-gesture-handler@2.30.1.patch"
+    "react-native-gesture-handler@2.30.1": "patches/react-native-gesture-handler@2.30.1.patch",
+    "react-native-reanimated@4.2.1": "patches/react-native-reanimated@4.2.1.patch"
   },
   "trustedDependencies": [
     "@sentry/cli",

@@ -6,6 +6,7 @@ import {Settings} from "./components/Settings"
 import {TargetLanguageSelector} from "./components/TargetLanguageSelector"
 import {TranslationList} from "./components/TranslationList"
 import {useDeveloperMode} from "./hooks/useDeveloperMode"
+import {useGeminiKeyStatus} from "./hooks/useGeminiKeyStatus"
 import {useSettings} from "./hooks/useSettings"
 import {useTranslations} from "./hooks/useTranslations"
 
@@ -25,9 +26,16 @@ export function App() {
   const {insets} = useSafeArea()
   const {developerMode, holdHandlers} = useDeveloperMode()
   const {
+    status: geminiKeyStatus,
+    saving: geminiKeySaving,
+    saveKey: saveGeminiKey,
+    clearKey: clearGeminiKey,
+  } = useGeminiKeyStatus()
+  const {
     settings,
     recording,
     updateTargetLanguage,
+    updateTranslationEngine,
     updateDisplayLines,
     updateDisplayWidth,
     updateWordBreaking,
@@ -54,6 +62,16 @@ export function App() {
 
   const presentation = getCloudPresentation(cloudStatus, isDark)
   const appBarBackground = isDark ? "#174A73" : "#2089F3"
+  const isTibetanMode =
+    settings != null &&
+    (settings.translationEngine === "tibetan_in" ||
+      (settings.targetLanguage ?? "").split("-")[0].toLowerCase() === "bo")
+  const showTibetanKeyBanner =
+    !showTargetLanguageSelector &&
+    activeTab === "translation" &&
+    isTibetanMode &&
+    geminiKeyStatus !== null &&
+    !geminiKeyStatus.configured
 
   return (
     <div
@@ -76,9 +94,25 @@ export function App() {
           error={error}
           settings={settings}
           onToggleTargetLanguageSelector={() => setShowTargetLanguageSelector(true)}
+          onUpdateTranslationEngine={updateTranslationEngine}
           onReconnect={reconnect}
           isTargetLanguageSelectorOpen={showTargetLanguageSelector}
         />
+
+        {/* Calm inline banner when Tibetan requires a Gemini API key */}
+        {showTibetanKeyBanner && (
+          <div className="w-full px-3.5 py-2 bg-amber-50 dark:bg-amber-950/90 border-b border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-amber-900 dark:text-amber-100 font-['Red_Hat_Display'] leading-snug">
+              Tibetan requires Gemini cloud processing. Add your API key and select a cloud engine in Settings.
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab("settings")}
+              className="px-2.5 py-1 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold font-['Red_Hat_Display'] flex-shrink-0 transition-colors">
+              Open Settings
+            </button>
+          </div>
+        )}
 
         {/* Main Content Area */}
         <div className="flex-1 overflow-hidden relative">
@@ -102,8 +136,13 @@ export function App() {
               settings={settings}
               displayPreview={displayPreview}
               recording={recording}
+              geminiKeyStatus={geminiKeyStatus}
+              geminiKeySaving={geminiKeySaving}
+              onSaveGeminiKey={saveGeminiKey}
+              onClearGeminiKey={clearGeminiKey}
               accentColor={presentation.accentColor}
               accentForeground={presentation.accentForeground}
+              onUpdateTranslationEngine={updateTranslationEngine}
               onUpdateDisplayLines={updateDisplayLines}
               onUpdateDisplayWidth={updateDisplayWidth}
               onUpdateWordBreaking={updateWordBreaking}

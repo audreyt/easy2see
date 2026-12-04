@@ -18,8 +18,8 @@ export function hasDisplayCapability(session: MiniappSession): boolean {
 
 /**
  * Best-effort: does the connected device have a microphone? Voice-follow
- * can't work without one, so this drives the deterministic fall-back to timed
- * scrolling. Conservatively assume yes when capabilities haven't loaded yet —
+ * can't work without one, so the controller reports why it holds position.
+ * Conservatively assume yes when capabilities haven't loaded yet —
  * the worst case is voice-follow simply waiting for speech that never comes,
  * which the UI surfaces and the user can resolve by switching to timed scroll.
  */
@@ -36,3 +36,4 @@ export function hasMicrophoneCapability(session: MiniappSession): boolean {
     return true
   }
 }
+

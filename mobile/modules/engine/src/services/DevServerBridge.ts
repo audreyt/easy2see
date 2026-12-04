@@ -1,15 +1,18 @@
 /**
- * DevServerBridge — phone-side WebSocket connection to a `mentra-miniapp dev`
- * sidecar running on a developer's laptop.
+ * DevServerBridge — phone-side WebSocket connection to the console of a `mentra-miniapp dev` server running on a
+ * developer's computer: the `development.reload` URL a local build recorded when it installed.
  *
- * Multiplexed over a single WebSocket per dev miniapp:
- *   laptop → phone : {type: "reload"}                 → trigger WebView.reload()
- *   phone  → laptop: {type: "log", level, args, ...}  → forwarded console calls
+ * Multiplexed over a single WebSocket per running local build:
+ *   laptop → phone : {type: "reload"} or {type: "respawn-bg"}  → a new build is ready: check the build's address now
+ *   phone  → laptop: {type: "log", level, args, ...}            → forwarded console calls
  *
- * Lifecycle: `connect(packageName, devUrl, devPort)` is called from
- * MiniappHost.mountDev once the dev applet is mounted. `disconnect(packageName)`
- * is called from MiniappHost.unmount. Reconnect with exponential backoff on
- * unexpected close — the dev server is the developer's laptop and may bounce.
+ * Both of the server's signals mean the same here: the phone checks the build's address and installs what it serves,
+ * which restarts the whole miniapp (`miniappUrlUpdates.ts` `checkNow`). The connection opening means it too, since
+ * builds made while the phone wasn't listening sent their signal to nobody. No other message is needed, so older
+ * servers and older apps keep working with each other.
+ *
+ * Lifecycle: the launcher connects when a local build's context starts and disconnects when it stops. Reconnect with
+ * exponential backoff on unexpected close — the dev server is the developer's laptop and may bounce.
  *
  * Outgoing logs are buffered in a small ring while disconnected; flushed on
  * reconnect. This catches early-startup logs the developer would otherwise
@@ -23,6 +26,8 @@ const BACKOFF_MIN_MS = 1_000
 const BACKOFF_MAX_MS = 30_000
 const RING_BUFFER_MAX_ENTRIES = 100
 const RING_BUFFER_MAX_BYTES = 32 * 1024
+/** Asked to check a package's build now: its server's connection opened, or it signalled a new build. */
+export type DevCheckHandler = (packageName: string) => void | Promise<void>
 
 type State = "idle" | "connecting" | "connected" | "disconnected" | "closed"
 
@@ -43,65 +48,40 @@ interface BridgeEntry {
   attempts: number
   ringBuffer: BufferedLog[]
   ringBytes: number
-  reloadHandler: ((packageName: string) => void) | null
   reconnectTimer: ReturnType<typeof setTimeout> | null
 }
 
 class DevServerBridge {
   private entries = new Map<string, BridgeEntry>()
-  private globalReloadHandler: ((packageName: string) => void) | null = null
-  private globalRespawnBackgroundHandler: ((packageName: string) => void) | null = null
+  private checkHandler: DevCheckHandler | null = null
 
-  /**
-   * Register a global reload handler. MiniappHost calls this once at boot. The
-   * bridge invokes the handler with the offending packageName whenever a
-   * reload signal is received.
-   */
-  public onReload(handler: (packageName: string) => void): void {
-    this.globalReloadHandler = handler
+  /** Register what runs when a server asks for a check (see the module comment). Null clears it. */
+  public onCheck(handler: DevCheckHandler | null): void {
+    this.checkHandler = handler
   }
 
-  /**
-   * Register a global background-respawn handler. Fires when the dev
-   * server sends `{type: "respawn-bg"}` — emitted on filesystem changes
-   * under `src/background/`. The host (MentraJSRouter via the
-   * bootstrap) should kill + respawn the JSContext to pick up the
-   * change. WebView reload is separate (see `onReload`).
-   */
-  public onRespawnBackground(handler: ((packageName: string) => void) | null): void {
-    this.globalRespawnBackgroundHandler = handler
-  }
-
-  /** Clear the background-respawn handler when the miniapp engine is stopped. */
-  public clearRespawnBackgroundHandler(): void {
-    this.globalRespawnBackgroundHandler = null
-  }
-
-  /** Open (or re-open) a bridge to the given dev server. */
-  public connect(packageName: string, devHostUrl: string, devPort: number): void {
-    const url = this.buildWsUrl(devHostUrl, devPort)
+  /** Open (or re-open) a bridge to the console at `wsUrl` (`ws://<host>:<port>/__mentra_dev`). */
+  public connect(packageName: string, wsUrl: string): void {
     let entry = this.entries.get(packageName)
     if (entry) {
-      // Already have an entry; if the URL changed (e.g. LAN IP shifted), close
-      // and rebuild.
-      if (entry.url === url && (entry.state === "connecting" || entry.state === "connected")) return
+      // Already have an entry; if the URL changed (another computer, or a new address), close and rebuild.
+      if (entry.url === wsUrl && (entry.state === "connecting" || entry.state === "connected")) return
       this.teardownEntry(entry)
     }
     entry = {
       state: "idle",
       ws: null,
-      url,
+      url: wsUrl,
       attempts: 0,
       ringBuffer: [],
       ringBytes: 0,
-      reloadHandler: null,
       reconnectTimer: null,
     }
     this.entries.set(packageName, entry)
     this.openSocket(packageName, entry)
   }
 
-  /** Close a bridge for good. Called from MiniappHost.unmount. */
+  /** Close a bridge for good: the package's context stopped. */
   public disconnect(packageName: string): void {
     const entry = this.entries.get(packageName)
     if (!entry) return
@@ -143,16 +123,14 @@ class DevServerBridge {
 
   // -----------------------------------------------------------------------
 
-  private buildWsUrl(devHostUrl: string, devPort: number): string {
-    let host: string
-    try {
-      const parsed = new URL(devHostUrl)
-      host = parsed.hostname
-    } catch {
-      // devHostUrl might already be just an IP; best-effort.
-      host = devHostUrl.replace(/^https?:\/\//, "").split(":")[0].split("/")[0]
-    }
-    return `ws://${host}:${devPort}/__mentra_dev`
+  /** Ask for a check of the package's build; a failure is logged. */
+  private requestCheck(packageName: string, why: string): void {
+    const handler = this.checkHandler
+    if (!handler) return
+    console.log(`${LOG_TAG}: ${packageName} ${why}; checking for a new build`)
+    void Promise.resolve()
+      .then(() => handler(packageName))
+      .catch((error) => console.warn(`${LOG_TAG}: ${packageName} check failed`, error))
   }
 
   private openSocket(packageName: string, entry: BridgeEntry): void {
@@ -178,7 +156,9 @@ class DevServerBridge {
       entry.state = "disconnected"
       entry.ws = null
       entry.attempts++
-      console.log(`${LOG_TAG}: ${packageName} disconnected (${reason}); reconnect in ${this.backoffMs(entry.attempts)}ms`)
+      console.log(
+        `${LOG_TAG}: ${packageName} disconnected (${reason}); reconnect in ${this.backoffMs(entry.attempts)}ms`,
+      )
       this.scheduleReconnect(packageName, entry)
     }
 
@@ -198,6 +178,8 @@ class DevServerBridge {
     }
 
     ws.onmessage = (ev) => {
+      // A socket this entry replaced or closed speaks for nobody any more.
+      if (entry.ws !== ws || entry.state === "closed") return
       const data = typeof ev.data === "string" ? ev.data : null
       if (!data) return
       let parsed: {type?: string; protocol?: string} | null = null
@@ -222,21 +204,13 @@ class DevServerBridge {
         entry.attempts = 0
         console.log(`${LOG_TAG}: ${packageName} connected to ${entry.url}`)
         this.flushRingBuffer(packageName, entry)
+        this.requestCheck(packageName, "connected")
         return
       }
 
-      if (parsed.type === "reload") {
-        console.log(`${LOG_TAG}: ${packageName} received reload signal`)
-        this.globalReloadHandler?.(packageName)
-        return
-      }
-
-      // Two-layer dev signal: filesystem changes under src/background/
-      // trigger a full JSContext kill + respawn (not just a WebView
-      // reload). The host's MentraJSRouter listens here.
-      if (parsed.type === "respawn-bg") {
-        console.log(`${LOG_TAG}: ${packageName} received respawn-bg signal`)
-        this.globalRespawnBackgroundHandler?.(packageName)
+      // `reload` (the screen changed) and `respawn-bg` (the background changed) both mean a new build is ready.
+      if (parsed.type === "reload" || parsed.type === "respawn-bg") {
+        this.requestCheck(packageName, `received ${parsed.type}`)
         return
       }
     }
@@ -272,10 +246,7 @@ class DevServerBridge {
   private bufferLog(entry: BridgeEntry, log: BufferedLog): void {
     entry.ringBuffer.push(log)
     entry.ringBytes += log.size
-    while (
-      entry.ringBuffer.length > RING_BUFFER_MAX_ENTRIES ||
-      entry.ringBytes > RING_BUFFER_MAX_BYTES
-    ) {
+    while (entry.ringBuffer.length > RING_BUFFER_MAX_ENTRIES || entry.ringBytes > RING_BUFFER_MAX_BYTES) {
       const dropped = entry.ringBuffer.shift()
       if (dropped) entry.ringBytes -= dropped.size
       if (entry.ringBuffer.length === 0) {

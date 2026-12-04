@@ -1,7 +1,9 @@
 name: Mobile App iOS Build
+run-name: "${{ inputs.routine_pr && format('Routine PR #{0} {1} {2}{3}', inputs.routine_pr, inputs.routine_head_sha, inputs.routine_base, inputs.routine_operation && format(' {0}', inputs.routine_operation) || '') || '' }}"
 
 on:
   pull_request:
+    branches-ignore: [dev, main]
     paths:
       - "mobile/**"
       - "android_core/**"
@@ -23,46 +25,8 @@ on:
       - ".github/scripts/ensure-android-ndk*"
       - ".github/scripts/install-android-sdk*"
       - ".github/scripts/pr_mobile_config.py"
-      - ".github/scripts/prepare-pr-mobile.mjs"
-      - ".github/scripts/repackage-pr-apk*"
-      - ".github/scripts/test_repackage_pr_apk.py"
-      - ".github/scripts/notify-pr-builds*"
-      - ".github/workflows/mentra-app-ios-build.yml"
-      - ".github/workflows/reusable-pr-build-notification.yml"
-      - ".github/scripts/pr-ios-artifacts*"
-      - ".github/scripts/ios-*"
-      - ".github/actions/disk-guard/**"
-      - ".github/scripts/pr-android-artifacts*"
-      - ".github/scripts/select-pr-asg.mjs"
-      - ".github/scripts/compute-asg-build-identity.mjs"
-      - ".github/scripts/allocate-asg-version.mjs"
-      - ".github/scripts/build-bluetooth-sdk-ota-manifest.mjs"
-  push:
-    branches:
-      - main
-      - dev
-    paths:
-      - "mobile/**"
-      - "android_core/**"
-      - "cloud-v2/packages/cloud-client/src/**"
-      - "cloud-v2/packages/cloud-client/react-native/**"
-      - "cloud-v2/packages/cloud-client/package.json"
-      - "cloud-v2/packages/protocol/src/**"
-      - "cloud-v2/packages/protocol/package.json"
-      - "cloud-v2/packages/runtime/src/protocol/**"
-      - "cloud-v2/bun.lock"
-      - "package.json"
-      - "bun.lock"
-      - "asg_client/**"
-      - ".github/workflows/mentra-app-android-build.yml"
-      - ".github/workflows/mentra-asg-client-build.yml"
-      - ".github/actions/inject-signing/**"
-      - ".github/scripts/pr-mobile-build*"
-      - ".github/scripts/mobile-build-inputs*"
-      - ".github/scripts/ensure-android-ndk*"
-      - ".github/scripts/install-android-sdk*"
-      - ".github/scripts/pr_mobile_config.py"
-      - ".github/scripts/prepare-pr-mobile.mjs"
+      - ".github/scripts/prepare-pr-mobile*"
+      - ".github/scripts/resolve-android-version-code*"
       - ".github/scripts/repackage-pr-apk*"
       - ".github/scripts/test_repackage_pr_apk.py"
       - ".github/scripts/notify-pr-builds*"
@@ -77,12 +41,29 @@ on:
       - ".github/scripts/allocate-asg-version.mjs"
       - ".github/scripts/build-bluetooth-sdk-ota-manifest.mjs"
   workflow_dispatch:
+    inputs:
+      routine_pr:
+        description: Trusted routine coverage PR number
+        type: string
+        required: false
+      routine_operation:
+        description: Retained Core producer correlation ID
+        required: false
+        type: string
+      routine_head_sha:
+        description: Exact selected PR head
+        type: string
+        required: false
+      routine_base:
+        description: Exact selected PR base
+        type: string
+        required: false
 
 # Cancel a branch's in-flight build when a newer commit is pushed to it.
 # Scoped per-ref so branches never cancel each other; keeps the Mac runner
 # queue from filling with superseded builds.
 concurrency:
-  group: ios-build-${{ github.workflow }}-${{ github.ref }}
+  group: ios-build-${{ github.workflow }}-${{ inputs.routine_pr && format('routine-pr-{0}-{1}', inputs.routine_pr, inputs.routine_base) || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -90,20 +71,51 @@ permissions:
   actions: read
 
 env:
-  PR_IOS_SIGNED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-  PR_NUMBER: ${{ github.event.pull_request.number }}
-  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  PR_IOS_SIGNED: ${{ (github.event_name == 'pull_request' || inputs.routine_pr != '') && (github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'workflow_dispatch' && inputs.routine_pr != '' && github.ref == 'refs/heads/dev')) }}
+  PR_NUMBER: ${{ github.event.pull_request.number || inputs.routine_pr }}
+  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.routine_head_sha }}
   # Keep per-PR configuration out of reusable JavaScript, matching Android.
   EXPO_PUBLIC_ASG_OTA_VERSION_URL: ""
-  PR_OTA_MANIFEST_URL: ${{ github.event_name == 'pull_request' && format('https://artifactscdn.mentraglass.com/{0}/releases/pr-builds/ota-pr-{1}-{2}.json', github.repository, github.event.pull_request.number, github.event.pull_request.head.sha) || '' }}
+  PR_OTA_MANIFEST_URL: ${{ (github.event_name == 'pull_request' || inputs.routine_pr != '') && format('https://artifactscdn.mentraglass.com/{0}/releases/pr-builds/ota-pr-{1}-{2}.json', github.repository, github.event.pull_request.number || inputs.routine_pr, github.event.pull_request.head.sha || inputs.routine_head_sha) || '' }}
 
 jobs:
+  routine-pr:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      merge_sha: ${{ steps.resolve.outputs.merge_sha }}
+      head_ref: ${{ steps.resolve.outputs.head_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          persist-credentials: false
+      - name: Validate explicit routine PR metadata
+        id: resolve
+        if: inputs.routine_pr != ''
+        uses: actions/github-script@v7
+        env:
+          ROUTINE_PR: ${{ inputs.routine_pr }}
+          ROUTINE_HEAD_SHA: ${{ inputs.routine_head_sha }}
+          ROUTINE_BASE: ${{ inputs.routine_base }}
+        with:
+          script: |
+            if (context.eventName !== 'workflow_dispatch' || context.ref !== 'refs/heads/dev') throw new Error('Explicit PR builds require trusted dev dispatch');
+            const {prepareExplicitRoutinePr} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/prepare-explicit-routine-pr.mjs`);
+            await prepareExplicitRoutinePr({github, context, core});
+
   build:
-    runs-on: [self-hosted, macOS, ARM64]
+    needs: routine-pr
+    runs-on: [self-hosted, macOS, ARM64, shared]
     timeout-minutes: 90
     outputs:
       upload_attempt: ${{ github.run_attempt }}
     env:
+      MENTRA_PR_BUILD_SHA: ${{ needs.routine-pr.outputs.merge_sha || github.sha }}
+      MENTRA_PR_BASE_REF: ${{ inputs.routine_base || github.base_ref }}
+      MENTRA_PR_HEAD_REF: ${{ needs.routine-pr.outputs.head_ref || github.head_ref }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.routine_pr }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.routine_head_sha }}
       EXPO_PUBLIC_AR99_RELEASE_DEVELOPER_ID: ${{ secrets.EXPO_PUBLIC_AR99_RELEASE_DEVELOPER_ID }}
       EXPO_PUBLIC_AR99_RELEASE_CLIENT_KEY: ${{ secrets.EXPO_PUBLIC_AR99_RELEASE_CLIENT_KEY }}
 
@@ -211,6 +223,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.routine-pr.outputs.merge_sha || github.sha }}
 
       - name: Free disk space if low
         uses: ./.github/actions/disk-guard
@@ -276,12 +290,12 @@ jobs:
           # A lane that produces a distributable must not inherit that silently.
           # Fatal on release-producing events, warning on pull_request, matching the
           # Sentry DSN rule (OS-1827).
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.routine_pr }}" != "" ]; then
             # A PR app targets its base's services: staging-targeted PRs use
             # staging, every other PR keeps dev. GITHUB_BASE_REF is GitHub's PR
             # base, not PR-controlled input. The backend is part of the reuse
             # fingerprint, so a dev binary is never repackaged as staging.
-            case "$GITHUB_BASE_REF" in
+            case "${MENTRA_PR_BASE_REF:-$GITHUB_BASE_REF}" in
               staging) CLOUD_ENV="staging" ;;
               *) CLOUD_ENV="dev" ;;
             esac
@@ -295,24 +309,34 @@ jobs:
             dev)
               CLOUD_CORE="https://core.dev.us-west-2.mentraglass.com"
               CLOUD_RT="https://runtime.dev.us-west-2.mentraglass.com"
+              CLOUD_MINIAPPS="https://miniapps.dev.mentraglass.com/"
+              CLOUD_DIRECTORY="https://api.apps.dev.mentraglass.com/"
               ;;
             staging)
               CLOUD_CORE="https://core.staging.us-west-2.mentraglass.com"
               CLOUD_RT="https://runtime.staging.us-west-2.mentraglass.com"
+              CLOUD_MINIAPPS="https://miniapps.staging.mentraglass.com/"
+              CLOUD_DIRECTORY="https://api.apps.staging.mentraglass.com/"
               ;;
             prod)
               CLOUD_CORE="https://core.us-west-2.mentraglass.com"
               CLOUD_RT="https://runtime.us-west-2.mentraglass.com"
+              CLOUD_MINIAPPS="https://miniapps.mentraglass.com/"
+              CLOUD_DIRECTORY="https://api.apps.mentraglass.com/"
               ;;
             *)
               CLOUD_CORE=""
               CLOUD_RT=""
+              CLOUD_MINIAPPS=""
+              CLOUD_DIRECTORY=""
               ;;
           esac
           if [ -n "$CLOUD_CORE" ]; then
             sed -e "s|^EXPO_PUBLIC_BUILD_ENV=.*|EXPO_PUBLIC_BUILD_ENV=$CLOUD_ENV|" \
                 -e "s|^EXPO_PUBLIC_CLOUD_CORE_URL=.*|EXPO_PUBLIC_CLOUD_CORE_URL=$CLOUD_CORE|" \
                 -e "s|^EXPO_PUBLIC_CLOUD_RUNTIME_URL=.*|EXPO_PUBLIC_CLOUD_RUNTIME_URL=$CLOUD_RT|" \
+                -e "s|^EXPO_PUBLIC_MINIAPPS_URL=.*|EXPO_PUBLIC_MINIAPPS_URL=$CLOUD_MINIAPPS|" \
+                -e "s|^EXPO_PUBLIC_DIRECTORY_URL=.*|EXPO_PUBLIC_DIRECTORY_URL=$CLOUD_DIRECTORY|" \
                 .env > .env.tmp && mv .env.tmp .env
             # Make the pin authoritative for every later step. release:android /
             # release:ios call setBuildEnv(), which keeps any value already
@@ -324,14 +348,16 @@ jobs:
             # inherited endpoint, and validateReleaseArchive() would compare the
             # bundle against that same inherited process env and pass. GITHUB_ENV
             # takes precedence over the runner's inherited environment, so the
-            # three keys agree from here on.
+            # pinned keys agree from here on.
             {
               echo "EXPO_PUBLIC_BUILD_ENV=$CLOUD_ENV"
               echo "EXPO_PUBLIC_CLOUD_CORE_URL=$CLOUD_CORE"
               echo "EXPO_PUBLIC_CLOUD_RUNTIME_URL=$CLOUD_RT"
+              echo "EXPO_PUBLIC_MINIAPPS_URL=$CLOUD_MINIAPPS"
+              echo "EXPO_PUBLIC_DIRECTORY_URL=$CLOUD_DIRECTORY"
             } >> "$GITHUB_ENV"
             echo "Cloud backend pinned to $CLOUD_ENV ($CLOUD_CORE)"
-          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+          elif [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.routine_pr }}" != "" ]; then
             echo "::warning::Unrecognised cloud env '$CLOUD_ENV'; this PR build keeps the dev backend (OS-1875)."
           else
             echo "::error::Unrecognised cloud env '$CLOUD_ENV'. A distributable build must pin its backend (OS-1875)."
@@ -357,7 +383,7 @@ jobs:
           # changed response shape lands here as an empty DSN and is reported with
           # an actionable message, rather than killing the step with a bare
           # non-zero exit that says nothing about crash reporting.
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.routine_pr }}" != "" ]; then
             SENTRY_DSN_REQUIRED=false
           else
             SENTRY_DSN_REQUIRED=true
@@ -500,13 +526,17 @@ jobs:
           rm -rf node_modules
           bun install --no-frozen-lockfile
 
+      - name: Test packaged PR compilation provenance
+        if: steps.select-ipa.outputs.reused != 'true'
+        run: node --test mobile/scripts/app-config-pr-build.test.mjs
+
       - name: Test native gallery download progress
         if: steps.select-ipa.outputs.reused != 'true'
         run: mobile/scripts/test-gallery-download-progress.sh
 
-      - name: Test native hotspot error facts
+      - name: Test the WebView's miniapp origins
         if: steps.select-ipa.outputs.reused != 'true'
-        run: mobile/scripts/test-hotspot-error-facts.sh
+        run: mobile/scripts/test-webview-miniapp-origin.sh
 
       - name: Validate CocoaPods post-install project integrity
         if: steps.select-ipa.outputs.reused != 'true'
@@ -718,7 +748,7 @@ jobs:
           security unlock-keychain -p "$PR_IOS_KEYCHAIN_PASSWORD" "$PR_IOS_KEYCHAIN"
           source=mobile/build/pr-ios/export/Mentra.ipa
           if [[ "$PR_IOS_REUSED" == true ]]; then source=pr-mobile-candidate.ipa; fi
-          python3 mobile/ci/pr-ios/repackage.py package "$source" "$MENTRA_PR_MOBILE_FINGERPRINT" mobile/build/pr-ios/Mentra-pr.ipa
+          python3 mobile/ci/pr-ios/repackage.py package "$source" "$MENTRA_MOBILE_FINGERPRINT" mobile/build/pr-ios/Mentra-pr.ipa
           python3 mobile/ci/pr-ios/artifacts.py package --ipa mobile/build/pr-ios/Mentra-pr.ipa \
             --mac-signing mobile/build/pr-ios/mac-signing.json --output pr-ios-output
 
@@ -759,8 +789,10 @@ jobs:
         run: |
           rm -rf mobile/build/pr-ios/mac-installer-private
           rm -f mobile/build/pr-ios/mac-signing.json
-          python3 mobile/ci/pr-ios/keychain-search.py remove "$PR_IOS_KEYCHAIN"
-          python3 mobile/ci/pr-ios/keychain-search.py locked security delete-keychain "$PR_IOS_KEYCHAIN"
+          # Not under the signing lock, which another runner's signed build
+          # holds for its whole compile: deleting a keychain drops it from the
+          # search list without moving the signer's keychain from first.
+          security delete-keychain "$PR_IOS_KEYCHAIN"
 
       - name: Upload xcodebuild logs
         if: always()
@@ -778,7 +810,7 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'pull_request' || inputs.routine_pr != '') && (github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'workflow_dispatch' && inputs.routine_pr != '' && github.ref == 'refs/heads/dev'))
     # Blacksmith: a GitHub-hosted publish step stalls PR builds whenever
     # GitHub-hosted runners are unavailable.
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -790,6 +822,8 @@ jobs:
       SOURCE_RUN_ATTEMPT: ${{ needs.build.outputs.upload_attempt }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.routine_pr != '' && 'dev' || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -815,4 +849,3 @@ jobs:
       pull-requests: write
     secrets:
       SLACK_WEBHOOK_PR_BUILDS: ${{ secrets.SLACK_WEBHOOK_PR_BUILDS }}
-      TEST_RUN_INGEST_TOKEN_DEV: ${{ secrets.TEST_RUN_INGEST_TOKEN_DEV }}

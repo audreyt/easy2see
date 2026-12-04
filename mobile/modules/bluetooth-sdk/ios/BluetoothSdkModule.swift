@@ -18,15 +18,18 @@ private let modelExtractionQueue = DispatchQueue(label: "com.mentra.model-extrac
 
 public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
     private var sdk: MentraBluetoothSDK?
+    @MainActor private var photoCaptures: [String: PhotoCapture] = [:]
 
     public func definition() -> ModuleDefinition {
         Name("BluetoothSdk")
 
         // Define events that can be sent to JavaScript
         Events(
+            "duoStageCommand",
             "glasses_status",
             "bluetooth_status",
             "log",
+            "sdk_update_notice",
             "device_discovered",
             "default_device_changed",
             // Individual event handlers
@@ -68,6 +71,9 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "pair_failure",
             "pairing_info",
             "entering_pairing_mode",
+            "pairing_mode_ended",
+            "pairing_state_changed",
+            "audio_setup_changed",
             "owner_replaced",
             "audio_pairing_needed",
             "audio_connected",
@@ -77,6 +83,8 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "local_translation",
             "local_translation_unavailable",
             "local_transcription_unavailable",
+            "wake_word",
+            "speech_activity",
             "phone_notification",
             "native_notification_status",
             "native_notification_delivery",
@@ -87,13 +95,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             "mic_lc3",
             "mic_health",
             "stream_status",
-            "keep_alive_ack",
+            "message_delivery_failed",
             "mtk_update_complete",
             "glasses_session_changed",
             "ota_progress",
             "ota_start_ack",
             "ota_status",
             "ar99_ota_status",
+            "bes_crash_detected",
             "send_command_to_ble",
             "receive_command_from_ble",
             "miniapp_selected",
@@ -112,12 +121,92 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
                 await PcmStreamManager.abortAll()
             }
             Task { @MainActor [weak self] in
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                if #available(iOS 27.1, *) {
+                    DuoStage.active?.close()
+                }
+                #endif
                 self?.sdk?.invalidate()
                 self?.sdk = nil
             }
         }
 
         // MARK: - Observable Store Functions
+
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        AsyncFunction("setSpeechBias") { (hotwords: [String], phrases: [String], locale: String?) in
+            await MainActor.run {
+                SpeechBiasStore.shared.configure(hotwords: hotwords, phrases: phrases, locale: locale)
+            }
+        }
+        AsyncFunction("updateSpeechBiasWindow") { (phrases: [String], locale: String?) in
+            await MainActor.run {
+                SpeechBiasStore.shared.updateWindow(phrases: phrases, locale: locale)
+            }
+        }
+        Function("supportsDuoStage") { () -> Bool in
+            if #available(iOS 27.1, *) { return true }
+            return false
+        }
+        AsyncFunction("openDuoStage") { (pack: String) in
+            guard #available(iOS 27.1, *) else {
+                throw Exception(name: "DuoStageUnavailable", description: "Stage requires iOS 27.1 or later.")
+            }
+            try await MainActor.run {
+                guard var presenter = self.appContext?.utilities?.currentViewController() else {
+                    throw DuoStage.Failure.noWindow
+                }
+                while let next = presenter.presentedViewController { presenter = next }
+                try DuoStage.open(pack, from: presenter) { [weak self] action, index in
+                    self?.sendEvent("duoStageCommand", ["action": action, "index": index])
+                }
+            }
+        }
+        AsyncFunction("openDuoStageDeck") { (
+            htmlUrl: String,
+            title: String,
+            cuesJson: String,
+            initialStateJson: String,
+            deckMode: String?,
+            studioScriptJson: String?
+        ) in
+            guard #available(iOS 27.1, *) else {
+                throw Exception(name: "DuoStageUnavailable", description: "Stage requires iOS 27.1 or later.")
+            }
+            try await MainActor.run {
+                guard var presenter = self.appContext?.utilities?.currentViewController() else {
+                    throw DuoStage.Failure.noWindow
+                }
+                while let next = presenter.presentedViewController { presenter = next }
+                try DuoStage.openDeck(
+                    htmlUrl: htmlUrl,
+                    title: title,
+                    cuesJson: cuesJson,
+                    initialStateJson: initialStateJson,
+                    deckMode: deckMode,
+                    studioScriptJson: studioScriptJson,
+                    from: presenter
+                ) { [weak self] action, index in
+                    self?.sendEvent("duoStageCommand", ["action": action, "index": index])
+                }
+            }
+        }
+        AsyncFunction("updateDuoStage") { (index: Int, state: String) in
+            if #available(iOS 27.1, *) {
+                await MainActor.run { DuoStage.active?.accept(index: index, state: state) }
+            }
+        }
+        AsyncFunction("updateDuoStageState") { (stateJson: String) in
+            if #available(iOS 27.1, *) {
+                await MainActor.run { DuoStage.active?.acceptDeckState(stateJson) }
+            }
+        }
+        AsyncFunction("closeDuoStage") {
+            if #available(iOS 27.1, *) {
+                await MainActor.run { DuoStage.active?.close() }
+            }
+        }
+        #endif
 
         Function("getGlassesStatus") { () -> [String: Any] in
             self.readOnMainActor {
@@ -184,12 +273,6 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        AsyncFunction("clearDefaultDevice") {
-            await MainActor.run {
-                self.bluetoothSdk().clearDefaultDevice()
-            }
-        }
-
         AsyncFunction("connectWithOptions") { (device: [String: Any], options: [String: Any]) in
             try await MainActor.run {
                 guard let target = Device(dictionary: device) else {
@@ -233,7 +316,7 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         }
 
         AsyncFunction("unpair") {
-            try await DeviceManager.shared.unpair()
+            try await self.bluetoothSdk().unpair()
         }
 
         AsyncFunction("forgetController") {
@@ -376,6 +459,11 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
+        AsyncFunction("sendBesCrashReported") { (incidentKey: String, reportId: String) in
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            try await sdk.sendBesCrashReported(incidentKey: incidentKey, reportId: reportId)
+        }
+
         AsyncFunction("configureNativeNotifications") { (values: [String: Any]) in
             try await MainActor.run {
                 try self.bluetoothSdk().configureNativeNotifications(NativeNotificationConfig(
@@ -431,9 +519,9 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        AsyncFunction("setWifiAdbState") { (enabled: Bool) in
+        AsyncFunction("setWifiAdbState") { (enabled: Bool, expectedBluetoothMac: String?) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            try await sdk.setWifiAdbState(enabled: enabled)
+            try await sdk.setWifiAdbState(enabled: enabled, expectedBluetoothMac: expectedBluetoothMac)
         }
 
         AsyncFunction("setSystemTime") { (timestampMs: Double) in
@@ -458,6 +546,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         AsyncFunction("setGalleryServerEnabled") { (enabled: Bool) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
             return try await sdk.setGalleryServerEnabled(enabled).values
+        }
+
+        AsyncFunction("setTouchGestureDefaultBehaviorEnabled") { (gesture: String, enabled: Bool) in
+            guard let gesture = TouchGesture(rawValue: gesture) else {
+                throw BluetoothSdkError(code: "invalid_touch_gesture", message: "Unknown touch gesture: \(gesture)")
+            }
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            return try await sdk.setTouchGestureDefaultBehaviorEnabled(gesture, enabled: enabled).values
         }
 
         AsyncFunction("setGalleryModeEnabled") { (enabled: Bool) in
@@ -550,14 +646,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             return try await sdk.queryGalleryStatus().values
         }
 
-        AsyncFunction("requestPhoto") { (params: [String: Any]) in
+        AsyncFunction("uploadPhoto") { (params: [String: Any]) in
             let req = try PhotoRequest.from(params: params)
             Bridge.log(
-                "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.requestPhoto requestId=\(req.requestId) size=\(req.size.rawValue) compress=\(req.compress.rawValue) aeDivisor=\(req.aeExposureDivisor.map { String($0) } ?? "nil")"
+                "NATIVE: PHOTO PIPELINE [3/6] BluetoothSdk.uploadPhoto requestId=\(req.requestId) size=\(req.size.rawValue) compress=\(req.compress.rawValue) aeDivisor=\(req.aeExposureDivisor.map { String($0) } ?? "nil")"
             )
 
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            return try await sdk.requestPhoto(req).values
+            return try await sdk.uploadPhoto(req).values
         }
 
         AsyncFunction("warmUpCamera") { (params: [String: Any]) in
@@ -597,6 +693,43 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         AsyncFunction("stopCameraWarmUp") { (requestId: String) in
             let sdk = await MainActor.run { self.bluetoothSdk() }
             try sdk.stopCameraWarmUp(requestId: requestId)
+        }
+
+        // A capture's stages, by its request ID: the JS PhotoCapture awaits each one.
+        AsyncFunction("capturePhoto") { (params: [String: Any]) in
+            let request = try PhotoRequest.from(params: params)
+            let sdk = await MainActor.run { self.bluetoothSdk() }
+            let capture = try await sdk.capturePhoto(request)
+            return await MainActor.run {
+                let cutoff = Date().addingTimeInterval(-30 * 60)
+                self.photoCaptures = self.photoCaptures.filter { $0.value.createdAt > cutoff }
+                self.photoCaptures[capture.requestId] = capture
+                return capture.requestId
+            }
+        }
+
+        AsyncFunction("photoCaptureStage") { (requestId: String, stage: String) -> [String: Any]? in
+            guard let capture = await MainActor.run(body: { self.photoCaptures[requestId] }) else {
+                throw BluetoothSdkError(code: "photo_released", message: "No photo capture \(requestId).")
+            }
+            switch stage {
+            case "captured":
+                try await capture.captured()
+                return nil
+            case "preview":
+                return try await capture.preview().values
+            default:
+                return try await capture.photo().values
+            }
+        }
+
+        AsyncFunction("releasePhotoCapture") { (requestId: String) in
+            await MainActor.run { self.photoCaptures.removeValue(forKey: requestId)?.release() }
+        }
+
+        // A photo file on the phone (from the glasses Wi-Fi link, or a stream frame): its thumbnail beside it.
+        AsyncFunction("makePhotoThumbnail") { (fileUri: String) -> [String: Any]? in
+            PhotoThumbnails.make(fileUri)?.values
         }
 
         // MARK: - OTA Commands
@@ -656,9 +789,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         // MARK: - Version Info Commands
 
+        // The OTA check asks again after request_timeout, so the code has to reach JS intact.
         AsyncFunction("requestVersionInfo") {
             let sdk = await MainActor.run { self.bluetoothSdk() }
-            return try await sdk.requestVersionInfo().dictionary
+            do {
+                return try await sdk.requestVersionInfo().dictionary
+            } catch let error as BluetoothSdkError {
+                throw codedBridgeError(error)
+            }
         }
 
         // MARK: - Power Control Commands
@@ -732,16 +870,16 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         // MARK: - Live PCM output stream (miniapp speaker.createStream)
 
-        // jitterMs is accepted for signature parity with Android and ignored: AVAudioEngine's
-        // scheduled-buffer playout has no equivalent fixed track buffer to size, so there is no
-        // knob here that would mean the same thing.
+        // jitterMs (default 500, 80-500 as on Android): playback starts once that much audio is
+        // queued, or on close, so a sound shorter than the cushion still plays.
         AsyncFunction("pcmStreamOpen") {
-            (streamId: String, sampleRate: Int, channels: Int, volume: Double, _: Int?) async throws in
+            (streamId: String, sampleRate: Int, channels: Int, volume: Double, jitterMs: Int?) async throws in
             try PcmStreamManager.open(
                 streamId: streamId,
                 sampleRate: sampleRate,
                 channels: channels,
-                volume: Float(volume)
+                volume: Float(volume),
+                jitterMs: jitterMs
             )
         }
 
@@ -757,6 +895,19 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
         AsyncFunction("pcmStreamAbort") { (streamId: String) async in
             await PcmStreamManager.abort(streamId: streamId)
+        }
+
+        // Native HTTP GET of raw s16le mono PCM, played as it downloads. Async, so the download
+        // and playback never hold Expo's shared module queue.
+        AsyncFunction("pcmStreamPlayUrl") {
+            (streamId: String, url: String, sampleRate: Int, volume: Double, jitterMs: Int?) async throws -> [String: Int64] in
+            try ["durationMs": await PcmStreamManager.playUrl(
+                streamId: streamId,
+                url: url,
+                sampleRate: sampleRate,
+                volume: Float(volume),
+                jitterMs: jitterMs
+            )]
         }
 
         AsyncFunction("getGlassesMediaVolume") { () async throws -> [String: Any] in
@@ -817,26 +968,72 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
-        AsyncFunction("restartTranscriber") {
-            await MainActor.run {
-                DeviceManager.shared.restartTranscriber()
+        // Loads the keyword spotter from the Speech-page model directory; disabling releases it.
+        AsyncFunction("setWakeWordDetection") { (enabled: Bool, modelDir: String?) async throws in
+            #if !os(macOS)
+                try await WakeWordDetector.shared.configure(enabled: enabled, modelDir: modelDir)
+            #else
+                if enabled {
+                    throw NSError(domain: "WakeWordDetector", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Native wake-word detection is not available on macOS"])
+                }
+            #endif
+        }
+
+        AsyncFunction("isSttModelLoaded") { (path: String) async -> Bool in
+            await DeviceManager.shared.isSttModelLoaded(path)
+        }
+
+        // Final text after its local_transcription event was sent, or null. Never throws.
+        AsyncFunction("finishTranscription") { () async -> String? in
+            await DeviceManager.shared.finishTranscription()
+        }
+
+        AsyncFunction("restartTranscriber") { () async throws in
+            guard await DeviceManager.shared.restartTranscriber() else {
+                throw NSError(domain: "SherpaOnnxTranscriber", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "Could not load the speech model"])
             }
         }
 
-        // On-device Apple Speech + Translation pipeline (the Easy2Say stack).
+        // Translation pipeline: Gemini 4 Live Translate ("auto"), Tibetan-In REST
+        // ("tibetan_in"), or on-device Apple Speech + Translation ("local").
         // `pairs` is [{source, target}] BCP-47 wire tags; ignored when inactive.
         // `probeReason` carries the probe verdict so a late failure can report
         // why the hop was expected to work.
-        AsyncFunction("setLocalTranslation") { (active: Bool, pairs: [[String: String]], probeReason: String?) in
+        Function("getLocalSpeechCapabilities") { () -> [String: Bool] in
+            TranslationEngineMode.capabilities
+        }
+
+        AsyncFunction("setLocalTranslation") { (active: Bool, pairs: [[String: String]], probeReason: String?, engine: String?) in
             await MainActor.run {
-                DeviceManager.shared.setLocalTranslation(active: active, pairs: pairs, probeReason: probeReason)
+                DeviceManager.shared.setLocalTranslation(
+                    active: active,
+                    pairs: pairs,
+                    probeReason: probeReason,
+                    engine: engine
+                )
             }
         }
 
-        // Whether the on-device hop can serve `pairs` right now — the engine
-        // probes before activating so an unavailable hop falls back to cloud.
-        AsyncFunction("probeLocalTranslation") { (pairs: [[String: String]]) -> [String: Any] in
-            await DeviceManager.shared.probeLocalTranslation(pairs: pairs)
+        // Whether the requested translation engine can serve `pairs` right now —
+        // the engine probes before activating so an unavailable hop falls back cleanly.
+        AsyncFunction("probeLocalTranslation") { (pairs: [[String: String]], engine: String?) -> [String: Any] in
+            await DeviceManager.shared.probeLocalTranslation(pairs: pairs, engine: engine)
+        }
+
+        // Runtime iOS Keychain Gemini API key management (`keychain > none`).
+        // Returns ONLY `{ configured: Bool, source: "keychain" | "none" }` — never raw key bytes.
+        AsyncFunction("setGeminiApiKey") { (key: String) -> [String: Any] in
+            await MainActor.run {
+                DeviceManager.shared.setGeminiApiKey(key)
+            }
+        }
+
+        AsyncFunction("getGeminiApiKeyStatus") { () -> [String: Any] in
+            await MainActor.run {
+                DeviceManager.shared.getGeminiApiKeyStatus()
+            }
         }
 
         // Transcribe-only Apple Speech pipeline (Contract A): `locales` are
@@ -854,6 +1051,27 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
         // the Apple engine.
         AsyncFunction("probeLocalTranscription") { (locales: [String]) -> [String: Any] in
             await DeviceManager.shared.probeLocalTranscription(locales: locales)
+        }
+
+        // Phone-side Silero speech activity on microphone PCM; disabling releases the model.
+        AsyncFunction("setSpeechActivityDetection") { (enabled: Bool, options: [String: Any]?) async throws in
+            #if !os(macOS)
+                let minSilenceMs = (options?["minSilenceMs"] as? NSNumber)?.intValue
+                try await SpeechActivityMonitor.shared.setEnabled(enabled, minSilenceMs: minSilenceMs)
+            #else
+                if enabled {
+                    throw NSError(domain: "SpeechActivity", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Native speech activity detection is not available on macOS"])
+                }
+            #endif
+        }
+
+        // Immediately recycle active on-device Apple Speech recognition task(s) with fresh
+        // SpeechBiasStore hotwords/window (called when speaker taps any line or Resync).
+        AsyncFunction("resetSpeechRecognition") { (locale: String?) in
+            await MainActor.run {
+                DeviceManager.shared.resetSpeechRecognition(locale: locale)
+            }
         }
 
         // MARK: - Display Commands
@@ -1043,12 +1261,14 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             sendEvent("rgb_led_control_response", response.values)
         case let .streamStatus(status):
             sendEvent("stream_status", status.values)
-        case let .keepAliveAck(ack):
-            sendEvent("keep_alive_ack", ack.values)
+        case let .messageDeliveryFailed(event):
+            sendEvent("message_delivery_failed", event.values)
         case let .otaStartAck(event):
             sendEvent("ota_start_ack", event.values)
         case let .otaStatus(event):
             sendEvent("ota_status", event.values)
+        case let .besCrashDetected(event):
+            sendEvent("bes_crash_detected", event.values)
         case let .settingsAck(event):
             sendEvent("settings_ack", event.values)
         case let .versionInfo(event):
@@ -1088,7 +1308,9 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
 
     @MainActor
     public func mentraBluetoothSDK(_: MentraBluetoothSDK, didFail error: BluetoothSdkError) {
-        sendEvent("pair_failure", ["error": error.message])
+        var body: [String: Any] = ["error": error.message]
+        if let failureCode = error.failureCode { body["code"] = failureCode }
+        sendEvent("pair_failure", body)
     }
 }
 
@@ -1114,8 +1336,13 @@ private extension Device {
             model: DeviceModel.fromDeviceType(model),
             name: name,
             identifier: identifier?.isEmpty == true ? nil : identifier,
+            projectName: (values["projectName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             rssi: rssi,
-            id: id
+            id: id,
+            pairingMode: values["pairingMode"] as? Bool,
+            pairingCode: (values["pairingCode"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            // The pairing flow reads it to tell a declined secure pair from a failed legacy one.
+            securePairingCapable: values["securePairingCapable"] as? Bool
         )
     }
 }
@@ -1125,7 +1352,8 @@ private extension ConnectOptions {
         self.init(
             saveAsDefault: values?["saveAsDefault"] as? Bool ?? true,
             cancelExistingConnectionAttempt: values?["cancelExistingConnectionAttempt"] as? Bool ?? true,
-            requiresAncs: values?["requiresAncs"] as? Bool ?? true
+            requiresAncs: values?["requiresAncs"] as? Bool ?? true,
+            enableTransportBridging: values?["enableTransportBridging"] as? Bool ?? true
         )
     }
 }

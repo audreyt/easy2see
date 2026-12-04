@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import subprocess
 import sys
-from artifacts import BUNDLE_ID, digest, package_mac_app, packaged_backend, probe_framework_copy, probe_signing, validate_profile, verify_pr_ota, verify_private_signing
+from artifacts import BUNDLE_ID, app_build_settings, archive_entitlements, digest, package_mac_app, packaged_backend, probe_framework_copy, probe_signing, validate_profile, verify_pr_ota, verify_private_signing
 
 
 class MacPackageTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class MacPackageTests(unittest.TestCase):
             (app / "Mentra").write_bytes(b"test app")
             (app / "main.jsbundle").write_bytes(b"test JavaScript")
             (app / "EXConstants.bundle/app.config").write_bytes(b"{}")
-            manifest = {"executableSha256": digest(app / "Mentra"), "javascriptSha256": digest(app / "main.jsbundle")}
+            manifest = {"app": "Mentra.app", "executableSha256": digest(app / "Mentra"), "javascriptSha256": digest(app / "main.jsbundle")}
             packaged = None
 
             def command(*args):
@@ -71,9 +71,7 @@ class OtaPinTests(unittest.TestCase):
         (self.app / "EXConstants.bundle").mkdir(parents=True)
         self.sha = "a" * 40
         self.url = f"https://artifactscdn.mentraglass.com/Mentra-Community/MentraOS/releases/pr-builds/ota-pr-42-{self.sha}.json"
-        # Hermes stores this ASCII URL as a byte string, not executable JS text.
-        (self.app / "main.jsbundle").write_bytes(b"\x00\xff" + self.url.encode() + b"\x00")
-        self.config({"extra": {"unrelated": "keep"}})
+        self.config({"extra": {"unrelated": "keep", "mentraBuild": {"schemaVersion": 2, "otaManifestUrl": self.url}}})
 
     def config(self, value):
         (self.app / "EXConstants.bundle/app.config").write_text(json.dumps(value))
@@ -82,25 +80,23 @@ class OtaPinTests(unittest.TestCase):
         return verify_pr_ota(self.app, "Mentra-Community/MentraOS", coordinates.get("pr", 42),
                              coordinates.get("sha", self.sha))
 
-    def test_accepts_embedded_pin_for_both_iphone_and_mac(self):
+    def test_accepts_the_packaged_pin_for_both_iphone_and_mac(self):
         self.assertEqual(self.verify(), self.url)
 
-    def test_rejects_disabled_ota_and_stale_head_or_pr(self):
+    def test_rejects_stale_head_or_pr(self):
         for coordinates in [{"pr": 43}, {"sha": "b" * 40}]:
             with self.subTest(coordinates=coordinates), self.assertRaisesRegex(ValueError, "OTA disabled or stale"):
                 self.verify(**coordinates)
-        (self.app / "main.jsbundle").write_bytes(b"bundle without OTA configuration")
-        with self.assertRaisesRegex(ValueError, "OTA disabled or stale"):
-            self.verify()
 
-    def test_packaged_config_cannot_silently_disable_or_override_embedded_pin(self):
-        for pin in [None, {}, {"schemaVersion": 2, "otaManifestUrl": self.url},
-                    *[{"schemaVersion": 1, "otaManifestUrl": value} for value in [None, "", "https://old/pin.json"]]]:
-            self.config({"extra": {"mentraPrBuild": pin}})
+    def test_rejects_a_missing_disabled_or_stale_packaged_pin(self):
+        for pin in [None, {}, {"schemaVersion": 1, "otaManifestUrl": self.url},
+                    *[{"schemaVersion": 2, "otaManifestUrl": value} for value in [None, "", "https://old/pin.json"]]]:
+            self.config({"extra": {"mentraBuild": pin}})
             with self.subTest(pin=pin), self.assertRaisesRegex(ValueError, "OTA disabled or stale"):
                 self.verify()
-        self.config({"extra": {"mentraPrBuild": {"schemaVersion": 1, "otaManifestUrl": self.url}}})
-        self.assertEqual(self.verify(), self.url)
+        self.config({"extra": {}})
+        with self.assertRaisesRegex(ValueError, "OTA disabled or stale"):
+            self.verify()
 
     def test_requires_exported_expo_config(self):
         (self.app / "EXConstants.bundle/app.config").unlink()
@@ -113,17 +109,18 @@ class BackendTests(unittest.TestCase):
     compilation = {"mobileFingerprint": fingerprint}
 
     def env(self, **change):
-        return {"EXPO_PUBLIC_BUILD_ENV": "dev", "GITHUB_BASE_REF": "dev", "MENTRA_PR_MOBILE_FINGERPRINT": self.fingerprint, **change}
+        return {"EXPO_PUBLIC_BUILD_ENV": "dev", "GITHUB_BASE_REF": "dev", "MENTRA_MOBILE_FINGERPRINT": self.fingerprint, **change}
 
     def test_records_the_backend_selected_by_the_pr_base(self):
         self.assertEqual(packaged_backend(self.compilation, self.env()), "dev")
         self.assertEqual(packaged_backend(self.compilation, self.env(EXPO_PUBLIC_BUILD_ENV="staging", GITHUB_BASE_REF="staging")), "staging")
-        # Other PR bases keep the existing dev app.
-        self.assertEqual(packaged_backend(self.compilation, self.env(GITHUB_BASE_REF="main")), "dev")
+        # Other PR bases keep the existing dev app; a PR into main has no PR build.
+        self.assertEqual(packaged_backend(self.compilation, self.env(GITHUB_BASE_REF="feature")), "dev")
 
     def test_never_relabels_another_backend_or_a_different_compilation(self):
         for change in [{"GITHUB_BASE_REF": "staging"}, {"EXPO_PUBLIC_BUILD_ENV": "staging"},
                        {"EXPO_PUBLIC_BUILD_ENV": "staging", "GITHUB_BASE_REF": "main"},
+                       {"EXPO_PUBLIC_BUILD_ENV": "staging", "GITHUB_BASE_REF": "feature"},
                        {"EXPO_PUBLIC_BUILD_ENV": "prod", "GITHUB_BASE_REF": "prod"}]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "PR base"):
                 packaged_backend(self.compilation, self.env(**change))
@@ -194,6 +191,42 @@ class SigningProbeTests(unittest.TestCase):
                 probe_signing(output, "owned.keychain-db", Path("Turf.framework"))
             private.assert_called_once_with("owned.keychain-db", self.certificate)
             framework.assert_called_once_with(Path("Turf.framework"), "owned.keychain-db", self.certificate)
+
+
+class ArchiveEntitlementTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = {"TeamIdentifier": ["TEAM"], "ApplicationIdentifierPrefix": ["TEAM"],
+                        "Entitlements": {"get-task-allow": False, "application-identifier": f"TEAM.{BUNDLE_ID}",
+                                         "aps-environment": "production", "keychain-access-groups": ["TEAM.*"]}}
+
+    def settings(self, folder, entitlements):
+        (Path(folder) / "App.entitlements").write_bytes(plistlib.dumps(entitlements))
+        return {"PROJECT_DIR": folder, "CODE_SIGN_ENTITLEMENTS": "App.entitlements",
+                "PRODUCT_BUNDLE_IDENTIFIER": BUNDLE_ID, "PRODUCT_TYPE": "com.apple.product-type.application"}
+
+    def test_expands_the_file_and_adds_only_the_profile_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            settings = self.settings(folder, {"aps-environment": "development", "keychain-access-groups": [
+                "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)", "${TeamIdentifierPrefix}com.example.cache"]})
+            self.assertEqual(archive_entitlements(settings, self.profile), {
+                "aps-environment": "development",
+                "keychain-access-groups": [f"TEAM.{BUNDLE_ID}", "TEAM.com.example.cache"],
+                "application-identifier": f"TEAM.{BUNDLE_ID}",
+                "com.apple.developer.team-identifier": "TEAM", "get-task-allow": False})
+
+    def test_rejects_unknown_variables_and_another_app(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(KeyError):
+                archive_entitlements(self.settings(folder, {"group": "$(UNKNOWN)"}), self.profile)
+            with self.assertRaises(ValueError):
+                archive_entitlements({**self.settings(folder, {}), "PRODUCT_BUNDLE_IDENTIFIER": "other"}, self.profile)
+
+    def test_selects_the_one_application_target(self):
+        app = {"PRODUCT_TYPE": "com.apple.product-type.application"}
+        pod = {"PRODUCT_TYPE": "com.apple.product-type.framework"}
+        self.assertIs(app_build_settings([{"buildSettings": pod}, {"buildSettings": app}]), app)
+        with self.assertRaises(ValueError):
+            app_build_settings([{"buildSettings": pod}])
 
 
 if __name__ == "__main__":

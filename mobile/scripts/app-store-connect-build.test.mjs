@@ -5,6 +5,7 @@ import test from "node:test"
 import {
   assignBuildToGroup,
   appStoreInventory,
+  canonicalMarketingVersion,
   collectPaginatedData,
   createAppStoreConnectClient,
   ensurePublicBetaGroup,
@@ -249,6 +250,26 @@ test("inventories the current public App Store build and maximum allocated build
   assert.match(api.calls[0].resource, /filter%5Bapp%5D=app-1/)
 })
 
+test("reports a public App Store version named without its trailing zero in three parts", async () => {
+  const api = client([
+    {data: [], links: {next: null}},
+    {
+      data: [
+        {id: "version-321", attributes: {versionString: "3.2.1", appStoreState: "READY_FOR_SALE"}},
+        {id: "version-33", attributes: {versionString: "3.3", appStoreState: "READY_FOR_SALE"}},
+      ],
+      links: {next: null},
+    },
+    {data: {id: "build-33", attributes: {version: "303000428"}}},
+  ])
+  const inventory = await appStoreInventory(api, {
+    app: {id: "app-1", attributes: {bundleId: "com.mentra.mentra"}},
+  })
+  assert.equal(inventory.current.versionId, "version-33")
+  assert.equal(inventory.current.marketingVersion, "3.3.0")
+  assert.equal(inventory.current.buildNumber, 303000428)
+})
+
 test("allows a new App Store app with no public version", async () => {
   const api = client([
     {data: [], links: {next: null}},
@@ -468,6 +489,21 @@ test("does not post when the group already contains the build", async () => {
   const api = client([
     {data: [{id: "group-1", attributes: {name: "Mentra Dev", isInternalGroup: true}}]},
     {data: [{type: "builds", id: "build-1"}]},
+  ])
+  const result = await assignBuildToGroup(api, {
+    appId: "app-1",
+    buildId: "build-1",
+    groupName: "Mentra Dev",
+    expectedInternal: true,
+  })
+  assert.equal(result.reused, true)
+  assert.equal(api.calls.length, 2)
+})
+
+test("does not post to a group that receives every build automatically", async () => {
+  const api = client([
+    {data: [{id: "group-1", attributes: {name: "Mentra Dev", isInternalGroup: true, hasAccessToAllBuilds: true}}]},
+    {data: []},
   ])
   const result = await assignBuildToGroup(api, {
     appId: "app-1",
@@ -775,9 +811,24 @@ test("follows every TestFlight relationship page before posting", async () => {
   assert.equal(api.calls.length, 2)
 })
 
+test("names App Store versions in the three-part form the bundle uses", () => {
+  assert.equal(canonicalMarketingVersion("3.3"), "3.3.0")
+  assert.equal(canonicalMarketingVersion("3"), "3.0.0")
+  assert.equal(canonicalMarketingVersion("3.3.0"), "3.3.0")
+  assert.equal(canonicalMarketingVersion("3.2.1"), "3.2.1")
+  assert.equal(canonicalMarketingVersion("3.3.0.1"), "3.3.0.1")
+  assert.equal(canonicalMarketingVersion("3.3-beta"), "3.3-beta")
+  assert.equal(canonicalMarketingVersion("03.3"), "03.3")
+})
+
 test("recognizes the exact build after App Store submission", async () => {
   const api = client([
-    {data: [{id: "version-1", attributes: {appStoreState: "WAITING_FOR_REVIEW"}}]},
+    {
+      data: [
+        {id: "version-0", attributes: {versionString: "3.0.0", appStoreState: "READY_FOR_SALE"}},
+        {id: "version-1", attributes: {versionString: "3.1.0", appStoreState: "WAITING_FOR_REVIEW"}},
+      ],
+    },
     {data: {type: "builds", id: "build-1"}},
   ])
   const status = await productionSubmissionStatus(api, {
@@ -787,34 +838,119 @@ test("recognizes the exact build after App Store submission", async () => {
   })
   assert.equal(status.promoted, true)
   assert.equal(status.state, "WAITING_FOR_REVIEW")
+  assert.equal(status.version.id, "version-1")
   // Versions are listed through the app; the top-level collection answers 403.
   assert.match(api.calls[0].resource, /^\/v1\/apps\/app-1\/appStoreVersions\?/)
-  assert.match(api.calls[0].resource, /filter%5BversionString%5D=3\.1\.0/)
+  assert.match(api.calls[0].resource, /filter%5Bplatform%5D=IOS/)
+  assert.doesNotMatch(api.calls[0].resource, /filter%5BversionString%5D/)
   assert.doesNotMatch(api.calls[0].resource, /filter%5Bapp%5D/)
+  assert.equal(api.calls[1].resource, "/v1/appStoreVersions/version-1/relationships/build")
+})
+
+test("matches an App Store version named without its trailing zero", async () => {
+  const api = client([
+    {
+      data: [
+        {id: "version-321", attributes: {versionString: "3.2.1", appStoreState: "READY_FOR_SALE"}},
+        {id: "version-33", attributes: {versionString: "3.3", appStoreState: "PENDING_DEVELOPER_RELEASE"}},
+        {id: "version-331", attributes: {versionString: "3.3.1", appStoreState: "PREPARE_FOR_SUBMISSION"}},
+      ],
+    },
+    {data: {type: "builds", id: "build-1"}},
+  ])
+  const status = await productionSubmissionStatus(api, {appId: "app-1", versionString: "3.3.0", buildId: "build-1"})
+  assert.equal(status.version.id, "version-33")
+  assert.equal(status.state, "PENDING_DEVELOPER_RELEASE")
+  assert.equal(status.promoted, true)
+  assert.equal(api.calls[1].resource, "/v1/appStoreVersions/version-33/relationships/build")
+})
+
+test("refuses an App Store version whose name matches two versions", async () => {
+  const api = client([
+    {
+      data: [
+        {id: "version-33", attributes: {versionString: "3.3", appStoreState: "PENDING_DEVELOPER_RELEASE"}},
+        {id: "version-330", attributes: {versionString: "3.3.0", appStoreState: "PREPARE_FOR_SUBMISSION"}},
+      ],
+    },
+  ])
+  await assert.rejects(
+    productionSubmissionStatus(api, {appId: "app-1", versionString: "3.3.0", buildId: "build-1"}),
+    /Expected exactly one iOS App Store version 3\.3\.0, found 2/,
+  )
+})
+
+test("reports an absent App Store version when no name matches", async () => {
+  const api = client([
+    {data: [{id: "version-321", attributes: {versionString: "3.2.1", appStoreState: "READY_FOR_SALE"}}]},
+  ])
+  const status = await productionSubmissionStatus(api, {appId: "app-1", versionString: "3.3.0", buildId: "build-1"})
+  assert.deepEqual(status, {version: null, state: "ABSENT", attachedBuildId: null, promoted: false})
 })
 
 test("reports an editable version attached to an earlier build as not yet promoted", async () => {
   const api = client([
-    {data: [{id: "version-1", attributes: {appStoreState: "REJECTED"}}]},
+    {data: [{id: "version-1", attributes: {versionString: "3.1.1", appStoreState: "REJECTED"}}]},
     {data: {type: "builds", id: "build-old"}},
   ])
   const status = await productionSubmissionStatus(api, {appId: "app-1", versionString: "3.1.1", buildId: "build-new"})
   assert.equal(status.promoted, false)
   assert.equal(status.state, "REJECTED")
   assert.equal(status.attachedBuildId, "build-old")
-  const submitted = client([
-    {data: [{id: "version-1", attributes: {appStoreState: "IN_REVIEW"}}]},
+})
+
+test("replaces an earlier build still waiting for or in review", async () => {
+  for (const state of ["WAITING_FOR_REVIEW", "IN_REVIEW"]) {
+    const api = client([
+      {data: [{id: "version-1", attributes: {versionString: "3.1.1", appStoreState: state}}]},
+      {data: {type: "builds", id: "build-old"}},
+    ])
+    const status = await productionSubmissionStatus(api, {appId: "app-1", versionString: "3.1.1", buildId: "build-new"})
+    assert.equal(status.promoted, false)
+    assert.equal(status.replacing, true)
+    assert.equal(status.attachedBuildId, "build-old")
+  }
+})
+
+test("keeps waiting while a replaced build's review is cancelled", async () => {
+  const api = client([
+    {data: [{id: "version-1", attributes: {versionString: "3.1.1", appStoreState: "WAITING_FOR_REVIEW"}}]},
+    {data: {type: "builds", id: "build-old"}},
+    {data: [{id: "version-1", attributes: {versionString: "3.1.1", appStoreState: "WAITING_FOR_REVIEW"}}]},
+    {data: {type: "builds", id: "build-new"}},
+  ])
+  const status = await waitForProductionSubmission(api, {
+    appId: "app-1",
+    versionString: "3.1.1",
+    buildId: "build-new",
+    attempts: 2,
+    delay: 0,
+  })
+  assert.equal(status.promoted, true)
+})
+
+test("refuses to replace an approved or released build", async () => {
+  const approved = client([
+    {data: [{id: "version-1", attributes: {versionString: "3.1.1", appStoreState: "PENDING_DEVELOPER_RELEASE"}}]},
     {data: {type: "builds", id: "build-old"}},
   ])
   await assert.rejects(
-    productionSubmissionStatus(submitted, {appId: "app-1", versionString: "3.1.1", buildId: "build-new"}),
-    /attached to build build-old, not build-new/,
+    productionSubmissionStatus(approved, {appId: "app-1", versionString: "3.1.1", buildId: "build-new"}),
+    /PENDING_DEVELOPER_RELEASE with build build-old, not build-new\. .*Developer Reject/,
+  )
+  const released = client([
+    {data: [{id: "version-1", attributes: {versionString: "3.1.1", appStoreState: "READY_FOR_SALE"}}]},
+    {data: {type: "builds", id: "build-old"}},
+  ])
+  await assert.rejects(
+    productionSubmissionStatus(released, {appId: "app-1", versionString: "3.1.1", buildId: "build-new"}),
+    /READY_FOR_SALE with build build-old, not build-new\. A new build needs a new version/,
   )
 })
 
 test("recognizes a build that App Store Connect is processing for distribution", async () => {
   const api = client([
-    {data: [{id: "version-1", attributes: {appStoreState: "PROCESSING_FOR_DISTRIBUTION"}}]},
+    {data: [{id: "version-1", attributes: {versionString: "3.1.0", appStoreState: "PROCESSING_FOR_DISTRIBUTION"}}]},
     {data: {type: "builds", id: "build-1"}},
   ])
   const status = await productionSubmissionStatus(api, {
@@ -828,9 +964,9 @@ test("recognizes a build that App Store Connect is processing for distribution",
 
 test("waits for the App Store version to leave preparation", async () => {
   const api = client([
-    {data: [{id: "version-1", attributes: {appStoreState: "PREPARE_FOR_SUBMISSION"}}]},
+    {data: [{id: "version-1", attributes: {versionString: "3.1.0", appStoreState: "PREPARE_FOR_SUBMISSION"}}]},
     {data: {type: "builds", id: "build-1"}},
-    {data: [{id: "version-1", attributes: {appStoreState: "IN_REVIEW"}}]},
+    {data: [{id: "version-1", attributes: {versionString: "3.1.0", appStoreState: "IN_REVIEW"}}]},
     {data: {type: "builds", id: "build-1"}},
   ])
   const status = await waitForProductionSubmission(api, {
@@ -841,4 +977,18 @@ test("waits for the App Store version to leave preparation", async () => {
     delay: 0,
   })
   assert.equal(status.state, "IN_REVIEW")
+})
+
+test("finds the app whose bundle ID matches exactly when the filter also returns longer ones", async () => {
+  const api = client([
+    {
+      data: [
+        {id: "app-2", attributes: {bundleId: "com.mentra.example.widget"}},
+        {id: "app-1", attributes: {bundleId: "com.mentra.example"}},
+      ],
+    },
+  ])
+  const app = await findApp(api, "com.mentra.example")
+  assert.equal(app.id, "app-1")
+  assert.match(api.calls[0].resource, /filter%5BbundleId%5D=com.mentra.example/)
 })

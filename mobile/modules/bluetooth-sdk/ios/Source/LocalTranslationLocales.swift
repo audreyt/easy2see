@@ -97,6 +97,46 @@ enum LocalTranslationLocales {
         }
     }
 
+    /**
+     * Engine-aware pre-probe for Gemini Live / Tibetan-In modes.
+     * Returns a non-nil verdict when Gemini short-circuits Apple `LanguageAvailability`
+     * (e.g. `"bo-IN"` or `"tibetan_in"` where Apple returns `"unsupported"`), or `nil`
+     * when the caller should fall through to Apple `LocalTranslationPipeline.probe(pairs:)`.
+     * Pure and Foundation-only so `swift test` locks the policy on macOS.
+     */
+    static func geminiProbeDecision(
+        engine: String?,
+        hasGeminiApiKey: Bool,
+        isOnline: Bool = true,
+        pairs: [[String: String]]
+    ) -> (available: Bool, reason: String)? {
+        let mode = TranslationEngineMode(wireValue: engine)
+        let firstTarget = pairs.compactMap { pair -> String? in
+            let trimmed = pair["target"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }.first
+        let hasTarget = firstTarget != nil
+        let targetIsTibetan = firstTarget.map(GeminiTranslationConfig.isTibetanLanguage) ?? false
+
+        switch mode {
+        case .local:
+            return nil
+        case .auto:
+            if targetIsTibetan {
+                guard hasGeminiApiKey else { return (false, "gemini-no-key") }
+                guard isOnline else { return (false, "gemini-offline") }
+                return (true, "gemini-live")
+            }
+            guard hasGeminiApiKey, hasTarget else { return nil }
+            return (true, "gemini-live")
+        case .tibetanIn:
+            guard hasTarget else { return (false, "no-target") }
+            guard hasGeminiApiKey else { return (false, "gemini-no-key") }
+            guard isOnline else { return (false, "gemini-offline") }
+            return (true, "gemini-live")
+        }
+    }
+
     /// What a speech-lane recognition-task error means for the lane.
     /// Ported from Easy2Say's
     /// LiveTranscriptionSession.LegacyRecognitionErrorDisposition.
@@ -220,5 +260,253 @@ enum LocalTranslationLocales {
         }
         guard lastChangeAt != .distantPast else { return .none }
         return now.timeIntervalSince(lastChangeAt) >= stableMs ? .promote : .none
+    }
+
+    // MARK: - Teleprompter Transcription Anti-Stuck & Resync Policies
+
+    /// Calm promotion & rollover windows for `.transcription` mode (teleprompter voice-follow):
+    /// avoids tearing down `SFSpeechRecognitionTask` during 1.2–3.0s stage breath pauses while
+    /// keeping utterances safely under Apple's ~60s on-device recognition cap.
+    static let transcriptionStablePromoteMs: TimeInterval = 4.5
+    static let transcriptionMaxUtteranceMs: TimeInterval = 48.0
+    static let transcriptionMaxRetryBackoffSec: TimeInterval = 3.5
+
+    /// Indefinite capped exponential backoff for `.transcription` mode so transient Apple
+    /// Speech errors can NEVER permanently kill voice-follow mid-talk (`0.5, 1.0, 2.0, 3.5, ...`).
+    static func transcriptionRetryDelay(attempt: Int) -> TimeInterval {
+        let clampedAttempt = max(1, attempt)
+        let exp = min(clampedAttempt - 1, 10)
+        return min(0.5 * pow(2.0, Double(exp)), transcriptionMaxRetryBackoffSec)
+    }
+
+    /// True if `laneLocale` should be recycled for `resetSpeechRecognition(locale:)`.
+    /// `nil`, empty, `"auto"`, or `"*"` matches every active lane.
+    static func matchesResetLocale(laneLocale: String, requestedLocale: String?) -> Bool {
+        let raw = (requestedLocale ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+        if raw.isEmpty || raw.lowercased() == "auto" || raw == "*" {
+            return true
+        }
+        let laneNorm = speechLocaleIdentifier(for: laneLocale.replacingOccurrences(of: "_", with: "-")).lowercased()
+        let reqNorm = speechLocaleIdentifier(for: raw).lowercased()
+        if laneNorm == reqNorm {
+            return true
+        }
+        if let laneScript = chineseScript(laneNorm), let reqScript = chineseScript(reqNorm) {
+            return laneScript == reqScript
+        }
+        let lanePrimary = laneNorm.split(separator: "-").first
+        let reqPrimary = reqNorm.split(separator: "-").first
+        return lanePrimary != nil && lanePrimary == reqPrimary
+    }
+
+    /// Active-speech stall watchdog for `.transcription` mode: accumulates duration of voiced
+    /// 16 kHz PCM frames (RMS >= `voicedRmsThreshold`) received with ZERO recognizer callbacks.
+    /// Silence never triggers false recycles; once voiced speech reaches `stallThresholdSeconds`
+    /// (default 8.0s) with no callbacks, triggers a clean lane recycle (rate-limited by cooldown).
+    struct SpeechStallWatchdog: Equatable {
+        let voicedRmsThreshold: Double
+        let stallThresholdSeconds: TimeInterval
+        let minCooldownSeconds: TimeInterval
+
+        private(set) var voicedAccumulatedSeconds: TimeInterval = 0
+        private(set) var lastRecycleAt: Date = .distantPast
+        private(set) var lastResultAt: Date = .distantPast
+
+        init(
+            voicedRmsThreshold: Double = 320.0,
+            stallThresholdSeconds: TimeInterval = 8.0,
+            minCooldownSeconds: TimeInterval = 8.0
+        ) {
+            self.voicedRmsThreshold = voicedRmsThreshold
+            self.stallThresholdSeconds = stallThresholdSeconds
+            self.minCooldownSeconds = minCooldownSeconds
+        }
+
+        mutating func markStarted(at now: Date) {
+            voicedAccumulatedSeconds = 0
+            lastRecycleAt = now
+            lastResultAt = now
+        }
+
+        mutating func noteRecognizerCallback(at now: Date) {
+            voicedAccumulatedSeconds = 0
+            lastResultAt = now
+        }
+
+        mutating func noteAudioFrame(pcm16le data: Data, sampleRate: Double = 16_000, now: Date) -> Bool {
+            let samples = data.count / 2
+            guard samples > 0, sampleRate > 0 else { return false }
+            let durationSec = Double(samples) / sampleRate
+            let rms = TibetanAudioVadChunker.computeRms(data)
+            return noteAudioRms(rms: rms, durationSec: durationSec, now: now)
+        }
+
+        mutating func noteAudioRms(rms: Double, durationSec: TimeInterval, now: Date) -> Bool {
+            guard durationSec > 0 else { return false }
+            if rms >= voicedRmsThreshold {
+                voicedAccumulatedSeconds += durationSec
+            }
+            guard voicedAccumulatedSeconds >= stallThresholdSeconds else {
+                return false
+            }
+            if lastRecycleAt != .distantPast,
+               now.timeIntervalSince(lastRecycleAt) < minCooldownSeconds {
+                return false
+            }
+            voicedAccumulatedSeconds = 0
+            lastRecycleAt = now
+            return true
+        }
+    }
+
+    /// Strict monotonic callback gate for a single speech-recognition lane:
+    /// rejects callbacks stamped with any superseded `generation` (e.g. cancelled or rolled-over
+    /// `SFSpeechRecognitionTask` firing a late XPC reply) AND rejects out-of-order `seq` numbers
+    /// within the current generation so older callbacks can never overtake newer ones.
+    struct TranscriptionCallbackGate: Equatable {
+        private(set) var currentGeneration: Int = 0
+        private(set) var lastAcceptedSeq: UInt64 = 0
+
+        mutating func advanceGeneration() -> Int {
+            currentGeneration &+= 1
+            lastAcceptedSeq = 0
+            return currentGeneration
+        }
+
+        mutating func accept(generation: Int, seq: UInt64) -> Bool {
+            guard generation == currentGeneration else { return false }
+            guard seq > lastAcceptedSeq else { return false }
+            lastAcceptedSeq = seq
+            return true
+        }
+    }
+
+    /// Anti-regression guard for `.transcription` mode (teleprompter voice-follow):
+    /// Apple's on-device `zh-TW` / `en-US` `SFSpeechRecognizer` can briefly flicker to a truncated
+    /// leading prefix of the current utterance, OR reset `formattedString` mid-session after a
+    /// breath pause / sliding window shift to a brand-new phrase with `isFinal: false`, OR emit
+    /// an empty/truncated `isFinal: true` on `endAudio`.
+    /// - Allows normal forward growth and in-place homophone revisions of comparable length.
+    /// - Drops severe transient shrinkage ONLY when it shares the same leading prefix as
+    ///   `longestText` (true same-utterance flicker) so downstream highlight never jumps back.
+    /// - Immediately accepts fresh post-pause resets / sliding-window phrases (different leading
+    ///   prefix): flushes prior `longestText` via `priorFinalText` and resets `longestText` to
+    ///   the new phrase with ZERO dropped partials and ZERO 4.5s blind blackouts.
+    /// - Preserves the fuller utterance if `isFinal: true` delivers empty/severely truncated text.
+    struct TranscriptionTextGuard: Equatable {
+        private(set) var longestText: String = ""
+        private(set) var longestAlternatives: [String] = []
+
+        mutating func reset() {
+            longestText = ""
+            longestAlternatives = []
+        }
+
+        struct Decision: Equatable {
+            let shouldEmit: Bool
+            let text: String
+            let alternatives: [String]
+            let priorFinalText: String?
+            let priorFinalAlternatives: [String]
+
+            init(
+                shouldEmit: Bool,
+                text: String,
+                alternatives: [String],
+                priorFinalText: String? = nil,
+                priorFinalAlternatives: [String] = []
+            ) {
+                self.shouldEmit = shouldEmit
+                self.text = text
+                self.alternatives = alternatives
+                self.priorFinalText = priorFinalText
+                self.priorFinalAlternatives = priorFinalAlternatives
+            }
+        }
+
+        private static func normalizedChars(_ s: String) -> [Character] {
+            s.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+
+        /// Returns true ONLY when `candidate` is a truncated leading prefix of `previous`
+        /// (same-utterance transient flicker), NOT a fresh post-pause sentence or sliding suffix.
+        static func isLeadingPrefixFlicker(previous: String, candidate: String) -> Bool {
+            let prevChars = normalizedChars(previous)
+            let candChars = normalizedChars(candidate)
+            guard !candChars.isEmpty, !prevChars.isEmpty else { return true }
+            let compareLen = min(candChars.count, prevChars.count)
+            if candChars.count <= 3 {
+                return prevChars.starts(with: candChars)
+            }
+            var matches = 0
+            for i in 0 ..< compareLen where prevChars[i] == candChars[i] {
+                matches += 1
+            }
+            return Double(matches) / Double(compareLen) >= 0.80
+        }
+
+        mutating func evaluate(
+            text: String,
+            alternatives: [String],
+            isFinal: Bool
+        ) -> Decision {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let prevCount = longestText.count
+            let newCount = trimmed.count
+
+            if isFinal {
+                // If Apple's final came back empty or drastically truncated compared to what this
+                // utterance already recognized, preserve the fuller text (keeping the raw final as
+                // a fallback alternative if non-empty).
+                if prevCount >= 4 && (newCount == 0 || (Double(newCount) < Double(prevCount) * 0.65 && newCount + 2 < prevCount)) {
+                    var mergedAlts = longestAlternatives.isEmpty ? [longestText] : longestAlternatives
+                    if !trimmed.isEmpty && !mergedAlts.contains(trimmed) {
+                        mergedAlts.append(trimmed)
+                    }
+                    let preserved = longestText
+                    reset()
+                    return Decision(shouldEmit: true, text: preserved, alternatives: mergedAlts)
+                }
+                let finalAlts = alternatives.isEmpty ? (trimmed.isEmpty ? [] : [trimmed]) : alternatives
+                reset()
+                return Decision(shouldEmit: !trimmed.isEmpty, text: trimmed, alternatives: finalAlts)
+            }
+
+            guard !trimmed.isEmpty else {
+                return Decision(shouldEmit: false, text: longestText, alternatives: longestAlternatives)
+            }
+
+            let outAlts = alternatives.isEmpty ? [trimmed] : alternatives
+
+            // When a partial shrinks sharply (<75% of longestText and >=3 chars shorter):
+            // - Same leading prefix => transient same-utterance flicker => drop it.
+            // - Different leading prefix => Apple Speech reset `formattedString` after a breath
+            //   pause or shifted to a brand-new phrase => flush prior `longestText` as final,
+            //   reset `longestText` to the new phrase, and emit immediately!
+            if prevCount >= 6 && newCount + 2 < prevCount && Double(newCount) < Double(prevCount) * 0.75 {
+                if Self.isLeadingPrefixFlicker(previous: longestText, candidate: trimmed) {
+                    return Decision(shouldEmit: false, text: longestText, alternatives: longestAlternatives)
+                }
+                let priorText = longestText
+                let priorAlts = longestAlternatives.isEmpty ? [priorText] : longestAlternatives
+                longestText = trimmed
+                longestAlternatives = outAlts
+                return Decision(
+                    shouldEmit: true,
+                    text: trimmed,
+                    alternatives: outAlts,
+                    priorFinalText: priorText,
+                    priorFinalAlternatives: priorAlts
+                )
+            }
+
+            if newCount >= prevCount {
+                longestText = trimmed
+                longestAlternatives = outAlts
+            }
+            return Decision(shouldEmit: true, text: trimmed, alternatives: outAlts)
+        }
     }
 }

@@ -342,10 +342,24 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # GITHUB_TOKEN can never hold the workflows permission, so GitHub checks
+      # each new tag's workflow files against the default branch (dev). Staging
+      # has diverged far from dev, and that check times out as HTTP 403. The
+      # release coordinator App's token holds the permission and skips it.
+      - name: Mint release token
+        id: release-token
+        if: inputs.dry_run != true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.STARTER_KIT_COORDINATOR_APP_ID }}
+          private-key: ${{ secrets.STARTER_KIT_COORDINATOR_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Publish persistent installer downloads
         if: inputs.dry_run != true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
           ARTIFACTS_R2_ACCOUNT_ID: ${{ vars.ARTIFACTS_R2_ACCOUNT_ID }}
           ARTIFACTS_R2_BUCKET: artifactscdn
           ARTIFACTS_R2_ACCESS_KEY_ID: ${{ secrets.ARTIFACTS_R2_ACCESS_KEY_ID }}
@@ -353,17 +367,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="mentra-private-cloud-${{ steps.coordinates.outputs.release_identity }}"
-          status=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > installer-release-response.txt 2>/dev/null && echo found || echo missing)
-          if [[ "$status" == missing ]]; then
-            if ! head -n 1 installer-release-response.txt | grep -Eq '^HTTP/[^ ]+ 404'; then
-              echo "Cannot resolve installer release; authentication/network errors must not be treated as an absent release" >&2
-              exit 1
-            fi
-            gh release create "$tag" --target "${{ inputs.source_commit }}" --prerelease \
-              --title "Mentra Private Cloud ${{ steps.coordinates.outputs.release_identity }}" \
-              --notes "Versioned Azure installer, checksum and publication evidence. Obtain the private IT guide and approved image access from Mentra before deployment."
-          fi
-          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .id)
+          release_id=$(node .github/scripts/ensure-installer-release.mjs \
+            --repository "$GITHUB_REPOSITORY" --tag "$tag" --source-commit "${{ inputs.source_commit }}")
           for file in mentra-private-cloud.tar.gz mentra-private-cloud.tar.gz.sha256; do
             node .github/scripts/publish-immutable-release-asset.mjs \
               --repository "$GITHUB_REPOSITORY" --release-id "$release_id" --file "$file" --name "$file"

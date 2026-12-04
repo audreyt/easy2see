@@ -11,15 +11,21 @@ import {useAppTheme} from "@/contexts/ThemeContext"
 import {useNavigationStore} from "@/stores/navigation"
 import {translate} from "@/i18n"
 import mantle from "@/services/MantleManager"
-import {SETTINGS, engine, useSetting, BgTimer} from "@mentra/engine"
+import {SETTINGS, engine, useSetting, BgTimer, getAppBuildInfo} from "@mentra/engine"
 import {SplashVideo} from "@/components/splash/SplashVideo"
 import {resolvedEndpoints} from "@/services/cloudClient"
 import {fetchMinimumClientVersion} from "@/utils/cloudVersion"
-import {useDeployment} from "@/services/deployment"
-import {deploymentDebugOverrides, saveDeploymentCloudOverrides} from "@/services/deployment/debugOverrides"
+import {refreshWorkspaceManifest, useDeployment} from "@/services/deployment"
+import {deploymentDebugOverrides} from "@/services/deployment/debugOverrides"
+import {
+  cloudSwitchSignsOut,
+  deploymentSignInRoute,
+  switchCloudEndpoints,
+} from "@/services/deployment/switchCloudEndpoints"
+import {confirmCloudSwitch} from "@/utils/confirmCloudSwitch"
 
 // Types
-type ScreenState = "loading" | "connection" | "outdated" | "success"
+type ScreenState = "loading" | "connection" | "outdated" | "missingVersion" | "success"
 
 interface StatusConfig {
   icon: string
@@ -60,6 +66,7 @@ export default function InitScreen() {
 
   // State
   const initStartedRef = useRef(false)
+  const manifestRefreshRef = useRef<Promise<void> | null>(null)
   const [state, setState] = useState<ScreenState>("loading")
   const [localVersion, setLocalVersion] = useState<string | null>(null)
   const [cloudVersion, setCloudVersion] = useState<string | null>(null)
@@ -81,14 +88,7 @@ export default function InitScreen() {
       : activeDeployment.manifest.appUpdates.storeUrls.android
 
   // Helper Functions
-  const getLocalVersion = (): string | null => {
-    try {
-      return process.env.EXPO_PUBLIC_MENTRAOS_VERSION || null
-    } catch (error) {
-      console.error("Error getting local version:", error)
-      return null
-    }
-  }
+  const getLocalVersion = (): string | null => semver.valid(getAppBuildInfo().appVersion)
 
   const checkCustomUrl = async (): Promise<boolean> => {
     const overrides = deploymentDebugOverrides(activeDeployment)
@@ -180,6 +180,8 @@ export default function InitScreen() {
       return
     }
 
+    // Engine reads the workspace's miniapps and features once, when it starts.
+    await manifestRefreshRef.current
     setBootPhase("Initializing core…")
     await mantle.init()
 
@@ -187,7 +189,8 @@ export default function InitScreen() {
     await navigateToDestination()
   }
 
-  const checkCloudVersion = async (isRetry = false): Promise<void> => {
+  // After a Core switch signed the person out, this render's `user` is stale: go to sign-in instead.
+  const checkCloudVersion = async (isRetry = false, afterSignOut = false): Promise<void> => {
     // Only show loading screen on initial load, not on retry
     if (!isRetry) {
       setState("loading")
@@ -200,8 +203,9 @@ export default function InitScreen() {
     console.log("INDEX: Local version:", localVer)
 
     if (!localVer) {
-      console.error("Failed to get local version")
-      setState("connection")
+      // A build defect, not a network failure: retrying cannot help.
+      console.error("Failed to get local version: EXPO_PUBLIC_MENTRAOS_VERSION is not set in this build")
+      setState("missingVersion")
       setIsRetrying(false)
       return
     }
@@ -257,6 +261,10 @@ export default function InitScreen() {
     }
 
     setIsRetrying(false)
+    if (afterSignOut) {
+      replaceAll(deploymentSignInRoute(activeDeployment))
+      return
+    }
     checkLoggedIn()
   }
 
@@ -285,11 +293,21 @@ export default function InitScreen() {
 
   const handleResetUrl = async (): Promise<void> => {
     try {
-      await saveDeploymentCloudOverrides(activeDeployment, {core: "", runtime: ""})
+      const signOut = await cloudSwitchSignsOut(activeDeployment, "")
+      if (signOut && !(await confirmCloudSwitch("reset"))) return
+      setIsRetrying(true)
+      // No miniapp is open on this screen, so it stays put and routes after the default backend's version check.
+      const {signedOut} = await switchCloudEndpoints(
+        activeDeployment,
+        {core: "", runtime: ""},
+        {signOut, navigate: false},
+      )
       setIsUsingCustomUrl(false)
-      await checkCloudVersion(true) // Pass true for retry to avoid flash
+      // Pass true for retry to avoid flash
+      await checkCloudVersion(true, signedOut)
     } catch (error) {
       console.error("Failed to reset URL:", error)
+      setIsRetrying(false)
     }
   }
 
@@ -303,6 +321,14 @@ export default function InitScreen() {
           description: isUsingCustomUrl
             ? translate("versionCheck:connectionErrorCustomUrl")
             : translate("versionCheck:connectionErrorDescription"),
+        }
+
+      case "missingVersion":
+        return {
+          icon: "circle-x",
+          iconColor: theme.colors.destructive,
+          title: translate("versionCheck:missingVersionTitle"),
+          description: translate("versionCheck:missingVersionDescription"),
         }
 
       case "outdated":
@@ -351,6 +377,11 @@ export default function InitScreen() {
 
     const init = async () => {
       console.log("INDEX: init()")
+      // Runs beside the version check, which calls the same workspace Runtime.
+      manifestRefreshRef.current = refreshWorkspaceManifest({
+        isRunning: () => mantle.isInitialized(),
+        reconcile: () => mantle.applyDeploymentUpdate(),
+      }).then((outcome) => console.log(`INDEX: workspace manifest refresh: ${outcome}`))
       await checkCustomUrl()
       if (activeDeployment.manifest.auth.mode === "local") {
         // Local mode (Easy2See): no Runtime to ask for a minimum version and
@@ -448,7 +479,9 @@ export default function InitScreen() {
           />
         )}
 
-        {((state === "connection" && !isBlockedByVersion) || (state === "outdated" && canSkipUpdate)) && (
+        {((state === "connection" && !isBlockedByVersion) ||
+          state === "missingVersion" ||
+          (state === "outdated" && canSkipUpdate)) && (
           <Button flexContainer preset="secondary" onPress={checkLoggedIn} tx="versionCheck:continueAnyway" />
         )}
       </View>
