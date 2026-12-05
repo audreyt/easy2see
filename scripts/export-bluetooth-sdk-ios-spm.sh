@@ -290,12 +290,16 @@ if [[ "$verify" -eq 1 ]]; then
     cd "$target_root"
     xcrun swift package describe >/dev/null
     xcrun swift build >/dev/null
-    xcodebuild \
+    ios_log="$(mktemp)"
+    if ! xcodebuild \
       -scheme MentraBluetoothSDK \
       -destination 'generic/platform=iOS' \
       -sdk iphoneos \
       CODE_SIGNING_ALLOWED=NO \
-      build >/dev/null
+      build >"$ios_log" 2>&1; then
+      grep -E "error:" "$ios_log" | tail -n 80 >&2
+      exit 1
+    fi
   )
 fi
 
