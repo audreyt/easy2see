@@ -539,7 +539,11 @@ import WebKit
             try await data.export(to: input)
             try Task.checkCancellation()
             let config = SFSpeechLanguageModel.Configuration(languageModel: directory.appendingPathComponent("model"))
-            try await SFSpeechLanguageModel.prepareCustomLanguageModel(for: input, configuration: config)
+            try await SFSpeechLanguageModel.prepareCustomLanguageModel(
+                for: input,
+                clientIdentifier: "org.audreyt.easy2see.stage",
+                configuration: config
+            )
             try Task.checkCancellation()
             languageModel = config
             speech = "Talk vocabulary ready · on-device Mandarin"
@@ -1384,10 +1388,7 @@ struct DuoConsole: View {
                     .fullScreenCover(isPresented: $camera) { DuoCamera(stage: stage) }
                 }
             }
-        }.sceneAccessory {
-            ExternalNonInteractiveAccessory { DuoAudience(stage: stage).ignoresSafeArea() }
-                .onAvailabilityChange { stage.projector = $0 }
-        }
+        }.duoExternalAudience(stage: stage)
     }
 }
 
@@ -1401,10 +1402,7 @@ private struct DuoCamera: View {
     var body: some View {
         VStack(spacing: 12) {
             DuoCameraPreview(session: camera.session)
-                .sceneAccessory {
-                    CameraCaptureAccessory { DuoSpeaker(stage: stage) }
-                        .onAvailabilityChange { outer = $0 }
-                }
+                .duoCameraPrompt(stage: stage, outer: $outer)
             Text(message.isEmpty ? (outer ? "Outer speaker prompt available" : "Outer speaker prompt unavailable") : message)
             Button("End camera rehearsal") { dismiss() }.buttonStyle(.borderedProminent)
         }.padding().task {
@@ -1447,5 +1445,43 @@ private struct DuoCameraPreview: UIViewRepresentable {
         return view
     }
     func updateUIView(_ uiView: Preview, context: Context) {}
+}
+
+/// The external-display and camera-prompt accessories ship in the iOS 27 SDK.
+/// Xcode 27 is the first Xcode with that SDK and the first with Swift 6.4, so
+/// the compiler version stands in for the SDK version: app builds keep both
+/// accessories, and package CI on an older Xcode (iOS 26 SDK, no
+/// `sceneAccessory`) compiles the pass-through instead.
+@available(iOS 27.1, *)
+private extension View {
+    @ViewBuilder
+    func duoExternalAudience(stage: DuoStage) -> some View {
+        #if compiler(>=6.4)
+        self.sceneAccessory {
+            ExternalNonInteractiveAccessory {
+                DuoAudience(stage: stage).ignoresSafeArea()
+            }
+            .onAvailabilityChange { stage.projector = $0 }
+        }
+        #else
+        let _ = stage
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func duoCameraPrompt(stage: DuoStage, outer: Binding<Bool>) -> some View {
+        #if compiler(>=6.4)
+        self.sceneAccessory {
+            CameraCaptureAccessory {
+                DuoSpeaker(stage: stage)
+            }
+            .onAvailabilityChange { outer.wrappedValue = $0 }
+        }
+        #else
+        let _ = (stage, outer)
+        self
+        #endif
+    }
 }
 #endif

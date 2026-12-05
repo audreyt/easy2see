@@ -1,5 +1,6 @@
 import {act, fireEvent, render} from "@testing-library/react-native"
 import type {ReactNode} from "react"
+import {Platform} from "react-native"
 
 import SelectGlassesModelScreen from "@/app/pairing/select-glasses-model"
 import {useNavigationStore} from "@/stores/navigation"
@@ -16,6 +17,7 @@ jest.mock("@mentra/engine", () => ({
     Z100: "Vuzix Z100",
     NEX: "Mentra Nex",
     NIMO: "Nimo",
+    MEMOMIND_ONE: "MemoMind One",
   },
   SETTINGS: {super_mode: {key: "super_mode"}},
   useSetting: () => [mockSuperMode],
@@ -221,5 +223,24 @@ describe("glasses model selection", () => {
     expect(getByTestId("pairing-model-mentra_live")).toBeTruthy()
     expect(queryByTestId("pairing-model-evenrealities_g1")).toBeNull()
     expect(queryByTestId("pairing-model-nimo")).toBeNull()
+  })
+
+  it("offers MemoMind One on iOS and hides it on Android", () => {
+    const originalOS = Platform.OS
+    try {
+      Platform.OS = "ios"
+      const iosScreen = render(<SelectGlassesModelScreen />)
+      fireEvent.press(iosScreen.getByTestId("pairing-model-memomind_one"))
+      expect(push).toHaveBeenCalledWith("/pairing/prep", {
+        deviceModel: "MemoMind One",
+        ar99ProjectName: undefined,
+      })
+
+      Platform.OS = "android"
+      const androidScreen = render(<SelectGlassesModelScreen />)
+      expect(androidScreen.queryByTestId("pairing-model-memomind_one")).toBeNull()
+    } finally {
+      Platform.OS = originalOS
+    }
   })
 })

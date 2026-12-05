@@ -39,6 +39,13 @@ export interface DisplayProfile {
   /** Native whole-frame limits and encoding costs, enforced before render acceptance. */
   sceneBudget?: SceneBudget
 
+  /**
+   * True when native firmware renders `double_text_wall` directly (e.g. a
+   * native dual-band translation view) rather than expecting host-side
+   * two-column composition into a single `text_wall`.
+   */
+  nativeDoubleTextWall?: boolean
+
   /** Font metrics for text measurement */
   fontMetrics: FontMetrics
 

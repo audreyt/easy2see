@@ -20,6 +20,7 @@ public enum DeviceModel: String {
     case frame
     case nimo
     case ar99
+    case memoMindOne
     case simulated
     case r1
 
@@ -43,6 +44,8 @@ public enum DeviceModel: String {
             DeviceTypes.NIMO
         case .ar99:
             DeviceTypes.AR99
+        case .memoMindOne:
+            DeviceTypes.MEMOMIND_ONE
         case .simulated:
             DeviceTypes.SIMULATED
         case .r1:
@@ -70,6 +73,8 @@ public enum DeviceModel: String {
             .nimo
         case DeviceTypes.AR99:
             .ar99
+        case DeviceTypes.MEMOMIND_ONE:
+            .memoMindOne
         case DeviceTypes.SIMULATED:
             .simulated
         case ControllerTypes.R1:

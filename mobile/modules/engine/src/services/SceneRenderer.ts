@@ -222,17 +222,17 @@ class SceneRenderer {
 
     this.sources.set(`${appId}:${view}`, elements)
     if (!caps.canPosition) {
+      const profile = displayProcessor.getProfile()
       const controls = elements.some(
         (el) =>
           el?.type === "text" && (el.style?.maxLines !== undefined || el.style?.textWindow || el.style?.verticalAlign),
       )
       const result = controls
-        ? degradeTextScene(elements, caps, displayProcessor.getProfile(), includeTextLayout)
+        ? degradeTextScene(elements, caps, profile, includeTextLayout)
         : degradeScene(
             elements,
-            includeTextLayout
-              ? {profile: displayProcessor.getProfile(), breakMode: displayProcessor.getBreakMode()}
-              : undefined,
+            includeTextLayout ? {profile, breakMode: displayProcessor.getBreakMode()} : undefined,
+            profile.nativeDoubleTextWall ? {nativeDoubleTextWall: true} : undefined,
           )
       return {kind: "legacy", ...result}
     }

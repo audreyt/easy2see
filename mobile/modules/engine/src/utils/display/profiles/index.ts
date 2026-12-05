@@ -29,3 +29,6 @@ export {NEX_PROFILE, NEX_HYPHEN_WIDTH_PX, NEX_SPACE_WIDTH_PX} from "./nex"
 
 // NIMO Dynamic Layout V1
 export {NIMO_PROFILE} from "./nimo"
+
+// MemoMind One public GM HUD
+export {MEMOMIND_ONE_PROFILE} from "./memomind-one"

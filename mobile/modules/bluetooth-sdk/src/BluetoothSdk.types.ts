@@ -802,6 +802,7 @@ export const DeviceModels = {
   Frame: "Brilliant Frame",
   Nimo: "NIMO",
   Ar99: "AR99",
+  MemoMindOne: "MemoMind One",
   R1: "Even Realities R1",
 } as const
 

@@ -1,7 +1,7 @@
 import {describe, expect, test} from "bun:test"
 
 import {DeviceTypes} from "../enums"
-import {getModelCapabilities, nimo} from "../hardware"
+import {getModelCapabilities, memoMindOne, nimo} from "../hardware"
 
 describe("NIMO capabilities", () => {
   test("remain available after retiring the legacy cloud type package", () => {
@@ -43,6 +43,32 @@ describe("NIMO capabilities", () => {
   })
 })
 
+describe("MemoMind One capabilities", () => {
+  test("describe the public GM display and leave install, camera, and OTA off", () => {
+    expect(DeviceTypes.MEMOMIND_ONE).toBe("MemoMind One")
+    expect(getModelCapabilities(DeviceTypes.MEMOMIND_ONE)).toBe(memoMindOne)
+    expect(memoMindOne).toMatchObject({
+      hasDisplay: true,
+      hasMicrophone: true,
+      hasSpeaker: true,
+      hasCamera: false,
+      hasOta: false,
+      // No gesture reports in the public protocol, so no button is promised.
+      hasButton: false,
+      button: null,
+    })
+    expect(memoMindOne.display).toMatchObject({
+      resolution: {width: 640, height: 350},
+      width: 600,
+      height: 350,
+      canPosition: false,
+      canDisplayBitmap: false,
+      maxTextLines: 10,
+      position: {depth: {min: 0, max: 8}, height: {min: 0, max: 8}},
+    })
+    expect(memoMindOne.imu?.headUpAngle).toEqual({min: 0, max: 60})
+  })
+})
 
 describe("device settings capabilities", () => {
   test("NIMO exposes firmware ranges rather than the G1 slider ranges", () => {

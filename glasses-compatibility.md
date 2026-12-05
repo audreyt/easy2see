@@ -33,6 +33,27 @@ must be rejected by scanning and advertisement parsing. AR99 pairing must fail
 closed when a scan result has no project identifier or has a project identifier
 outside the matrix above.
 
+## MemoMind One (Easy2See)
+
+Easy2See can draw captions and the teleprompter on MemoMind One with the
+public GM Bluetooth protocol. No companion app, custom firmware, or MemoMind
+developer account is required. The driver has not been run against retail
+hardware yet, so MemoMind One is not in the validated matrix above: the
+advertisement name, the iOS MTU and the write pacing are still unconfirmed.
+
+| Path | This release |
+| --- | --- |
+| Text, teleprompter, translation, brightness, height, optical distance | Public GM commands |
+| Phone notifications | Not shown. The driver can encode them, but the iOS app does not forward phone notifications to glasses |
+| Images | Not shown on stock firmware unless a Web Bridge plugin is already running |
+| Microphone | iPhone microphone. The glasses BLE microphone stream is not opened |
+| Speaker | Present on the glasses; this driver does not start HFP |
+| Camera | Not available |
+| OTA and `.gmp` install | Not available. Installer packets are not part of the public protocol |
+| Scan | Legacy service `fb349b5f-8000-0080-0010-002020000000`, or a name containing MemoMind, XGIMI, or `GM-` / `GM_`. The Bluetooth-base `00002020` UUID is not treated as that service |
+
+iOS only. Android does not list the model for pairing until a driver exists there.
+
 ## Getting Started
 
 1. Download the Mentra App from the [App Store](https://apps.apple.com/us/app/mentra-the-smart-glasses-app/id6747363193) or [Google Play](https://play.google.com/store/apps/details?id=com.mentra.mentra).

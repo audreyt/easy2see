@@ -49,6 +49,9 @@ enum ConnectedDeviceMatcher {
             return ["00007033-0000-1000-8000-00805F9B34FB"]
         case .ar99:
             return ["A72EC9A8-CF72-8544-AD96-D1481A02CE98"]
+        case .memoMindOne:
+            // Published legacy GM service. Do not substitute the Bluetooth-base 00002020 UUID.
+            return ["FB349B5F-8000-0080-0010-002020000000"]
         default:
             return []
         }

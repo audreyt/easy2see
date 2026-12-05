@@ -20,6 +20,7 @@ import {
   Z100_PROFILE,
   NEX_PROFILE,
   NIMO_PROFILE,
+  MEMOMIND_ONE_PROFILE,
   TextMeasurer,
   TextWrapper,
   ColumnComposer,
@@ -41,7 +42,17 @@ import {isGlassesConnected} from "./GlassesReadiness"
 /**
  * Supported device models for display processing
  */
-export type DeviceModel = "g1" | "g2" | "z100" | "nex" | "nimo" | "mach1" | "mentra-live" | "simulated" | "unknown"
+export type DeviceModel =
+  | "g1"
+  | "g2"
+  | "z100"
+  | "nex"
+  | "nimo"
+  | "memomind-one"
+  | "mach1"
+  | "mentra-live"
+  | "simulated"
+  | "unknown"
 
 /**
  * Display event types that we process
@@ -212,6 +223,7 @@ const DEVICE_PROFILES: Record<DeviceModel, DisplayProfile> = {
   "z100": Z100_PROFILE,
   "nex": NEX_PROFILE,
   "nimo": NIMO_PROFILE,
+  "memomind-one": MEMOMIND_ONE_PROFILE,
   "mach1": Z100_PROFILE, // Mach1 uses same hardware as Vuzix Z100
   "mentra-live": G1_PROFILE, // Mentra Live has no display, uses G1 as fallback
   "simulated": G1_PROFILE, // Simulated uses G1 profile
@@ -228,6 +240,9 @@ function normalizeModelName(modelName: string | null | undefined): DeviceModel {
 
   if (isNimoModelName(modelName)) {
     return "nimo"
+  }
+  if (lower.includes("memomind") || lower.includes("memo mind")) {
+    return "memomind-one"
   }
   if (lower.includes("g2") || lower.includes("even realities g2")) {
     return "g2"
@@ -625,6 +640,49 @@ export class DisplayProcessor {
     // Replace placeholders BEFORE composition (so we measure actual content)
     const leftTextWithPlaceholders = replacePlaceholders(leftText)
     const rightTextWithPlaceholders = replacePlaceholders(rightText)
+
+    if (this.profile.nativeDoubleTextWall) {
+      if (!leftTextWithPlaceholders || !rightTextWithPlaceholders) {
+        const singleText = leftTextWithPlaceholders || rightTextWithPlaceholders
+        return this.processTextWall(
+          {
+            ...event,
+            layoutType: "text_wall" as DisplayLayoutType,
+            text: singleText,
+            layout: event.layout
+              ? {
+                  ...event.layout,
+                  layoutType: "text_wall" as DisplayLayoutType,
+                  text: singleText,
+                }
+              : undefined,
+          },
+          {...layout, layoutType: "text_wall" as DisplayLayoutType, text: singleText},
+        )
+      }
+
+      const processedLayout = event.layout
+        ? {
+            ...event.layout,
+            layoutType: "double_text_wall" as DisplayLayoutType,
+            topText: leftTextWithPlaceholders,
+            bottomText: rightTextWithPlaceholders,
+          }
+        : undefined
+
+      return {
+        ...event,
+        layoutType: "double_text_wall" as DisplayLayoutType,
+        topText: leftTextWithPlaceholders,
+        bottomText: rightTextWithPlaceholders,
+        _originalTopText: leftText,
+        _originalBottomText: rightText,
+        layout: processedLayout,
+        _processed: true,
+        _profile: this.profile.id,
+      }
+    }
+
     const breakMode = this.getEventBreakMode(event, layout)
     const composer =
       breakMode && breakMode !== this.options.breakMode ? new ColumnComposer(this.profile, breakMode) : this.composer
