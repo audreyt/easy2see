@@ -539,7 +539,11 @@ import WebKit
             try await data.export(to: input)
             try Task.checkCancellation()
             let config = SFSpeechLanguageModel.Configuration(languageModel: directory.appendingPathComponent("model"))
-            try await SFSpeechLanguageModel.prepareCustomLanguageModel(for: input, configuration: config)
+            try await SFSpeechLanguageModel.prepareCustomLanguageModel(
+                for: input,
+                configuration: config,
+                clientIdentifier: "org.audreyt.easy2see.stage"
+            )
             try Task.checkCancellation()
             languageModel = config
             speech = "Talk vocabulary ready · on-device Mandarin"
