@@ -1447,15 +1447,16 @@ private struct DuoCameraPreview: UIViewRepresentable {
     func updateUIView(_ uiView: Preview, context: Context) {}
 }
 
-/// The external-display and camera-prompt accessories shipped in the iOS 27
-/// SDK. Package CI's newest SDK is iOS 26, which has no `sceneAccessory`, so
-/// those modifiers stay out of the default build. Pass
-/// `-D E2S_IOS27_SCENE_ACCESSORY` when compiling with the iOS 27 SDK.
+/// The external-display and camera-prompt accessories ship in the iOS 27 SDK.
+/// Xcode 27 is the first Xcode with that SDK and the first with Swift 6.4, so
+/// the compiler version stands in for the SDK version: app builds keep both
+/// accessories, and package CI on an older Xcode (iOS 26 SDK, no
+/// `sceneAccessory`) compiles the pass-through instead.
 @available(iOS 27.1, *)
 private extension View {
     @ViewBuilder
     func duoExternalAudience(stage: DuoStage) -> some View {
-        #if E2S_IOS27_SCENE_ACCESSORY
+        #if compiler(>=6.4)
         self.sceneAccessory {
             ExternalNonInteractiveAccessory {
                 DuoAudience(stage: stage).ignoresSafeArea()
@@ -1470,7 +1471,7 @@ private extension View {
 
     @ViewBuilder
     func duoCameraPrompt(stage: DuoStage, outer: Binding<Bool>) -> some View {
-        #if E2S_IOS27_SCENE_ACCESSORY
+        #if compiler(>=6.4)
         self.sceneAccessory {
             CameraCaptureAccessory {
                 DuoSpeaker(stage: stage)

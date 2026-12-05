@@ -8,25 +8,25 @@ prefix unless the hardware is validated and listed here.
 
 ## Feature Compatibility Matrix
 
-| Model             | Display (Text) | Display (Images) | Microphone | Speaker       | Camera        |
-| ----------------- | -------------- | ---------------- | ---------- | ------------- | ------------- |
-| Even Realities G1 | Full           | Full             | Full       | Not available | Not available |
-| Even Realities G2 | Full           | Full             | Full       | Not available | Not available |
-| Mentra Live       | Not available  | Not available    | Full       | Full          | Full          |
-| Mentra Mach 1     | Full           | Not available    | Partial\*  | Not available | Not available |
-| Vuzix Z100        | Full           | Not available    | Partial\*  | Not available | Not available |
-| Xingyi AR99       | Full           | Not available    | Full       | Not available | Not available |
+| Model | Display (Text) | Display (Images) | Microphone | Speaker | Camera |
+| --- | --- | --- | --- | --- | --- |
+| Even Realities G1 | Full | Full | Full | Not available | Not available |
+| Even Realities G2 | Full | Full | Full | Not available | Not available |
+| Mentra Live | Not available | Not available | Full | Full | Full |
+| Mentra Mach 1 | Full | Not available | Partial* | Not available | Not available |
+| Vuzix Z100 | Full | Not available | Partial* | Not available | Not available |
+| Xingyi AR99 | Full | Not available | Full | Not available | Not available |
 
-- Microphone support via connected phone's microphone.
+* Microphone support via connected phone's microphone.
 
 ## AR99 Compatibility Matrix
 
 The Mentra App exposes validated Xingyi AR99 hardware as `DeviceTypes.AR99`.
 Only the exact BLE project identifier listed below is supported.
 
-| Manufacturer       | Display model | Device type | BLE project identifier |
-| ------------------ | ------------- | ----------- | ---------------------- |
-| Xingyi Intelligent | Xingyi AR99   | `AR99`      | `AR99`                 |
+| Manufacturer | Display model | Device type | BLE project identifier |
+| --- | --- | --- | --- |
+| Xingyi Intelligent | Xingyi AR99 | `AR99` | `AR99` |
 
 `AF98`, `AF99`, `HVXM`, and `HVXF` are not supported project identifiers and
 must be rejected by scanning and advertisement parsing. AR99 pairing must fail
@@ -37,20 +37,22 @@ outside the matrix above.
 
 Easy2See can draw captions and the teleprompter on MemoMind One with the
 public GM Bluetooth protocol. No companion app, custom firmware, or MemoMind
-developer account is required. This row is not a claim that a retail
-advertisement name or iOS MTU has been confirmed on hardware.
+developer account is required. The driver has not been run against retail
+hardware yet, so MemoMind One is not in the validated matrix above: the
+advertisement name, the iOS MTU and the write pacing are still unconfirmed.
 
-| Path                                                                                 | This release                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Text, teleprompter, translation, notifications, brightness, height, optical distance | Public GM commands                                                                                                                                                               |
-| Images                                                                               | Not shown on stock firmware unless a Web Bridge plugin is already running                                                                                                        |
-| Microphone                                                                           | iPhone microphone. The glasses BLE microphone stream is not opened                                                                                                               |
-| Speaker                                                                              | Present on the glasses; this driver does not start HFP                                                                                                                           |
-| Camera                                                                               | Not available                                                                                                                                                                    |
-| OTA and `.gmp` install                                                               | Not available. Installer packets are not part of the public protocol                                                                                                             |
-| Scan                                                                                 | Legacy service `fb349b5f-8000-0080-0010-002020000000`, or a name containing MemoMind, XGIMI, or `GM-` / `GM_`. The Bluetooth-base `00002020` UUID is not treated as that service |
+| Path | This release |
+| --- | --- |
+| Text, teleprompter, translation, brightness, height, optical distance | Public GM commands |
+| Phone notifications | Not shown. The driver can encode them, but the iOS app does not forward phone notifications to glasses |
+| Images | Not shown on stock firmware unless a Web Bridge plugin is already running |
+| Microphone | iPhone microphone. The glasses BLE microphone stream is not opened |
+| Speaker | Present on the glasses; this driver does not start HFP |
+| Camera | Not available |
+| OTA and `.gmp` install | Not available. Installer packets are not part of the public protocol |
+| Scan | Legacy service `fb349b5f-8000-0080-0010-002020000000`, or a name containing MemoMind, XGIMI, or `GM-` / `GM_`. The Bluetooth-base `00002020` UUID is not treated as that service |
 
-iOS only. Android shows the model as unsupported until a driver exists there.
+iOS only. Android does not list the model for pairing until a driver exists there.
 
 ## Getting Started
 
