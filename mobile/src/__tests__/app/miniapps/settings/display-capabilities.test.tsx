@@ -46,6 +46,7 @@ async function select(model: string) {
 describe("display settings use model capabilities", () => {
   test.each([
     ["NIMO", "0-10", "0-10"],
+    ["MemoMind One", "0-8", "0-8"],
     ["Even Realities G1", "1-3", "1-8"],
     ["Mentra Display", "1-4", "1-8"],
   ])("%s supplies its own depth and height ranges", async (model, depth, height) => {
@@ -70,6 +71,13 @@ describe("display settings use model capabilities", () => {
       expect(screen.queryByText("settings:adjustHeadAngleLabel")).toBeNull()
     },
   )
+
+  test("MemoMind One exposes the 0–60 head-up angle command range", async () => {
+    await select("MemoMind One")
+    const screen = render(<DashboardSettingsScreen />)
+    fireEvent.press(screen.getByText("settings:adjustHeadAngleLabel"))
+    expect(screen.getByText("Maximum angle: 60")).toBeTruthy()
+  })
 
   test("NIMO uses the firmware's 90-degree head-angle range", async () => {
     await select("NIMO")

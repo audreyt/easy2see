@@ -54,6 +54,8 @@ export default function SelectGlassesModelScreen() {
         return <VuzixLogo color={theme.colors.text} />
       case DeviceTypes.NIMO:
         return <NimoLogo />
+      case DeviceTypes.MEMOMIND_ONE:
+        return <Text text="MemoMind" className="text-foreground font-semibold text-lg" />
       default:
         return null
     }
@@ -85,10 +87,15 @@ export default function SelectGlassesModelScreen() {
     {deviceModel: DeviceTypes.NEX, key: "mentra_nex", modelId: "mentra-display"},
     {deviceModel: DeviceTypes.NIMO, key: "nimo", modelId: "nimo"},
   ]
+  const memoMindOption: GlassesOption = {
+    deviceModel: DeviceTypes.MEMOMIND_ONE,
+    key: "memomind_one",
+    modelId: "memomind-one",
+  }
 
   const deployment = deploymentStore.getActive()
   const allowedModels = deployment.manifest.glasses.allowedModelsOverride
-  const glassesOptions = (Platform.OS === "ios" ? sharedOptions : sharedOptions).filter(
+  const glassesOptions = (Platform.OS === "ios" ? [...sharedOptions, memoMindOption] : sharedOptions).filter(
     (option) => allowedModels === null || allowedModels.includes(option.modelId),
   )
 

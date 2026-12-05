@@ -11,6 +11,7 @@ const MODEL_IDS: Record<string, string> = {
   [DeviceTypes.Z100]: "vuzix-z100",
   [DeviceTypes.NEX]: "mentra-display",
   [DeviceTypes.NIMO]: "nimo",
+  [DeviceTypes.MEMOMIND_ONE]: "memomind-one",
 }
 
 export function deploymentGlassesModelId(deviceModel: string, ar99ProjectName?: string): string | null {

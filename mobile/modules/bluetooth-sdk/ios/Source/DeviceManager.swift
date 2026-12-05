@@ -847,6 +847,8 @@ struct ViewState {
         }
         if wearable.contains(DeviceTypes.SIMULATED) {
             sgc = Simulated()
+        } else if wearable.contains(DeviceTypes.MEMOMIND_ONE) {
+            sgc = MemoMindOne()
         } else if wearable.contains(DeviceTypes.G1) {
             sgc = G1()
         } else if wearable.contains(DeviceTypes.G2) {
@@ -1368,7 +1370,14 @@ struct ViewState {
             let h = intValue(DeviceStore.shared.get("bluetooth", "dashboard_height")) ?? 4
             // Fall back to the canonical default (2), matching DeviceStore, not 1.
             let rawDepth = intValue(DeviceStore.shared.get("bluetooth", "dashboard_depth")) ?? 2
-            let d = sgc.type == DeviceTypes.NIMO ? min(max(rawDepth, 0), 10) : min(max(rawDepth, 1), 4)
+            let d: Int
+            if sgc.type == DeviceTypes.NIMO {
+                d = min(max(rawDepth, 0), 10)
+            } else if sgc.type == DeviceTypes.MEMOMIND_ONE {
+                d = min(max(rawDepth, 0), 8)
+            } else {
+                d = min(max(rawDepth, 1), 4)
+            }
             sgc.setDashboardPosition(h, d)
         }
 

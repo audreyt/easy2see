@@ -216,6 +216,33 @@ function OtherGlassesPrepScreen() {
     )
   }
 
+  const MemoMindPairingGuide = () => {
+    return (
+      <ScrollView className="flex-1 mt-6" showsVerticalScrollIndicator={false}>
+        <View className="flex-col items-center justify-center bg-primary-foreground rounded-xl mb-6 overflow-hidden">
+          <Image
+            source={require("../../../assets/glasses/unknown_wearable.png")}
+            resizeMode="contain"
+            className="w-50 h-25"
+          />
+        </View>
+        <Text tx="pairing:instructions" className="text-2xl font-bold mb-4 text-secondary-foreground" />
+        <Text
+          className="text-lg text-secondary-foreground mb-2"
+          text="1. Turn MemoMind One on and keep it nearby. No MemoMind companion app or developer account is required."
+        />
+        <Text
+          className="text-lg text-secondary-foreground mb-2"
+          text="2. If the glasses are connected to another phone, disconnect them there first."
+        />
+        <Text
+          className="text-lg text-secondary-foreground"
+          text="Captions and the teleprompter are drawn over Bluetooth. Speech stays on this iPhone's microphone."
+        />
+      </ScrollView>
+    )
+  }
+
   const Ar99PairingGuide = () => {
     return (
       <View className="flex-1 mt-6">
@@ -251,6 +278,8 @@ function OtherGlassesPrepScreen() {
         return <NimoPreparation onContinue={advanceToPairing} />
       case DeviceTypes.AR99:
         return <Ar99PairingGuide />
+      case DeviceTypes.MEMOMIND_ONE:
+        return <MemoMindPairingGuide />
     }
 
     throw new Error(`Unknown model name: ${deviceModel}`)

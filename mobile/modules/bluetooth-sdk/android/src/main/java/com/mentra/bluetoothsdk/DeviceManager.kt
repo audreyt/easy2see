@@ -1392,6 +1392,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             sgc = createOptionalMach1Sgc(DeviceTypes.Z100)
         } else if (wearable.contains(DeviceTypes.NIMO)) {
             sgc = Nimo()
+        } else if (wearable.contains(DeviceTypes.MEMOMIND_ONE)) {
+            Bridge.log("MemoMind One GM driver is implemented on iOS in this release")
         } else if (wearable.contains(DeviceTypes.FRAME)) {
             // sgc = FrameManager()
         }

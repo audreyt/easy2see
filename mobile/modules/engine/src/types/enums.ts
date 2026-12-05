@@ -12,6 +12,7 @@ export enum DeviceTypes {
   NEX = "Mentra Display",
   FRAME = "Brilliant Frame",
   NIMO = "NIMO",
+  MEMOMIND_ONE = "MemoMind One",
 }
 
 export enum ControllerTypes {

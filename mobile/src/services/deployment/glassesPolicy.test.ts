@@ -14,6 +14,7 @@ jest.mock("@mentra/engine", () => ({
     Z100: "Vuzix Z100",
     NEX: "Mentra Display",
     NIMO: "Nimo",
+    MEMOMIND_ONE: "MemoMind One",
   },
 }))
 
@@ -24,6 +25,10 @@ jest.mock("./store", () => ({
 describe("workspace glasses policy", () => {
   it("uses an explicit model id for Simulated Glasses", () => {
     expect(deploymentGlassesModelId(DeviceTypes.SIMULATED)).toBe("simulated-glasses")
+  })
+
+  it("uses the stable memomind-one id", () => {
+    expect(deploymentGlassesModelId(DeviceTypes.MEMOMIND_ONE)).toBe("memomind-one")
   })
 
   it("requires Simulated Glasses in a populated workspace allowlist", () => {

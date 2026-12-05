@@ -9,6 +9,7 @@ struct DeviceTypes {
     static let FRAME = "Brilliant Frame"
     static let NIMO = "NIMO"
     static let AR99 = "AR99"
+    static let MEMOMIND_ONE = "MemoMind One"
 
     static let ALL = [
         SIMULATED,
@@ -21,6 +22,7 @@ struct DeviceTypes {
         FRAME,
         NIMO,
         AR99,
+        MEMOMIND_ONE,
     ]
 
     /// Private init to prevent instantiation

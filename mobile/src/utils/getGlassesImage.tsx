@@ -63,6 +63,9 @@ export const getGlassesImage = (glasses: string | null) => {
     case DeviceTypes.NIMO:
     case "nimo":
       return require("../../assets/glasses/nimo.png")
+    case DeviceTypes.MEMOMIND_ONE:
+    case "memomind-one":
+      return require("../../assets/glasses/unknown_wearable.png")
     case DeviceTypes.AR99:
     case "ar99":
     case "AR99":

@@ -11,6 +11,7 @@ object DeviceTypes {
     const val G2 = "Even Realities G2"
     const val NIMO = "NIMO"
     const val AR99 = "AR99"
+    const val MEMOMIND_ONE = "MemoMind One"
     val ALL = arrayOf(SIMULATED, G1, G2, MACH1, LIVE, Z100, FRAME, NEX, NIMO, AR99)
 }
 
