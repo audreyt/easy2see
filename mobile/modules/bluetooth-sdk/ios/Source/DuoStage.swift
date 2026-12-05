@@ -1384,10 +1384,7 @@ struct DuoConsole: View {
                     .fullScreenCover(isPresented: $camera) { DuoCamera(stage: stage) }
                 }
             }
-        }.sceneAccessory {
-            ExternalNonInteractiveAccessory { DuoAudience(stage: stage).ignoresSafeArea() }
-                .onAvailabilityChange { stage.projector = $0 }
-        }
+        }.duoExternalAudience(stage: stage)
     }
 }
 
@@ -1401,10 +1398,7 @@ private struct DuoCamera: View {
     var body: some View {
         VStack(spacing: 12) {
             DuoCameraPreview(session: camera.session)
-                .sceneAccessory {
-                    CameraCaptureAccessory { DuoSpeaker(stage: stage) }
-                        .onAvailabilityChange { outer = $0 }
-                }
+                .duoCameraPrompt(stage: stage, outer: $outer)
             Text(message.isEmpty ? (outer ? "Outer speaker prompt available" : "Outer speaker prompt unavailable") : message)
             Button("End camera rehearsal") { dismiss() }.buttonStyle(.borderedProminent)
         }.padding().task {
@@ -1447,5 +1441,42 @@ private struct DuoCameraPreview: UIViewRepresentable {
         return view
     }
     func updateUIView(_ uiView: Preview, context: Context) {}
+}
+
+/// The external-display and camera-prompt accessories shipped in the iOS 27
+/// SDK. Package CI's newest SDK is iOS 26, which has no `sceneAccessory`, so
+/// those modifiers stay out of the default build. Pass
+/// `-D E2S_IOS27_SCENE_ACCESSORY` when compiling with the iOS 27 SDK.
+@available(iOS 27.1, *)
+private extension View {
+    @ViewBuilder
+    func duoExternalAudience(stage: DuoStage) -> some View {
+        #if E2S_IOS27_SCENE_ACCESSORY
+        self.sceneAccessory {
+            ExternalNonInteractiveAccessory {
+                DuoAudience(stage: stage).ignoresSafeArea()
+            }
+            .onAvailabilityChange { stage.projector = $0 }
+        }
+        #else
+        let _ = stage
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func duoCameraPrompt(stage: DuoStage, outer: Binding<Bool>) -> some View {
+        #if E2S_IOS27_SCENE_ACCESSORY
+        self.sceneAccessory {
+            CameraCaptureAccessory {
+                DuoSpeaker(stage: stage)
+            }
+            .onAvailabilityChange { outer.wrappedValue = $0 }
+        }
+        #else
+        let _ = (stage, outer)
+        self
+        #endif
+    }
 }
 #endif
