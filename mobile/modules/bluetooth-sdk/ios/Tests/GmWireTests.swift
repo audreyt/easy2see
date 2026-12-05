@@ -231,6 +231,193 @@ final class GmWireTests: XCTestCase {
         XCTAssertEqual(GmLevels.angle(90), 60)
     }
 
+    func testEmptyPayloadsAndInt8Bounds() {
+        let empty = GmWire.frames(event: 1, service: 1, command: 1, body: Data(), frameBytes: 10)!
+        XCTAssertEqual(empty.count, 1)
+        XCTAssertEqual(empty[0].count, GmWire.headerAndChecksum)
+        XCTAssertEqual(GmWire.reassemble(empty), Data())
+        XCTAssertEqual(GmWire.parseTLVs(Data())?.count, 0)
+        XCTAssertNil(GmWire.applicationBody(channel: 1, payload: Data()))
+        XCTAssertNil(GmWire.int8(-1))
+        XCTAssertNil(GmWire.int8(256))
+        XCTAssertEqual(GmWire.int8(0)?.gmHex, "0800000100")
+        XCTAssertEqual(GmWire.int8(255)?.gmHex, "08000001ff")
+    }
+
+    func testExactMultipleFragmentSizesAnd239FragmentLimit() {
+        // At frameBytes = 20, capacity is 11 body bytes per fragment.
+        for count in [11, 22, 33] {
+            let body = Data(repeating: 0x5A, count: count)
+            let parts = GmWire.frames(event: 2, service: 1, command: 1, body: body, frameBytes: 20)!
+            XCTAssertEqual(parts.count, count / 11)
+            XCTAssertTrue(parts.allSatisfy { $0.count == 20 })
+            XCTAssertEqual(GmWire.reassemble(parts), body)
+        }
+        // At frameBytes = 512, capacity is 503 body bytes per fragment.
+        for count in [503, 1006] {
+            let body = Data(repeating: 0x33, count: count)
+            let parts = GmWire.frames(event: 3, service: 1, command: 1, body: body, frameBytes: 512)!
+            XCTAssertEqual(parts.count, count / 503)
+            XCTAssertTrue(parts.allSatisfy { $0.count == 512 })
+            XCTAssertEqual(GmWire.reassemble(parts), body)
+        }
+        // Exactly 239 fragments succeeds; 240 fragments is rejected.
+        let maxBody = Data(repeating: 0x42, count: 239 * 11)
+        let maxParts = GmWire.frames(event: 4, service: 1, command: 1, body: maxBody, frameBytes: 20)
+        XCTAssertEqual(maxParts?.count, 239)
+        XCTAssertEqual(GmWire.reassemble(maxParts ?? []), maxBody)
+        let tooMany = Data(repeating: 0x42, count: 239 * 11 + 1)
+        XCTAssertNil(GmWire.frames(event: 4, service: 1, command: 1, body: tooMany, frameBytes: 20))
+    }
+
+    func testEventIdsWrapAroundFrom255To1Skipping0() {
+        var ids = GmEventIds()
+        var firstPass: [UInt8] = []
+        for _ in 0 ..< 255 {
+            firstPass.append(ids.allocate()!)
+        }
+        XCTAssertEqual(firstPass.first, 1)
+        XCTAssertEqual(firstPass.last, 255)
+        XCTAssertEqual(ids.inUse, 255)
+        XCTAssertNil(ids.allocate())
+        // Release 1 and 255; next wrap should allocate 1 then 255, never 0.
+        ids.release(1)
+        ids.release(255)
+        XCTAssertEqual(ids.inUse, 253)
+        XCTAssertEqual(ids.allocate(), 1)
+        XCTAssertEqual(ids.allocate(), 255)
+        XCTAssertNil(ids.allocate())
+    }
+
+    func testMalformedInboundFramesAndSlices() {
+        // Invalid head bytes (0x00, 0xF0, 0xF9, 0xFB, 0xFF) with otherwise valid checksum.
+        for badHead: UInt8 in [0x00, 0xF0, 0xF9, 0xFB, 0xFF] {
+            var raw = Data([badHead, 0x00, 0x00, 0x09, 0x01, 0x01, 0x01])
+            let sum = raw.reduce(0) { $0 + Int($1) } & 0xFFFF
+            raw.append(UInt8((sum >> 8) & 0xFF))
+            raw.append(UInt8(sum & 0xFF))
+            XCTAssertNil(GmWire.parseFrame(raw), "head \(badHead) should be rejected")
+        }
+        // Logical length smaller than physical length, or above maxLogical.
+        for badLogical in [8, GmWire.maxLogical + 1] {
+            var raw = Data([0xFA])
+            raw.append(contentsOf: GmWire.be24(badLogical))
+            raw.append(contentsOf: [0x01, 0x01, 0x01])
+            let sum = raw.reduce(0) { $0 + Int($1) } & 0xFFFF
+            raw.append(UInt8((sum >> 8) & 0xFF))
+            raw.append(UInt8(sum & 0xFF))
+            XCTAssertNil(GmWire.parseFrame(raw))
+        }
+        // Non-zero-startIndex Data slices work safely in frames() and parseFrame().
+        let paddedBody = Data([0xDE, 0xAD, 0xBE, 0xEF]) + GmCommands.brightness(5)!
+        let bodySlice = paddedBody.dropFirst(4)
+        let slicedFrames = GmWire.frames(event: 1, service: 1, command: 14, body: bodySlice)!
+        XCTAssertEqual(slicedFrames[0].gmHex, "fa00000e01010e08000001050126")
+        let paddedPacket = Data([0x00, 0x00, 0x00]) + slicedFrames[0]
+        let parsed = GmWire.parseFrame(paddedPacket.dropFirst(3))
+        XCTAssertEqual(parsed?.chunk, Data(gmHex: "0800000105"))
+        // Oversized packet array (> 240) returns nil instead of trapping on UInt8 conversion.
+        XCTAssertNil(GmWire.reassemble([]))
+        XCTAssertNil(GmWire.reassemble(Array(repeating: slicedFrames[0], count: 260)))
+        // Multiple trailing NULs on JSON TLV are tolerated.
+        let nulJson = GmWire.tlv(GmWire.tlvJSON, Data("{\"ok\":true}\0\0".utf8))!
+        XCTAssertEqual(GmWire.parseTLVs(nulJson)?.count, 1)
+        let msg = GmWire.Inbound(event: 1, service: 1, command: 2, body: nulJson)
+        XCTAssertEqual(msg.text, "{\"ok\":true}")
+    }
+
+    func testReceiverHandlesTrailingGarbageMultiFrameAndLargeNoise() {
+        var receiver = GmReceiver()
+        let heartbeat = Data(gmHex: "fa0000090101010106")
+        // Complete single-frame packet followed immediately by non-frame trailing garbage.
+        let withTrailing = receiver.ingest(heartbeat + Data([0x00, 0xFF]))
+        XCTAssertEqual(withTrailing.count, 1)
+        XCTAssertEqual(withTrailing[0].command, 1)
+        // Multi-frame reassembly across split chunks.
+        let body = GmWire.applicationBody(channel: 1, payload: Data(repeating: 0x41, count: 40))!
+        let parts = GmWire.frames(event: 9, service: 0x0F, command: 0x28, body: body, frameBytes: 20)!
+        XCTAssertTrue(receiver.ingest(parts[0]).isEmpty)
+        var assembled: [GmWire.Inbound] = []
+        for part in parts.dropFirst() {
+            assembled.append(contentsOf: receiver.ingest(part))
+        }
+        XCTAssertEqual(assembled.count, 1)
+        XCTAssertEqual(assembled[0].event, 9)
+        XCTAssertEqual(assembled[0].body, body)
+        // A new 0xFA frame replaces an incomplete partial message.
+        XCTAssertTrue(receiver.ingest(parts[0]).isEmpty)
+        let replaced = receiver.ingest(heartbeat)
+        XCTAssertEqual(replaced.count, 1)
+        XCTAssertEqual(replaced[0].command, 1)
+        // Large garbage stream (> maxFrameBytes) does not stack-overflow or block a subsequent frame.
+        let noise = Data(repeating: 0xFA, count: 2048)
+        let recovered = receiver.ingest(noise + heartbeat)
+        XCTAssertEqual(recovered.count, 1)
+        XCTAssertEqual(recovered[0].command, 1)
+    }
+
+    func testTransferCorrelatesServiceAndCommandWhenProvided() {
+        let body = GmWire.applicationBody(channel: 1, payload: Data(repeating: 0x41, count: 30))!
+        let frames = GmWire.frames(event: 5, service: 0x0F, command: 0x28, body: body, frameBytes: 20)!
+        var transfer = GmTransfer(event: 5, service: 0x0F, command: 0x28, frames: frames)
+        _ = transfer.frameToWrite
+        transfer.markWritten()
+        // Firmware-initiated message reusing event 5 on another service/command must not fail or advance the transfer.
+        let unsolicited = GmWire.Inbound(event: 5, service: 0x03, command: 0x16, body: Data(gmHex: "0800000100"))
+        XCTAssertNil(transfer.advance(emptyNotification: false, message: unsolicited))
+        XCTAssertEqual(transfer.phase, .needsFlow)
+        // Walk flow credits to needsFinal.
+        while transfer.phase == .needsFlow {
+            XCTAssertNotNil(transfer.advance(emptyNotification: true, message: nil))
+            transfer.markWritten()
+        }
+        XCTAssertEqual(transfer.phase, .needsFinal)
+        // Same event ID on a different command must not complete the transfer.
+        XCTAssertNil(transfer.advance(emptyNotification: false, message: unsolicited))
+        XCTAssertEqual(transfer.phase, .needsFinal)
+        // Matching event + service + command completes it.
+        let ack = GmWire.Inbound(event: 5, service: 0x0F, command: 0x28, body: Data(gmHex: "0600000100"))
+        XCTAssertNil(transfer.advance(emptyNotification: false, message: ack))
+        XCTAssertEqual(transfer.phase, .done)
+    }
+
+    func testWebBridgeStatusReadsInt8AndGenericStatus() {
+        // Normal Web Bridge delivery ACK uses INT8 status + INT32 next_offset (PROTOCOL.md / bluetooth_wire.py).
+        let int8Ok = GmWire.Inbound(
+            event: 1,
+            service: GmCommands.webBridge,
+            command: GmCommands.webBridgeMessage,
+            body: Data(gmHex: "08000001000300000400000000")
+        )
+        XCTAssertEqual(int8Ok.status, 0)
+
+        let int8Err = GmWire.Inbound(
+            event: 2,
+            service: GmCommands.webBridge,
+            command: GmCommands.webBridgeMessage,
+            body: Data(gmHex: "08000001020300000400000000")
+        )
+        XCTAssertEqual(int8Err.status, 2)
+
+        // Early dispatch failures on Web Bridge can still return generic STATUS (0x06).
+        let genericErr = GmWire.Inbound(
+            event: 3,
+            service: GmCommands.webBridge,
+            command: GmCommands.webBridgeMessage,
+            body: Data(gmHex: "0600000105")
+        )
+        XCTAssertEqual(genericErr.status, 5)
+
+        // Non-Web-Bridge messages must not treat an INT8 payload TLV as a status code.
+        let otherInt8 = GmWire.Inbound(
+            event: 4,
+            service: GmCommands.translation,
+            command: 0x16,
+            body: Data(gmHex: "0800000101")
+        )
+        XCTAssertNil(otherInt8.status)
+    }
+
     private func item(_ id: String, paced: Bool, event: UInt8) -> GmSendQueue.Item {
         GmSendQueue.Item(id: id, paced: paced, event: event, service: 1, command: 1, frames: [Data([event])])
     }

@@ -52,14 +52,21 @@ enum GmWire {
         }
 
         var status: UInt8? {
-            tlvs.first { $0.kind == GmWire.tlvStatus }?.value.first
+            if let value = tlvs.first(where: { $0.kind == GmWire.tlvStatus })?.value.first {
+                return value
+            }
+            if service == GmCommands.webBridge, command == GmCommands.webBridgeMessage {
+                return tlvs.first(where: { $0.kind == GmWire.tlvInt8 })?.value.first
+            }
+            return nil
         }
 
         var text: String? {
             guard let value = tlvs.first(where: { $0.kind == GmWire.tlvString || $0.kind == GmWire.tlvJSON })?.value
             else { return nil }
-            let trimmed = value.last == 0 ? value.dropLast() : value
-            return String(data: trimmed, encoding: .utf8)
+            var trimmed = value[...]
+            while trimmed.last == 0 { trimmed = trimmed.dropLast() }
+            return String(data: Data(trimmed), encoding: .utf8)
         }
     }
 
@@ -72,7 +79,8 @@ enum GmWire {
     }
 
     static func int8(_ value: Int) -> Data? {
-        tlv(tlvInt8, Data([UInt8(bitPattern: Int8(truncatingIfNeeded: value))]))
+        guard (0 ... 255).contains(value) else { return nil }
+        return tlv(tlvInt8, Data([UInt8(value)]))
     }
 
     static func stringTLV(_ text: String) -> Data? {
@@ -97,7 +105,9 @@ enum GmWire {
             var offset = 0
             while offset < body.count {
                 let end = min(offset + capacity, body.count)
-                chunks.append(body.subdata(in: offset ..< end))
+                let startIndex = body.index(body.startIndex, offsetBy: offset)
+                let endIndex = body.index(body.startIndex, offsetBy: end)
+                chunks.append(Data(body[startIndex ..< endIndex]))
                 offset = end
             }
         }
@@ -125,21 +135,21 @@ enum GmWire {
         guard head == 0xFA || (1 ... 239).contains(head) else { return nil }
         let covered = packet.dropLast(2)
         let sum = covered.reduce(0) { $0 + Int($1) } & 0xFFFF
-        let found = Int(packet[packet.index(before: packet.endIndex) - 1]) << 8
-            | Int(packet[packet.index(before: packet.endIndex)])
+        let checksumStart = packet.index(packet.endIndex, offsetBy: -2)
+        let checksumLast = packet.index(before: packet.endIndex)
+        let found = Int(packet[checksumStart]) << 8 | Int(packet[checksumLast])
         guard sum == found else { return nil }
         let chunkStart = packet.index(packet.startIndex, offsetBy: 7)
-        let chunkEnd = packet.index(packet.endIndex, offsetBy: -2)
         return Frame(
             head: head, logical: logical, event: packet[packet.startIndex + 4],
             service: packet[packet.startIndex + 5], command: packet[packet.startIndex + 6],
-            chunk: packet.subdata(in: chunkStart ..< chunkEnd), raw: packet
+            chunk: Data(packet[chunkStart ..< checksumStart]), raw: Data(packet)
         )
     }
 
     /// Reassemble a supplied sequence of complete, ordered physical frames.
     static func reassemble(_ packets: [Data]) -> Data? {
-        guard !packets.isEmpty else { return nil }
+        guard !packets.isEmpty, packets.count <= 240 else { return nil }
         var body = Data()
         var identity: (Int, UInt8, UInt8, UInt8)?
         for (index, packet) in packets.enumerated() {
@@ -173,8 +183,10 @@ enum GmWire {
                 guard String(data: value, encoding: .utf8) != nil else { return nil }
             }
             if kind == tlvJSON {
-                let trimmed = value.last == 0 ? value.dropLast() : value
-                guard (try? JSONSerialization.jsonObject(with: Data(trimmed))) != nil else { return nil }
+                var trimmed = value[...]
+                while trimmed.last == 0 { trimmed = trimmed.dropLast() }
+                guard (try? JSONSerialization.jsonObject(with: Data(trimmed), options: [.fragmentsAllowed])) != nil
+                else { return nil }
             }
             result.append(TLV(kind: kind, value: value))
             pos += size
@@ -456,9 +468,18 @@ struct GmTransfer {
     enum Phase: Equatable { case needsWrite, needsFlow, needsFinal, done, failed }
 
     let event: UInt8
+    let service: UInt8?
+    let command: UInt8?
     let frames: [Data]
     private(set) var index = 0
     private(set) var phase: Phase = .needsWrite
+
+    init(event: UInt8, service: UInt8? = nil, command: UInt8? = nil, frames: [Data]) {
+        self.event = event
+        self.service = service
+        self.command = command
+        self.frames = frames
+    }
 
     var frameToWrite: Data? {
         guard phase == .needsWrite, index < frames.count else { return nil }
@@ -466,8 +487,15 @@ struct GmTransfer {
     }
 
     mutating func markWritten() {
-        guard phase == .needsWrite else { return }
+        guard phase == .needsWrite, index < frames.count else { return }
         phase = index >= frames.count - 1 ? .needsFinal : .needsFlow
+    }
+
+    private func matches(_ message: GmWire.Inbound) -> Bool {
+        guard message.event == event else { return false }
+        if let service, message.service != service { return false }
+        if let command, message.command != command { return false }
+        return true
     }
 
     /// `emptyNotification` is a zero-length GATT notification. `message` is a
@@ -475,18 +503,18 @@ struct GmTransfer {
     mutating func advance(emptyNotification: Bool, message: GmWire.Inbound?) -> Data? {
         switch phase {
         case .needsFlow:
-            if let message, message.event == event, !message.body.isEmpty {
+            if let message, matches(message), !message.body.isEmpty {
                 phase = .failed
                 return nil
             }
-            let credit = emptyNotification || (message?.event == event && message?.body.isEmpty == true)
+            let credit = emptyNotification || (message.map { matches($0) && $0.body.isEmpty } ?? false)
             guard credit else { return nil }
             index += 1
             phase = .needsWrite
             return frames[index]
         case .needsFinal:
             if emptyNotification { return nil }
-            guard let message, message.event == event, !message.body.isEmpty else { return nil }
+            guard let message, matches(message), !message.body.isEmpty else { return nil }
             phase = .done
             return nil
         default:
@@ -529,20 +557,36 @@ struct GmReceiver {
     }
 
     private mutating func takeFrameLength() -> Int? {
-        let upper = min(GmWire.maxFrameBytes, buffer.count)
-        guard upper >= GmWire.headerAndChecksum else { return nil }
-        if GmWire.parseFrame(buffer) != nil { return buffer.count }
-        for length in GmWire.headerAndChecksum ... upper {
-            let prefix = buffer.prefix(length)
-            guard GmWire.parseFrame(prefix) != nil else { continue }
-            let rest = buffer.dropFirst(length)
-            if rest.isEmpty { return length }
-            let next = rest[rest.startIndex]
-            if next == 0xFA || (1 ... 239).contains(next) { return length }
-        }
-        if buffer.count >= GmWire.maxFrameBytes {
-            buffer.removeFirst()
-            return takeFrameLength()
+        while buffer.count >= GmWire.headerAndChecksum {
+            let start = buffer.startIndex
+            let head = buffer[start]
+            if head != 0xFA && !(1 ... 239).contains(head) {
+                buffer.removeFirst()
+                continue
+            }
+            let logical = Int(buffer[buffer.index(start, offsetBy: 1)]) << 16
+                | Int(buffer[buffer.index(start, offsetBy: 2)]) << 8
+                | Int(buffer[buffer.index(start, offsetBy: 3)])
+            guard (GmWire.headerAndChecksum ... GmWire.maxLogical).contains(logical) else {
+                buffer.removeFirst()
+                continue
+            }
+            let limit = min(GmWire.maxFrameBytes, logical)
+            let upper = min(limit, buffer.count)
+            if buffer.count <= limit, GmWire.parseFrame(buffer) != nil { return buffer.count }
+            for length in GmWire.headerAndChecksum ... upper {
+                let prefix = buffer.prefix(length)
+                guard let frame = GmWire.parseFrame(prefix) else { continue }
+                let rest = buffer.dropFirst(length)
+                if rest.isEmpty || (frame.head == 0xFA && frame.logical == length) { return length }
+                let next = rest[rest.startIndex]
+                if next == 0xFA || (1 ... 239).contains(next) { return length }
+            }
+            if buffer.count >= limit {
+                buffer.removeFirst()
+                continue
+            }
+            return nil
         }
         return nil
     }
