@@ -260,6 +260,10 @@ const en = {
     legacyFirmwareLabel: "Legacy software",
     ar99Step1: "1. Make sure Bluetooth is turned on on your phone.",
     ar99Step2: "2. Press and hold the power button for 3 to 5 seconds to turn on the glasses.",
+    memoMindStep1:
+      "1. Turn MemoMind One on and keep it nearby. No MemoMind companion app or developer account is required.",
+    memoMindStep2: "2. If the glasses are connected to another phone, disconnect them there first.",
+    memoMindNote: "Captions and the teleprompter are drawn over Bluetooth. Speech stays on this iPhone's microphone.",
   },
   ar99Ota: {
     checkingFirmware: "Checking firmware",
@@ -384,6 +388,7 @@ const en = {
     g2Connected: "Even Realities G2 connected",
     r1Connected: "Even Realities R1 connected",
     nimoConnected: "NIMO connected",
+    memoMindConnected: "MemoMind One connected. Captions stay on this iPhone's microphone.",
     osWelcomeTitle: "Welcome to Mentra",
     osWelcomeSubtitle: "Learn how to use apps on your glasses",
     osEndTitle: "You're all set",

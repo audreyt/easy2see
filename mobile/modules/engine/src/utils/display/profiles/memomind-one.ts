@@ -19,6 +19,7 @@ export const MEMOMIND_ONE_PROFILE: DisplayProfile = {
   maxLines: 10,
   maxPayloadBytes: 2048,
   bleChunkSize: 20,
+  nativeDoubleTextWall: true,
   fontMetrics: {
     glyphWidths: new Map(
       Array.from({length: 95}, (_, index): [string, number] => [String.fromCharCode(0x20 + index), 10]),

@@ -43,12 +43,14 @@ function xDisjoint(a: TextEl, b: TextEl): boolean {
 export function degradeScene(
   input: readonly SceneElementInput[],
   feedback?: {profile: DisplayProfile; breakMode: SceneBreakMode},
+  options?: {nativeDoubleTextWall?: boolean},
 ): DegradedScene {
   const dropped: string[] = []
   let degraded = false
   const textLayout: Record<string, SceneTextLayout> = Object.create(null)
 
   const texts: TextEl[] = []
+  let bilingualPair: {id: string; translated: string; source: string} | null = null
   input.forEach((el, index) => {
     if (!el || typeof el !== "object") {
       // Malformed element — report it like the positioning pipeline does
@@ -59,6 +61,13 @@ export function degradeScene(
     }
     if (el.type === "rich_text") {
       // Non-positioning / monochrome devices degrade rich_text to plain text.
+      if (options?.nativeDoubleTextWall && el.style?.layout === "split_bilingual" && el.text && el.secondary) {
+        bilingualPair = {
+          id: el.id ?? `text[${index}]`,
+          translated: el.text,
+          source: el.secondary,
+        }
+      }
       const combined =
         el.style?.layout === "split_bilingual"
           ? [el.secondary ?? "", el.text ?? ""].filter((s) => s.length > 0).join("\n")
@@ -88,6 +97,32 @@ export function degradeScene(
 
   if (texts.length === 0) {
     return {layout: null, degraded, dropped}
+  }
+
+  if (bilingualPair && texts.length === 1) {
+    const pair: {id: string; translated: string; source: string} = bilingualPair
+    if (feedback) {
+      const {profile, breakMode} = feedback
+      const combined = [pair.source, pair.translated].join("\n")
+      const all = sourceLines(combined, profile.displayWidthPx, {breakMode}, profile)
+      const visible = new TextWrapper(new TextMeasurer(profile), {breakMode}).wrap(combined).lines
+      textLayout[pair.id] = {
+        lines: all.slice(0, visible.length),
+        lineStarts: all.map((line) => line.start),
+        capacity: profile.maxLines,
+        truncated: visible.length < all.length,
+      }
+    }
+    return {
+      ...(feedback ? {textLayout} : {}),
+      layout: {
+        layoutType: "double_text_wall",
+        topText: pair.translated,
+        bottomText: pair.source,
+      },
+      degraded,
+      dropped,
+    }
   }
 
   // Row exception: exactly 2 columns with clean separation — the shipped

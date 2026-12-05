@@ -234,6 +234,7 @@ export {
   evenRealitiesG2,
   mentraLive,
   nimo,
+  memoMindOne,
   vuzixZ100,
   mentraDisplay,
 } from "./types"

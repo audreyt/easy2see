@@ -44,17 +44,10 @@ export const memoMindOne: Capabilities = {
   },
   hasIMU: true,
   imu: {headUpAngle: {min: 0, max: 60}},
-  hasButton: true,
-  button: {
-    count: 1,
-    buttons: [
-      {
-        type: "swipe1d",
-        events: ["press", "swipe_up", "swipe_down"],
-        isCapacitive: true,
-      },
-    ],
-  },
+  // The temple touch bar is not advertised: the public GM protocol documents
+  // no gesture reports, so miniapps that need a button must not count on one.
+  hasButton: false,
+  button: null,
   hasLight: false,
   light: null,
   power: {

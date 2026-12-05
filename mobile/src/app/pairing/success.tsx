@@ -152,7 +152,7 @@ export default function PairingSuccessScreen() {
           containerClassName: "px-12",
           transition: false,
           title: translate("common:success"),
-          subtitle: "MemoMind One connected. Captions stay on this iPhone's microphone.",
+          subtitle: translate("onboarding:memoMindConnected"),
         },
       ]
       break

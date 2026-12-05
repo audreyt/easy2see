@@ -227,18 +227,9 @@ function OtherGlassesPrepScreen() {
           />
         </View>
         <Text tx="pairing:instructions" className="text-2xl font-bold mb-4 text-secondary-foreground" />
-        <Text
-          className="text-lg text-secondary-foreground mb-2"
-          text="1. Turn MemoMind One on and keep it nearby. No MemoMind companion app or developer account is required."
-        />
-        <Text
-          className="text-lg text-secondary-foreground mb-2"
-          text="2. If the glasses are connected to another phone, disconnect them there first."
-        />
-        <Text
-          className="text-lg text-secondary-foreground"
-          text="Captions and the teleprompter are drawn over Bluetooth. Speech stays on this iPhone's microphone."
-        />
+        <Text className="text-lg text-secondary-foreground mb-2" tx="pairing:memoMindStep1" />
+        <Text className="text-lg text-secondary-foreground mb-2" tx="pairing:memoMindStep2" />
+        <Text className="text-lg text-secondary-foreground" tx="pairing:memoMindNote" />
       </ScrollView>
     )
   }

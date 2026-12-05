@@ -53,6 +53,9 @@ describe("MemoMind One capabilities", () => {
       hasSpeaker: true,
       hasCamera: false,
       hasOta: false,
+      // No gesture reports in the public protocol, so no button is promised.
+      hasButton: false,
+      button: null,
     })
     expect(memoMindOne.display).toMatchObject({
       resolution: {width: 640, height: 350},

@@ -640,6 +640,49 @@ export class DisplayProcessor {
     // Replace placeholders BEFORE composition (so we measure actual content)
     const leftTextWithPlaceholders = replacePlaceholders(leftText)
     const rightTextWithPlaceholders = replacePlaceholders(rightText)
+
+    if (this.profile.nativeDoubleTextWall) {
+      if (!leftTextWithPlaceholders || !rightTextWithPlaceholders) {
+        const singleText = leftTextWithPlaceholders || rightTextWithPlaceholders
+        return this.processTextWall(
+          {
+            ...event,
+            layoutType: "text_wall" as DisplayLayoutType,
+            text: singleText,
+            layout: event.layout
+              ? {
+                  ...event.layout,
+                  layoutType: "text_wall" as DisplayLayoutType,
+                  text: singleText,
+                }
+              : undefined,
+          },
+          {...layout, layoutType: "text_wall" as DisplayLayoutType, text: singleText},
+        )
+      }
+
+      const processedLayout = event.layout
+        ? {
+            ...event.layout,
+            layoutType: "double_text_wall" as DisplayLayoutType,
+            topText: leftTextWithPlaceholders,
+            bottomText: rightTextWithPlaceholders,
+          }
+        : undefined
+
+      return {
+        ...event,
+        layoutType: "double_text_wall" as DisplayLayoutType,
+        topText: leftTextWithPlaceholders,
+        bottomText: rightTextWithPlaceholders,
+        _originalTopText: leftText,
+        _originalBottomText: rightText,
+        layout: processedLayout,
+        _processed: true,
+        _profile: this.profile.id,
+      }
+    }
+
     const breakMode = this.getEventBreakMode(event, layout)
     const composer =
       breakMode && breakMode !== this.options.breakMode ? new ColumnComposer(this.profile, breakMode) : this.composer
