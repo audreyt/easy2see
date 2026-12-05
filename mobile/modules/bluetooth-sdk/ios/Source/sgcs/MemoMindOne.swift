@@ -58,6 +58,13 @@ class MemoMindOne: NSObject, SGCManager {
     private var bringUpLeft = 0
     private var userDisconnect = false
     private var recovering = false
+    private var restartWork: DispatchWorkItem?
+    /// The link reached ready since the last user connect request, so retries
+    /// that run out fall back to a pending connect instead of giving up.
+    private var linkedOnce = false
+    /// A pending connect waits for the glasses to come back. The cancel that
+    /// preceded it may still report a disconnect for the same identifier.
+    private var awaitingReturn = false
     private var reconnects = 0
     private var scanWanted = false
     private var searchID = "NOT_SET"
@@ -65,6 +72,7 @@ class MemoMindOne: NSObject, SGCManager {
     private var hudOpening = false
     private var latestLines: [String]?
     private var latestPair: (String, String)?
+    private var hudContent = GmHudRevision()
     private var stashedBrightness: (Int, Bool)?
     private var usingLegacyCharacteristics = false
     private var pendingServices = 0
@@ -89,6 +97,12 @@ class MemoMindOne: NSObject, SGCManager {
         set { UserDefaults.standard.set(newValue, forKey: "memomind_one_uuid") }
     }
 
+    /// Advertised name of the peripheral saved in `lastDeviceUUID`.
+    private var lastDeviceName: String? {
+        get { UserDefaults.standard.string(forKey: "memomind_one_name") }
+        set { UserDefaults.standard.set(newValue, forKey: "memomind_one_name") }
+    }
+
     // MARK: - Connection
 
     func findCompatibleDevices() {
@@ -96,6 +110,7 @@ class MemoMindOne: NSObject, SGCManager {
         searchID = "NOT_SET"
         seenDevices.removeAll()
         userDisconnect = false
+        linkedOnce = false
         scanWanted = true
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.SCANNING)
         startRadio()
@@ -103,9 +118,39 @@ class MemoMindOne: NSObject, SGCManager {
 
     func connectById(_ id: String) {
         Bridge.log("MemoMind: connectById(\(id))")
+        let onTarget = peripheral.map { current in
+            !recovering && !userDisconnect && MemoMindTarget.selects(
+                searchID: id, name: lastDeviceName ?? current.name ?? "", identifier: current.identifier.uuidString
+            )
+        } ?? false
+        switch MemoMindTarget.connectRequest(onTarget: onTarget, awaitingReturn: awaitingReturn) {
+        case .keepLink:
+            Bridge.log("MemoMind: already linked to \(id)")
+            searchID = id
+            if !commandsLive { DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.CONNECTING) }
+            return
+        case .watchPendingConnect:
+            // Cancelling the pending connect to issue the same one would only
+            // add a stale disconnect, so it becomes a normal attempt in place.
+            Bridge.log("MemoMind: connecting to \(id), already pending")
+            searchID = id
+            awaitingReturn = false
+            reconnects = 0
+            linkedOnce = false
+            DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.CONNECTING)
+            armStallWatchdog()
+            return
+        case .startOver:
+            break
+        }
+        // DeviceManager reuses this manager for a new selection of the same
+        // model, so an existing link or pending retry is dropped first.
+        restartWork?.cancel()
+        if peripheral != nil || recovering { tearDownLink() }
         searchID = id
         userDisconnect = false
         recovering = false
+        linkedOnce = false
         reconnects = 0
         scanWanted = true
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.CONNECTING)
@@ -121,6 +166,9 @@ class MemoMindOne: NSObject, SGCManager {
         Bridge.log("MemoMind: disconnect()")
         userDisconnect = true
         scanWanted = false
+        restartWork?.cancel()
+        recovering = false
+        linkedOnce = false
         tearDownLink()
         publishDisconnected()
     }
@@ -128,6 +176,7 @@ class MemoMindOne: NSObject, SGCManager {
     func forget() {
         Bridge.log("MemoMind: forget()")
         lastDeviceUUID = nil
+        lastDeviceName = nil
         disconnect()
         searchID = "NOT_SET"
     }
@@ -258,8 +307,10 @@ class MemoMindOne: NSObject, SGCManager {
 
     func sendTextWall(_ text: String) async {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let next = lines.allSatisfy(\.isEmpty) ? nil : lines
+        if latestPair != nil || latestLines != next { hudContent.changed() }
         latestPair = nil
-        latestLines = lines.allSatisfy(\.isEmpty) ? nil : lines
+        latestLines = next
         guard commandsLive else { return }
         driveHud()
     }
@@ -269,6 +320,7 @@ class MemoMindOne: NSObject, SGCManager {
             await sendTextWall(top.isEmpty ? bottom : top)
             return
         }
+        if latestLines != nil || latestPair.map({ $0 != (top, bottom) }) ?? true { hudContent.changed() }
         latestLines = nil
         latestPair = (top, bottom)
         guard commandsLive else { return }
@@ -317,6 +369,7 @@ class MemoMindOne: NSObject, SGCManager {
     }
 
     func clearDisplay() {
+        if latestLines != nil || latestPair != nil { hudContent.changed() }
         latestLines = nil
         latestPair = nil
         guard commandsLive, hud != .idle, !hudOpening else { return }
@@ -346,9 +399,11 @@ class MemoMindOne: NSObject, SGCManager {
             stopHud()
             return
         }
+        guard !hudContent.isAbandoned else { return }
         if latestPair != nil {
             switch hud {
             case .translation:
+                guard hudContent.needsWrite else { return }
                 sendTranslationText()
             case .teleprompter:
                 guard !hudOpening else { return }
@@ -356,15 +411,16 @@ class MemoMindOne: NSObject, SGCManager {
             case .idle:
                 guard !hudOpening else { return }
                 hudOpening = true
-                enqueue(
+                if !enqueue(
                     id: "tr-start", service: GmCommands.translation, command: 0x01,
                     body: GmCommands.translationStart() ?? Data(), paced: false, opens: .translation
-                )
+                ) { hudOpening = false }
             }
             return
         }
         switch hud {
         case .teleprompter:
+            guard hudContent.needsWrite else { return }
             sendTeleprompterText()
         case .translation:
             guard !hudOpening else { return }
@@ -372,42 +428,62 @@ class MemoMindOne: NSObject, SGCManager {
         case .idle:
             guard !hudOpening else { return }
             hudOpening = true
-            enqueue(
+            if !enqueue(
                 id: "tp-start", service: GmCommands.teleprompter, command: 0x01,
                 body: GmCommands.teleprompterStart() ?? Data(), paced: false, opens: .teleprompter
-            )
+            ) { hudOpening = false }
         }
     }
 
     private func stopHud() {
-        hudOpening = true
         let service: UInt8 = hud == .teleprompter ? GmCommands.teleprompter : GmCommands.translation
-        enqueue(id: "hud-stop", service: service, command: 0x02, body: Data(), paced: false, kindStop: true)
+        hudOpening = true
+        if !enqueue(id: "hud-stop", service: service, command: 0x02, body: Data(), paced: false, kindStop: true) {
+            hudOpening = false
+        }
     }
 
+    /// Writes the latest content once per revision. A queued `hud-text` is
+    /// replaced by a newer one, so the revision is marked when queued, before
+    /// `enqueue` can finish a failed write synchronously and re-enter `driveHud`.
+    /// Nothing queued (no free event, or content that cannot be framed) leaves
+    /// the content due, so it is tried again on the next queue turn.
     private func sendTeleprompterText() {
         guard let lines = latestLines, let body = GmCommands.teleprompterText(lines) else { return }
-        enqueue(id: "hud-text", service: GmCommands.teleprompter, command: 0x05, body: body, paced: true)
+        hudContent.wrote()
+        if !enqueue(id: "hud-text", service: GmCommands.teleprompter, command: 0x05, body: body, paced: true) {
+            hudContent.reset()
+        }
     }
 
     private func sendTranslationText() {
         guard let pair = latestPair,
               let body = GmCommands.translationFinal(translated: pair.0, source: pair.1)
         else { return }
-        enqueue(id: "hud-text", service: GmCommands.translation, command: 0x04, body: body, paced: true)
+        hudContent.wrote()
+        if !enqueue(id: "hud-text", service: GmCommands.translation, command: 0x04, body: body, paced: true) {
+            hudContent.reset()
+        }
     }
 
     // MARK: - GM queue
 
+    /// Returns false when nothing was queued.
+    @discardableResult
     private func enqueue(
         id: String, service: UInt8, command: UInt8, body: Data, paced: Bool, bringUp: Bool = false,
         required: Bool = false, opens: Hud? = nil, kindStop: Bool = false
-    ) {
-        guard let event = events.allocate(),
-              let frames = GmWire.frames(event: event, service: service, command: command, body: body, frameBytes: writeLimit)
-        else {
+    ) -> Bool {
+        guard let event = events.allocate() else {
+            Bridge.log("MemoMind: no free GM event for \(id)")
+            return false
+        }
+        guard let frames = GmWire.frames(
+            event: event, service: service, command: command, body: body, frameBytes: writeLimit
+        ) else {
+            events.release(event)
             Bridge.log("MemoMind: could not frame \(id)")
-            return
+            return false
         }
         if let old = pendingMeta.first(where: { $0.value.job.id == id && $0.key != event }) {
             events.release(old.key)
@@ -423,6 +499,7 @@ class MemoMindOne: NSObject, SGCManager {
             GmSendQueue.Item(id: id, paced: paced, event: event, service: service, command: command, frames: frames)
         )
         pump()
+        return true
     }
 
     private struct JobMeta {
@@ -433,10 +510,20 @@ class MemoMindOne: NSObject, SGCManager {
 
     private var pendingMeta: [UInt8: JobMeta] = [:]
 
+    /// One frame per ATT PDU (MTU - 3), even when writing with response, so
+    /// no frame depends on prepared (long) writes. iOS reports 512 for
+    /// `.withResponse` whatever the MTU.
     private var writeLimit: Int {
-        let negotiated = peripheral?.maximumWriteValueLength(for: .withResponse) ?? 0
-        if negotiated < GmWire.minFrameBytes { return 20 }
-        return min(GmWire.maxFrameBytes, negotiated)
+        MemoMindLinkPolicy.frameBytes(
+            withoutResponseLimit: peripheral?.maximumWriteValueLength(for: .withoutResponse) ?? 0
+        )
+    }
+
+    private var writeType: CBCharacteristicWriteType {
+        let properties = writeChar?.properties ?? []
+        return MemoMindLinkPolicy.writesWithResponse(
+            write: properties.contains(.write), writeWithoutResponse: properties.contains(.writeWithoutResponse)
+        ) ? .withResponse : .withoutResponse
     }
 
     private func pump() {
@@ -452,7 +539,7 @@ class MemoMindOne: NSObject, SGCManager {
             return
         }
         active = meta.job
-        transfer = GmTransfer(event: item.event, frames: item.frames)
+        transfer = GmTransfer(event: item.event, service: item.service, command: item.command, frames: item.frames)
         activeOpens = meta.opens
         activeStop = meta.kindStop
         writeActiveFrame()
@@ -463,13 +550,13 @@ class MemoMindOne: NSObject, SGCManager {
 
     private func writeActiveFrame() {
         guard var transfer, let frame = transfer.frameToWrite, let peripheral, let writeChar else { return }
-        let limit = peripheral.maximumWriteValueLength(for: .withResponse)
-        if limit >= GmWire.minFrameBytes, frame.count > limit {
+        let limit = writeLimit
+        if frame.count > limit {
             Bridge.log("MemoMind: frame \(frame.count) exceeds write limit \(limit)")
             finishActive(success: false)
             return
         }
-        peripheral.writeValue(frame, for: writeChar, type: .withResponse)
+        peripheral.writeValue(frame, for: writeChar, type: writeType)
         transfer.markWritten()
         self.transfer = transfer
         armFragmentTimeout()
@@ -481,10 +568,41 @@ class MemoMindOne: NSObject, SGCManager {
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.active?.event == event else { return }
             Bridge.log("MemoMind: no GM reply for event \(event ?? 0); a missing reply does not mean the command did not run")
-            self.finishActive(success: false)
+            self.abandonActive()
         }
         fragmentTimeout = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: item)
+    }
+
+    /// The firmware may hold a partial transaction or HUD state that the host
+    /// no longer knows, so the link is rebuilt before anything else is written.
+    /// The latest HUD content is kept and replayed after reconnect.
+    /// Single-frame settings and queries (status, device info, brightness and
+    /// so on) leave no partial state and may go unanswered by some firmware, so
+    /// they are skipped as before. The required bring-up heartbeat still
+    /// recovers in `finishActive`.
+    private func abandonActive() {
+        guard let job = active, MemoMindLinkPolicy.recoversOnTimeout(
+            service: job.service, command: job.command, frameCount: job.frames.count, bringUp: job.bringUp
+        ) else {
+            finishActive(success: false)
+            return
+        }
+        // Content is replayed after reconnect, so a HUD command that never gets
+        // an answer would otherwise reconnect forever. Only an answered HUD
+        // command refills this one-rebuild budget, not a bring-up heartbeat;
+        // a miss without budget abandons that content until it changes.
+        let hudJob = job.service == GmCommands.teleprompter || job.service == GmCommands.translation
+        if hudJob, !hudContent.unanswered() {
+            Bridge.log("MemoMind: glasses still not answering \(job.id); holding this content until it changes")
+            finishActive(success: false)
+            return
+        }
+        let event = active?.event
+        recoverStall()
+        // Recovery is skipped after a user disconnect or while one is already
+        // underway; the link is then torn down already or about to be.
+        if event != nil, active?.event == event { finishActive(success: false) }
     }
 
     private func onCredit(empty: Bool, message: GmWire.Inbound?) {
@@ -492,7 +610,7 @@ class MemoMindOne: NSObject, SGCManager {
         if let next = transfer.advance(emptyNotification: empty, message: message) {
             self.transfer = transfer
             guard let peripheral, let writeChar else { return }
-            peripheral.writeValue(next, for: writeChar, type: .withResponse)
+            peripheral.writeValue(next, for: writeChar, type: writeType)
             transfer.markWritten()
             self.transfer = transfer
             armFragmentTimeout()
@@ -515,11 +633,14 @@ class MemoMindOne: NSObject, SGCManager {
         guard var job = active else { return }
         fragmentTimeout?.cancel()
         events.release(job.event)
-        guard let event = events.allocate(),
-              let frames = GmWire.frames(
-                event: event, service: job.service, command: job.command, body: job.body, frameBytes: writeLimit
-              )
-        else {
+        guard let event = events.allocate() else {
+            finishActive(success: false)
+            return
+        }
+        guard let frames = GmWire.frames(
+            event: event, service: job.service, command: job.command, body: job.body, frameBytes: writeLimit
+        ) else {
+            events.release(event)
             finishActive(success: false)
             return
         }
@@ -528,7 +649,7 @@ class MemoMindOne: NSObject, SGCManager {
             service: job.service, command: job.command, body: job.body, frames: frames, retried: true
         )
         active = job
-        transfer = GmTransfer(event: event, frames: frames)
+        transfer = GmTransfer(event: event, service: job.service, command: job.command, frames: frames)
         writeActiveFrame()
     }
 
@@ -553,12 +674,17 @@ class MemoMindOne: NSObject, SGCManager {
             reconnects = 0
             stallWatchdog?.cancel()
         }
+        if success, let job, job.service == GmCommands.teleprompter || job.service == GmCommands.translation {
+            hudContent.answered()
+        }
         if stopped {
             hud = .idle
             hudOpening = false
+            hudContent.reset()
         } else if success, let opens {
             hud = opens
             hudOpening = false
+            hudContent.reset()
         } else if !success, opens != nil {
             hudOpening = false
         }
@@ -570,6 +696,7 @@ class MemoMindOne: NSObject, SGCManager {
     private func considerReady() {
         guard !commandsLive, heartbeatOK, bringUpLeft == 0, active == nil else { return }
         commandsLive = true
+        linkedOnce = true
         Bridge.log("MemoMind: GM link ready\(usingLegacyCharacteristics ? " (legacy 0x2001/0x2002)" : "")")
         if let stashed = stashedBrightness {
             stashedBrightness = nil
@@ -579,6 +706,9 @@ class MemoMindOne: NSObject, SGCManager {
             let auto = DeviceStore.shared.get("bluetooth", "auto_brightness") as? Bool ?? true
             setBrightness(level, autoMode: auto)
         }
+        // DeviceManager re-applies height and depth after connect, but not the
+        // head-up angle, and calls before the link is ready are dropped.
+        setHeadUpAngle(intValue(DeviceStore.shared.get("bluetooth", "head_up_angle")) ?? 30)
         DeviceStore.shared.apply("glasses", "connected", true)
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.CONNECTED)
         DeviceStore.shared.apply("glasses", "fullyBooted", true)
@@ -589,10 +719,13 @@ class MemoMindOne: NSObject, SGCManager {
     // MARK: - Responses
 
     private func handleInbound(_ message: GmWire.Inbound) {
-        if active?.event == message.event {
+        // Firmware-initiated messages carry their own event byte, so a reply
+        // also matches the active service and command.
+        let reply = active.map {
+            $0.event == message.event && $0.service == message.service && $0.command == message.command
+        } ?? false
+        if reply {
             onCredit(empty: false, message: message)
-        }
-        guard active?.event != message.event else {
             applyPayload(message)
             return
         }
@@ -650,9 +783,10 @@ class MemoMindOne: NSObject, SGCManager {
 
     @discardableResult
     private func connectSaved() -> Bool {
-        let uuidString = UUID(uuidString: searchID) != nil ? searchID : lastDeviceUUID
-        guard let uuidString, let uuid = UUID(uuidString: uuidString),
-              let known = central?.retrievePeripherals(withIdentifiers: [uuid]).first
+        let cached = MemoMindTarget.cachedUUID(searchID: searchID, lastUUID: lastDeviceUUID)
+        guard let uuid = cached,
+              let known = central?.retrievePeripherals(withIdentifiers: [uuid]).first,
+              MemoMindTarget.reuses(searchID: searchID, savedName: lastDeviceName, peripheralName: known.name)
         else {
             if scanWanted {
                 central?.scanForPeripherals(
@@ -661,15 +795,16 @@ class MemoMindOne: NSObject, SGCManager {
             }
             return false
         }
-        connect(known)
+        connect(known, name: UUID(uuidString: searchID) == nil ? searchID : known.name)
         return true
     }
 
-    private func connect(_ peripheral: CBPeripheral) {
+    private func connect(_ peripheral: CBPeripheral, name: String?) {
         stopScan()
         self.peripheral = peripheral
         peripheral.delegate = self
         lastDeviceUUID = peripheral.identifier.uuidString
+        lastDeviceName = name
         armStallWatchdog()
         central?.connect(peripheral, options: nil)
     }
@@ -689,10 +824,11 @@ class MemoMindOne: NSObject, SGCManager {
         guard !userDisconnect, !recovering else { return }
         reconnects += 1
         guard reconnects <= 3 else {
-            Bridge.log("MemoMind: stopped retrying after a stalled reconnect")
-            userDisconnect = true
             tearDownLink()
             publishDisconnected()
+            if linkedOnce, awaitSavedPeripheral() { return }
+            Bridge.log("MemoMind: stopped retrying after a stalled reconnect")
+            userDisconnect = true
             return
         }
         recovering = true
@@ -700,12 +836,31 @@ class MemoMindOne: NSObject, SGCManager {
         Bridge.log("MemoMind: retry \(reconnects) in \(Int(delay))s")
         tearDownLink()
         DeviceStore.shared.apply("glasses", "connectionState", ConnTypes.CONNECTING)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        restartWork?.cancel()
+        let item = DispatchWorkItem { [weak self] in
             guard let self, !self.userDisconnect else { return }
             self.recovering = false
             self.scanWanted = true
             self.startRadio()
         }
+        restartWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// After a working link is lost and retries run out (for example out of
+    /// range or in the case), a CoreBluetooth connect request stays pending
+    /// without a timeout and completes when the glasses return.
+    private func awaitSavedPeripheral() -> Bool {
+        guard central?.state == .poweredOn, let uuidString = lastDeviceUUID, let uuid = UUID(uuidString: uuidString),
+              let known = central?.retrievePeripherals(withIdentifiers: [uuid]).first
+        else { return false }
+        Bridge.log("MemoMind: waiting for \(known.name ?? uuidString) to come back")
+        reconnects = 0
+        peripheral = known
+        known.delegate = self
+        awaitingReturn = true
+        central?.connect(known, options: nil)
+        return true
     }
 
     private func tearDownLink() {
@@ -713,8 +868,10 @@ class MemoMindOne: NSObject, SGCManager {
         stallWatchdog?.cancel()
         paceTimer?.cancel()
         batteryTimer?.cancel()
-        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
-        central?.stopScan()
+        if central?.state == .poweredOn {
+            if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+            central?.stopScan()
+        }
         peripheral = nil
         writeChar = nil
         notifyChar = nil
@@ -724,11 +881,13 @@ class MemoMindOne: NSObject, SGCManager {
         foundLegacyNotify = nil
         pendingServices = 0
         notifyReady = false
+        awaitingReturn = false
         commandsLive = false
         heartbeatOK = false
         bringUpLeft = 0
         hud = .idle
         hudOpening = false
+        hudContent.reset()
         receiver.reset()
         queue = GmSendQueue()
         events = GmEventIds()
@@ -805,24 +964,49 @@ private enum GmBitmap {
         let width = max(1, Int((Double(image.width) * scale).rounded()))
         let height = max(1, Int((Double(image.height) * scale).rounded()))
         var samples = [UInt8](repeating: 0, count: width * height)
-        guard let context = CGContext(
-                data: &samples, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
-              )
-        else { return nil }
-        context.interpolationQuality = .medium
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // The context draws through this pointer, so it must outlive `draw`.
+        let drawn = samples.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+                  )
+            else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
         return (width, height, samples)
     }
 }
 
 extension MemoMindOne: CBCentralManagerDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        let powered = central.state == .poweredOn
+        let state = central.state
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            Bridge.log("MemoMind: Bluetooth state \(central.state.rawValue)")
-            if powered, self.scanWanted { self.startRadio() }
+            Bridge.log("MemoMind: Bluetooth state \(state.rawValue)")
+            if state == .poweredOn {
+                if self.scanWanted { self.startRadio() }
+                return
+            }
+            // Powering Bluetooth off invalidates peripherals without a
+            // disconnect callback, so the link is dropped here and resumed on
+            // power-on unless the user disconnected.
+            if self.peripheral != nil || self.recovering {
+                Bridge.log("MemoMind: Bluetooth unavailable; dropping the link")
+                self.restartWork?.cancel()
+                self.recovering = false
+                self.reconnects = 0
+                self.tearDownLink()
+                self.publishDisconnected()
+                // Resumes through the power-on branch above.
+                if !self.userDisconnect { self.scanWanted = true }
+            }
+            if state == .unauthorized || state == .unsupported {
+                self.scanWanted = false
+                self.publishDisconnected()
+            }
         }
     }
 
@@ -844,6 +1028,11 @@ extension MemoMindOne: CBCentralManagerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.peripheral?.identifier == peripheral.identifier else { return }
             Bridge.log("MemoMind: GATT connected to \(peripheral.name ?? peripheral.identifier.uuidString)")
+            if self.awaitingReturn {
+                // The pending connect had no watchdog; bring-up still needs one.
+                self.awaitingReturn = false
+                self.armStallWatchdog()
+            }
             peripheral.delegate = self
             peripheral.discoverServices(nil)
         }
@@ -861,8 +1050,15 @@ extension MemoMindOne: CBCentralManagerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             Bridge.log("MemoMind: disconnected \(error?.localizedDescription ?? "clean")")
-            guard self.peripheral?.identifier == peripheral.identifier || self.peripheral == nil else { return }
-            let unexpected = !self.userDisconnect && !self.recovering && self.heartbeatOK
+            // With no current peripheral the link is already torn down; a late
+            // callback for a cancelled connection must not stop a new scan.
+            guard let current = self.peripheral, current.identifier == peripheral.identifier else { return }
+            // A pending connect reports failure through didFailToConnect, so a
+            // disconnect before it completes is the stale one for the cancel.
+            guard !self.awaitingReturn else { return }
+            // Includes drops during discovery or before the first heartbeat,
+            // which would otherwise leave pairing in CONNECTING.
+            let unexpected = !self.userDisconnect && !self.recovering
             self.tearDownLink()
             if unexpected {
                 self.scanWanted = true
@@ -964,7 +1160,8 @@ extension MemoMindOne: CBPeripheralDelegate {
             guard let self, self.writeChar?.uuid == characteristic.uuid else { return }
             if let error {
                 Bridge.log("MemoMind: write failed \(error.localizedDescription)")
-                self.finishActive(success: false)
+                guard self.active != nil else { return }
+                self.abandonActive()
             }
         }
     }
@@ -973,15 +1170,136 @@ extension MemoMindOne: CBPeripheralDelegate {
 extension MemoMindOne {
     fileprivate func onDiscovered(_ peripheral: CBPeripheral, name: String?, services: [String], rssi: Int) {
         let displayName = name ?? peripheral.name ?? ""
-        let selected = searchID != "NOT_SET" && displayName.caseInsensitiveCompare(searchID) == .orderedSame
+        let selected = MemoMindTarget.selects(
+            searchID: searchID, name: displayName, identifier: peripheral.identifier.uuidString
+        )
         guard GmScanFilter.matches(name: displayName, advertisedServices: services) || selected else { return }
-        guard !displayName.isEmpty else { return }
-        if seenDevices.insert(displayName).inserted {
+        if !displayName.isEmpty, seenDevices.insert(peripheral.identifier.uuidString).inserted {
             Bridge.log("MemoMind: found \(displayName)")
             Bridge.sendDiscoveredDevice(DeviceTypes.MEMOMIND_ONE, displayName, deviceAddress: peripheral.identifier.uuidString, rssi: rssi)
         }
         guard selected, self.peripheral == nil else { return }
-        Bridge.log("MemoMind: connecting to \(displayName)")
-        connect(peripheral)
+        Bridge.log("MemoMind: connecting to \(displayName.isEmpty ? peripheral.identifier.uuidString : displayName)")
+        connect(peripheral, name: displayName.isEmpty ? nil : displayName)
+    }
+}
+
+/// Which peripheral a MemoMind connect request may reuse or select.
+enum MemoMindTarget {
+    static let unset = "NOT_SET"
+
+    enum ConnectRequest: Equatable {
+        /// Already linked or bringing up the requested glasses.
+        case keepLink
+        /// Only a watchdog-free pending connect to them, waiting for their
+        /// return: watch it as a normal attempt.
+        case watchPendingConnect
+        /// Another or no peripheral: tear down and connect.
+        case startOver
+    }
+
+    /// `onTarget`: the current peripheral is the requested one and no
+    /// recovery or user disconnect is underway.
+    static func connectRequest(onTarget: Bool, awaitingReturn: Bool) -> ConnectRequest {
+        guard onTarget else { return .startOver }
+        return awaitingReturn ? .watchPendingConnect : .keepLink
+    }
+
+    /// The peripheral to look up before scanning: an explicit UUID as given,
+    /// otherwise the saved one, which `reuses` must then confirm.
+    static func cachedUUID(searchID: String, lastUUID: String?) -> UUID? {
+        if let explicit = UUID(uuidString: searchID) { return explicit }
+        guard searchID != unset, !searchID.isEmpty, let lastUUID else { return nil }
+        return UUID(uuidString: lastUUID)
+    }
+
+    /// A name selection reuses the saved peripheral only when it was saved
+    /// under that name (or, with no saved name, the system still reports that
+    /// name), so selecting another pair scans for it instead. Two pairs that
+    /// advertise the same name cannot be told apart by a name selection.
+    static func reuses(searchID: String, savedName: String?, peripheralName: String?) -> Bool {
+        if UUID(uuidString: searchID) != nil { return true }
+        guard searchID != unset, !searchID.isEmpty, let name = savedName ?? peripheralName else { return false }
+        return name.caseInsensitiveCompare(searchID) == .orderedSame
+    }
+
+    /// Whether a discovered peripheral is the requested one.
+    static func selects(searchID: String, name: String, identifier: String) -> Bool {
+        guard searchID != unset, !searchID.isEmpty else { return false }
+        if let explicit = UUID(uuidString: searchID) { return UUID(uuidString: identifier) == explicit }
+        return name.caseInsensitiveCompare(searchID) == .orderedSame
+    }
+}
+
+/// HUD text is written once per content revision within one open HUD session.
+/// Opening or closing the HUD, or losing the link, makes the latest content
+/// due again, so it is replayed after reconnect.
+struct GmHudRevision {
+    private(set) var content = 0
+    private var written: Int?
+    private var recoveryAvailable = true
+    private var abandoned: Int?
+
+    var needsWrite: Bool { written != content }
+
+    /// The glasses gave up on this content: it is not written or replayed
+    /// again until it changes.
+    var isAbandoned: Bool { abandoned == content }
+
+    /// A HUD command went unanswered. Returns true when the link may be rebuilt
+    /// and the content replayed. Without an answered HUD command since the
+    /// last rebuild (a bring-up heartbeat does not count), it abandons the
+    /// current content instead and returns false.
+    mutating func unanswered() -> Bool {
+        if recoveryAvailable {
+            recoveryAvailable = false
+            return true
+        }
+        abandoned = content
+        return false
+    }
+
+    /// A HUD command was answered, so the next miss may rebuild the link.
+    mutating func answered() { recoveryAvailable = true }
+
+    mutating func changed() { content &+= 1 }
+
+    mutating func wrote() { written = content }
+
+    mutating func reset() { written = nil }
+}
+
+/// Link decisions that do not need CoreBluetooth.
+enum MemoMindLinkPolicy {
+    /// One frame per ATT PDU. `withoutResponseLimit` is MTU - 3; the GM
+    /// protocol needs 20 (the default MTU) to 512 bytes.
+    static func frameBytes(withoutResponseLimit: Int) -> Int {
+        min(GmWire.maxFrameBytes, max(20, withoutResponseLimit))
+    }
+
+    /// Write with response when the characteristic allows it, and without
+    /// response only when that is all it advertises.
+    static func writesWithResponse(write: Bool, writeWithoutResponse: Bool) -> Bool {
+        write || !writeWithoutResponse
+    }
+
+    /// Whether an unanswered command rebuilds the link. Multi-frame
+    /// transactions, HUD session and text commands, and Web Bridge messages
+    /// can leave partial state on the glasses, and the keepalive heartbeat is
+    /// answered at bring-up, so silence there means a dead link. Single-frame
+    /// settings and queries (status, device info, brightness and the like)
+    /// leave no state and may go unanswered by some firmware, and bring-up
+    /// handles its own commands.
+    static func recoversOnTimeout(service: UInt8, command: UInt8, frameCount: Int, bringUp: Bool) -> Bool {
+        if bringUp { return false }
+        if frameCount > 1 { return true }
+        switch service {
+        case GmCommands.teleprompter, GmCommands.translation, GmCommands.webBridge:
+            return true
+        case GmCommands.system:
+            return command == GmCommands.heartbeat
+        default:
+            return false
+        }
     }
 }
