@@ -541,8 +541,8 @@ import WebKit
             let config = SFSpeechLanguageModel.Configuration(languageModel: directory.appendingPathComponent("model"))
             try await SFSpeechLanguageModel.prepareCustomLanguageModel(
                 for: input,
-                configuration: config,
-                clientIdentifier: "org.audreyt.easy2see.stage"
+                clientIdentifier: "org.audreyt.easy2see.stage",
+                configuration: config
             )
             try Task.checkCancellation()
             languageModel = config

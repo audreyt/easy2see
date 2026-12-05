@@ -1635,8 +1635,8 @@ final class SpeechBiasStore {
             let config = SFSpeechLanguageModel.Configuration(languageModel: directory.appendingPathComponent("model"))
             try await SFSpeechLanguageModel.prepareCustomLanguageModel(
                 for: input,
-                configuration: config,
-                clientIdentifier: "org.audreyt.easy2see.speechbias.\(key)"
+                clientIdentifier: "org.audreyt.easy2see.speechbias.\(key)",
+                configuration: config
             )
             try Task.checkCancellation()
             languageModels[key] = config
