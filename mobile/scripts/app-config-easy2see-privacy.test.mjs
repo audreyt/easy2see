@@ -92,7 +92,6 @@ test("Easy2See retains local speech, recording access, branding and signing plug
   assert.equal(config.ios.entitlements["com.apple.developer.networking.HotspotConfiguration"], true)
   const plugins = config.plugins.filter((p) => typeof p === "string")
   for (const plugin of [
-    "./plugins/ios-scene-lifecycle.ts",
     "./plugins/ios-easy2see-entitlements.ts",
     "./plugins/ios-easy2see-signing.ts",
   ])

@@ -346,7 +346,6 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       "./plugins/android.ts",
       // Xcode 26 rejects pod resource-bundle targets still pinned to iOS 11.
       "./plugins/ios-pod-min-deployment-target.ts",
-      "./plugins/ios-scene-lifecycle.ts",
       [
         "./modules/bluetooth-sdk/app.plugin.js",
         {
