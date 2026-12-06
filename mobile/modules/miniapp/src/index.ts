@@ -26,6 +26,7 @@ export {MiniappConfigurationError} from "./modules/configuration"
 export type {
   ConfigurationFile,
   ConfigurationModule,
+  ConfigurationIcon,
   FormField,
   FormFieldType,
   FormTable,
@@ -33,7 +34,7 @@ export type {
   FormCondition,
   FormVariant,
 } from "./modules/configuration"
-export {CONTROLLER_TYPES, controllersOf, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
+export {CONFIGURATION_ICONS, CONTROLLER_TYPES, controllersOf, fieldAsItStands, freshFormId, matchKey, parsePlace} from "./modules/configuration"
 
 export {makeRequestId, parseEnvelope, serializeEnvelope} from "./envelope"
 export type {MiniappEnvelope} from "./envelope"
@@ -136,6 +137,8 @@ export type {
   StopVideoRecordingOptions,
   TakeCloudPhotoOptions,
   TakePhotoOptions,
+  PhotoOptions,
+  CameraSource,
   VideoRecordingStarted,
 } from "./modules/camera"
 export type {DashboardMode} from "./modules/dashboard"
@@ -164,9 +167,11 @@ export type {
   ShareResult,
   DownloadOptions,
   DownloadResult,
-  ScanQrOptions,
-  ScanQrResult,
+  CodeType,
+  ScanCodeOptions,
+  ScanCodeResult,
 } from "./modules/system"
+export {CODE_TYPES} from "./modules/system"
 export type {
   MiniappInfo,
   MiniappActionInfo,

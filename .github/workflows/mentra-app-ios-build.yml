@@ -246,7 +246,7 @@ jobs:
           echo "CocoaPods download cache for this runner: $cache_dir ($(du -sh "$cache_dir" 2>/dev/null | cut -f1))"
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: ./.github/actions/setup-bun
         with:
           # Match coordinated mobile builds. v2 reuses this installed version
           # or downloads from GitHub Releases, avoiding the flaky bun.sh alias.
@@ -255,7 +255,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Test PR artifact and notification contracts
         run: |
@@ -826,7 +826,7 @@ jobs:
           ref: ${{ inputs.routine_pr != '' && 'dev' || github.sha }}
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - run: npm ci --prefix .github/artifact-storage
       - uses: actions/download-artifact@v4
         with:

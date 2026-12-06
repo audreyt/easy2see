@@ -78,6 +78,8 @@ export type {
   CameraFovResult,
   CameraModule,
   CameraRoiPosition,
+  CameraSource,
+  PhotoOptions,
   SetCameraFovOptions,
 } from "../modules/camera"
 export type {
@@ -172,9 +174,11 @@ export type {
   ShareResult,
   DownloadOptions,
   DownloadResult,
-  ScanQrOptions,
-  ScanQrResult,
+  CodeType,
+  ScanCodeOptions,
+  ScanCodeResult,
 } from "../modules/system"
+export {CODE_TYPES} from "../modules/system"
 export type {TranscriptionConfig, TranscriptionModelStatus, TranscriptionOptions} from "../modules/transcription"
 export type {SpeechProcessing} from "../modules/speechProcessing"
 export type {PermissionErrorEvent} from "../modules/permissions"
@@ -194,6 +198,7 @@ export {MiniappConfigurationError} from "../modules/configuration"
 export {NeedsNewerMentraAppError} from "../needsNewerApp"
 export type {
   ConfigurationFile,
+  ConfigurationIcon,
   ConfigurationModule,
   ConfigurationSource,
   FormField,

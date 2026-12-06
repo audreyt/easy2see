@@ -64,9 +64,10 @@ for (const [name, env, androidPackage] of [
       false,
     )
     const properties = config.plugins.find((p) => p[0] === "expo-build-properties")[1]
+    assert.ok(plugins.includes("@mentra/acs-meeting"))
     assert.deepEqual(
       properties.ios.extraPods.map((p) => p.name),
-      ["AzureCommunicationCommon", "SDWebImage", "SDWebImageSVGCoder"],
+      ["SDWebImage", "SDWebImageSVGCoder"],
     )
     assert.equal(config.ios.associatedDomains, undefined)
     assert.deepEqual(config.android.intentFilters, [])
