@@ -20,12 +20,15 @@ import {OLD_WEB_STORAGE_READ_TIMEOUT_MS} from "@/components/miniapp/OldWebStorag
 
 jest.mock("expo-router", () => ({router: {push: jest.fn(), replace: jest.fn(), back: jest.fn()}}))
 const mockInjectJavaScript = jest.fn()
+const mockRefreshLocalTranslation = jest.fn(() => Promise.resolve())
 const mockStage = {
   supportsDuoStage: jest.fn(() => false),
   openDuoStageDeck: jest.fn(() => Promise.resolve()),
   updateDuoStage: jest.fn(() => Promise.resolve()),
   updateDuoStageState: jest.fn(() => Promise.resolve()),
   closeDuoStage: jest.fn(() => Promise.resolve()),
+  getGeminiApiKeyStatus: jest.fn(() => Promise.resolve({configured: false, source: "none"})),
+  setGeminiApiKey: jest.fn((_key: string) => Promise.resolve({configured: true, source: "keychain"})),
   addListener: jest.fn(() => ({remove: jest.fn()})),
 }
 const mockExpoGlobal = globalThis as typeof globalThis & {expo?: {modules?: Record<string, unknown>}}
@@ -126,7 +129,10 @@ jest.mock("../../../../modules/engine/src/utils/timers", () => ({
 }))
 jest.mock("@mentra/engine-host-internal", () => ({
   useAppStatusStore: {getState: () => ({foregroundedPackage: mockForegroundedPackage})},
-  localMiniappRuntime: {hasManifestPermission: () => false},
+  localMiniappRuntime: {
+    hasManifestPermission: () => false,
+    refreshLocalTranslation: () => mockRefreshLocalTranslation(),
+  },
   redactSecrets: jest.requireActual("../../../../modules/engine/src/services/MentraJSLogPipeline").redactSecrets,
   ...jest.requireActual("../../../../modules/engine/src/services/miniappWebStorage"),
   resolveMiniappDataPartition: () => ({id: "test-partition", personalUserId: "test-user"}),
@@ -287,6 +293,178 @@ function miniappWebView(view: ReturnType<typeof render>) {
   const webViews = view.UNSAFE_queryAllByType("WebView" as never)
   return webViews.find((webView) => webView.props.miniappOrigin !== undefined || !webView.props.allowFileAccess)
 }
+
+describe("installed translation Gemini key bridge", () => {
+  const packageName = "com.mentra.translation"
+  const screen = {
+    ...INSTALLED,
+    uiUri: `miniapp://${packageName}/ui/index.html`,
+    uiOrigin: `miniapp://${packageName}`,
+    uiOriginName: packageName,
+    uiRootDir: `file:///documents/lmas/${packageName}/1.0.27/`,
+  }
+
+  beforeEach(() => {
+    jest.replaceProperty(Platform, "OS", "ios")
+    mockStage.getGeminiApiKeyStatus.mockReset().mockResolvedValue({configured: false, source: "none"})
+    mockStage.setGeminiApiKey.mockReset().mockResolvedValue({configured: true, source: "keychain"})
+    mockRefreshLocalTranslation.mockReset().mockResolvedValue(undefined)
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(screen)
+  })
+
+  async function send(view: ReturnType<typeof render>, message: unknown, url: string | undefined) {
+    await act(async () => {
+      miniappWebView(view)?.props.onMessage({nativeEvent: {url, data: JSON.stringify(message)}})
+    })
+  }
+
+  it.each(["status", "set", "clear"])("returns only key presence after trusted %s", async (action) => {
+    const nativeStatus = {configured: true, source: "keychain", key: "synthetic-private-value"}
+    mockStage.getGeminiApiKeyStatus.mockResolvedValueOnce(nativeStatus)
+    mockStage.setGeminiApiKey.mockResolvedValueOnce(nativeStatus)
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+    mockInjectJavaScript.mockClear()
+
+    await send(view, {type: "geminiKey", action, key: "  synthetic-runtime-key  "}, `${screen.uiUri}#settings`)
+
+    if (action === "status") {
+      expect(mockStage.getGeminiApiKeyStatus).toHaveBeenCalledTimes(1)
+      expect(mockStage.setGeminiApiKey).not.toHaveBeenCalled()
+      expect(mockRefreshLocalTranslation).not.toHaveBeenCalled()
+    } else {
+      expect(mockStage.setGeminiApiKey).toHaveBeenCalledWith(action === "clear" ? "" : "synthetic-runtime-key")
+      expect(mockRefreshLocalTranslation).toHaveBeenCalledTimes(1)
+    }
+    const script = mockInjectJavaScript.mock.calls.flat().join("")
+    expect(script).toContain('detail:{"configured":true,"source":"keychain"}')
+    expect(script).not.toContain("synthetic-private-value")
+    expect(script).not.toContain("synthetic-runtime-key")
+    const dispatchEvent = jest.fn()
+    const deliver = new Function("window", "CustomEvent", script)
+    class StatusEvent {
+      constructor(readonly type: string, readonly options: {detail: unknown}) {}
+    }
+    deliver({location: {href: `${screen.uiUri}#settings`}, dispatchEvent}, StatusEvent)
+    expect(dispatchEvent).toHaveBeenCalledWith(
+      new StatusEvent("e2s-gemini-key-status", {detail: {configured: true, source: "keychain"}}),
+    )
+    dispatchEvent.mockClear()
+    deliver({location: {href: "https://example.invalid/"}, dispatchEvent}, StatusEvent)
+    expect(dispatchEvent).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    undefined,
+    "https://example.invalid/ui/index.html",
+    "miniapp://com.mentra.other/ui/index.html",
+    `${screen.uiOrigin}/ui/other.html`,
+    `${screen.uiUri}?untrusted=1`,
+  ])("denies every key operation from an untrusted document: %s", async (url) => {
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+    mockInjectJavaScript.mockClear()
+
+    for (const action of ["status", "set", "clear"]) {
+      await send(view, {type: "geminiKey", action, key: "synthetic-runtime-key"}, url)
+    }
+
+    expect(mockStage.getGeminiApiKeyStatus).not.toHaveBeenCalled()
+    expect(mockStage.setGeminiApiKey).not.toHaveBeenCalled()
+    expect(mockInjectJavaScript).not.toHaveBeenCalled()
+  })
+
+  it.each(["other-package", "development", "remote-screen", "android"])(
+    "denies a surface without installed iOS translation identity: %s",
+    async (surface) => {
+      if (surface === "android") jest.replaceProperty(Platform, "OS", "android")
+      const installed = surface === "development"
+        ? {...screen, devBuild: true}
+        : surface === "remote-screen"
+          ? {...screen, uiUri: "https://example.invalid/ui/index.html", uiOrigin: "https://example.invalid"}
+          : screen
+      jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(installed)
+      const view = render(
+        <LocalMiniappView {...props} packageName={surface === "other-package" ? "com.mentra.other" : packageName} />,
+      )
+      await finishLaunch()
+      mockInjectJavaScript.mockClear()
+
+      for (const action of ["status", "set", "clear"]) {
+        await send(view, {type: "geminiKey", action, key: "synthetic-runtime-key"}, installed.uiUri)
+      }
+
+      expect(mockStage.getGeminiApiKeyStatus).not.toHaveBeenCalled()
+      expect(mockStage.setGeminiApiKey).not.toHaveBeenCalled()
+      expect(mockInjectJavaScript).not.toHaveBeenCalled()
+    },
+  )
+
+  it("acknowledges a mutation only after native storage and translation refresh finish", async () => {
+    let save: (value: {configured: boolean; source: string}) => void = () => {}
+    let refresh: () => void = () => {}
+    mockStage.setGeminiApiKey.mockReturnValueOnce(new Promise((resolve) => { save = resolve }))
+    mockRefreshLocalTranslation.mockReturnValueOnce(new Promise<void>((resolve) => { refresh = resolve }))
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+    mockInjectJavaScript.mockClear()
+    await send(view, {type: "geminiKey", action: "set", key: "synthetic-runtime-key"}, screen.uiUri)
+    expect(mockInjectJavaScript).not.toHaveBeenCalled()
+    expect(mockRefreshLocalTranslation).not.toHaveBeenCalled()
+
+    await act(async () => { save({configured: true, source: "keychain"}) })
+    expect(mockRefreshLocalTranslation).toHaveBeenCalledTimes(1)
+    expect(mockInjectJavaScript).not.toHaveBeenCalled()
+    await act(async () => { refresh() })
+    expect(mockInjectJavaScript).toHaveBeenCalledWith(expect.stringContaining('"configured":true'))
+  })
+
+  it("never replies into a replacement screen after an outstanding native request", async () => {
+    let answer: (value: {configured: boolean; source: string}) => void = () => {}
+    mockStage.getGeminiApiKeyStatus.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+    await send(view, {type: "geminiKey", action: "status"}, screen.uiUri)
+    view.unmount()
+    mockInjectJavaScript.mockClear()
+
+    await act(async () => { answer({configured: true, source: "keychain"}) })
+
+    expect(mockInjectJavaScript).not.toHaveBeenCalled()
+  })
+
+  it("withholds native errors and never refreshes after failed storage", async () => {
+    mockStage.setGeminiApiKey.mockRejectedValueOnce(new Error("synthetic-private-error"))
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+    mockInjectJavaScript.mockClear()
+
+    await send(view, {type: "geminiKey", action: "set", key: "synthetic-runtime-key"}, screen.uiUri)
+
+    const script = mockInjectJavaScript.mock.calls.flat().join("")
+    expect(script).toContain('detail:{"configured":false,"source":"none"}')
+    expect(script).not.toContain("synthetic-private-error")
+    expect(mockRefreshLocalTranslation).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {action: "read"},
+    {action: "set"},
+    {action: "set", key: 42},
+    {action: "set", key: "   "},
+  ])("rejects an invalid credential operation: %j", async (operation) => {
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+    mockInjectJavaScript.mockClear()
+
+    await send(view, {type: "geminiKey", ...operation}, screen.uiUri)
+
+    expect(mockStage.getGeminiApiKeyStatus).not.toHaveBeenCalled()
+    expect(mockStage.setGeminiApiKey).not.toHaveBeenCalled()
+    expect(mockRefreshLocalTranslation).not.toHaveBeenCalled()
+    expect(mockInjectJavaScript).not.toHaveBeenCalled()
+  })
+})
 
 describe("installed teleprompter HDMI bridge", () => {
   const packageName = "com.mentra.teleprompter"

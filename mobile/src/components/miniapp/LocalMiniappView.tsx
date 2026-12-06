@@ -31,6 +31,7 @@ import {
   webStorageKeeperAfterLoad,
   type WebStorageKeeper,
 } from "@/services/miniapps/webStorageMigration"
+import {handleGeminiKeyMessage, type GeminiKeyModule} from "./GeminiKeyBridge"
 import {useOldWebStorageReader} from "./OldWebStorageReader"
 
 /**
@@ -50,7 +51,7 @@ import {useOldWebStorageReader} from "./OldWebStorageReader"
 
 const MAX_LOAD_ATTEMPTS = 10
 
-interface StageModule {
+interface StageModule extends Partial<GeminiKeyModule> {
   supportsDuoStage?: () => boolean
   openDuoStage?: (pack: string) => Promise<void>
   openDuoStageDeck?: (
@@ -278,6 +279,18 @@ function LocalMiniappView({
   const handleMessage = useCallback(
     (data: string, documentUrl?: string) => {
       const screen = screenRef.current
+      const webView = webViewRef.current
+      if (handleGeminiKeyMessage({
+        data,
+        documentUrl,
+        packageName,
+        screen,
+        native: stageModule,
+        onKeyChanged: () => localMiniappRuntime.refreshLocalTranslation(),
+        reply: (script) => {
+          if (screenRef.current === screen && webViewRef.current === webView) webView?.injectJavaScript(script)
+        },
+      })) return true
       const trusted =
         packageName === "com.mentra.teleprompter" &&
         screen?.devBuild === false &&

@@ -131,3 +131,49 @@ test("returning to the applied pair during another probe restores its active sta
   expect(coordinator.isActive()).toBe(true)
   expect(calls).toEqual([{active: true, engine: "local", pairs: original}])
 })
+
+test("a runtime credential change retries the same unavailable Gemini pair", async () => {
+  const requested = pairs()
+  let configured = false
+  bluetoothSdk.probeLocalTranslation = async () => ({
+    available: configured,
+    reason: configured ? "gemini-live" : "gemini-no-key",
+  })
+  await coordinator.onSubscriptionChange(requested, "auto")
+  expect(coordinator.isActive()).toBe(false)
+  configured = true
+
+  await coordinator.onCredentialChange()
+
+  expect(coordinator.isActive()).toBe(true)
+  expect(calls.at(-1)).toEqual({active: true, engine: "auto", pairs: requested})
+  expect(states.at(-1)).toEqual({active: true, engine: "auto", reason: "gemini-live"})
+})
+
+test("a runtime credential change preserves strict on-device selection", async () => {
+  const requested = pairs()
+  await coordinator.onSubscriptionChange(requested, "local")
+  calls = []
+  probes = []
+
+  await coordinator.onCredentialChange()
+
+  expect(coordinator.isActive()).toBe(true)
+  expect(calls).toEqual([])
+  expect(probes).toEqual([])
+})
+
+test("a credential change clears a previous native failure without changing its engine", async () => {
+  const requested = pairs()
+  await coordinator.onSubscriptionChange(requested, "tibetan_in")
+  coordinator.onNativeUnavailable("gemini-no-key")
+  await coordinator.onSubscriptionChange(requested, "tibetan_in")
+  expect(coordinator.isActive()).toBe(false)
+  probes = []
+
+  await coordinator.onCredentialChange()
+
+  expect(probes).toEqual(["tibetan_in"])
+  expect(coordinator.isActive()).toBe(true)
+  expect(calls.at(-1)).toEqual({active: true, engine: "tibetan_in", pairs: requested})
+})

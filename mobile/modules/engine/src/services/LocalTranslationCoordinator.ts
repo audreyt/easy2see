@@ -53,6 +53,15 @@ class LocalTranslationCoordinator {
     void this.run()
   }
 
+  /** Re-probe the requested network engine after its runtime Keychain credential changes. */
+  onCredentialChange(): Promise<void> {
+    if (this.desired.engine === "local" || this.desired.pairs.length === 0) return Promise.resolve()
+    this.failed = null
+    this.applied = null
+    this.revision++
+    return this.run()
+  }
+
   private publish(state: LocalTranslationState): void {
     if (JSON.stringify(state) === JSON.stringify(this.state)) return
     this.state = state

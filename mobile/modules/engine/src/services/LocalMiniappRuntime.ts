@@ -7291,6 +7291,11 @@ class LocalMiniappRuntime {
   /** Max serialized size of an action call's params / result (256 KB). */
   private static readonly ACTION_PAYLOAD_CAP = 256 * 1024
 
+  /** The trusted host key bridge changed the runtime credential, without changing listener policy. */
+  public refreshLocalTranslation(): Promise<void> {
+    return localTranslationCoordinator.onCredentialChange()
+  }
+
   /** Outstanding action invocations, keyed by host-generated callId. */
   private actionCalls = new Map<
     string,
