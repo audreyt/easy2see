@@ -82,9 +82,22 @@ describe("render text selection", () => {
       const {text} = processText("字".repeat(60), {x: 0, y: 0, w: 490, h: 288}, {breakMode: "character"}, profile)
       return Math.max(...text.split("\n").map((line) => measurer.measureText(line)))
     }
-    // 27 characters fill 486 of the box's 490px; the padded G2 container holds 482.
+    // 27 G1 characters fill 486 of the box's 490px; the padded G2 container holds 482, 24 of its 20px characters.
     expect(widest(G1_PROFILE)).toBe(486)
-    expect(widest(G2_PROFILE)).toBe(468)
+    expect(widest(G2_PROFILE)).toBe(480)
+  })
+  test("a G2 line of spaced Chinese holds no more characters than the firmware fits", () => {
+    // The firmware fits 19 spaced characters in a 490px container; a 20th wraps onto a line of its own.
+    const {text} = processText(
+      Array(60).fill("字").join(" "),
+      {x: 0, y: 0, w: 490, h: 288},
+      {breakMode: "word"},
+      G2_PROFILE,
+    )
+    const perLine = text.split("\n").map((line) => line.split(" ").length)
+    expect(Math.max(...perLine)).toBeLessThanOrEqual(19)
+    expect(new TextMeasurer(G2_PROFILE).measureText("字。，、")).toBe(80)
+    expect(new TextMeasurer(G1_PROFILE).measureText("字")).toBe(18)
   })
   test("the physical box remains the hard limit", () => {
     const result = processText("one\ntwo\nthree", {...box, h: 40}, {maxLines: 5, textWindow: "end"}, NIMO_PROFILE)

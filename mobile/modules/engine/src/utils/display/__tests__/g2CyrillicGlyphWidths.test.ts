@@ -65,7 +65,10 @@ describe("G2 Cyrillic glyph widths", () => {
       expect(G2_PROFILE.fontMetrics.glyphWidths.get(char)).toBe(rawWidth)
       expect(g2.measureText(char)).toBe(g1.measureText(char))
     }
-    for (const char of ["好", "あ", "ア", "한", "і", "ї", "є", "ґ", "љ"]) {
+    // Chinese is measured on the G2 itself: 20px against the G1's 18.
+    expect(g1.measureText("好")).toBe(18)
+    expect(g2.measureText("好")).toBe(20)
+    for (const char of ["あ", "ア", "한", "і", "ї", "є", "ґ", "љ"]) {
       expect(g2.measureText(char)).toBe(g1.measureText(char))
     }
     const russian = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя"

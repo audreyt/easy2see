@@ -85,6 +85,16 @@ const G2_CYRILLIC_RENDERED_PX: Record<string, number> = {
   Я: 13,
 }
 
+/**
+ * CJK punctuation (U+3000-303F) and fullwidth forms (U+FF01-FF5E). The simulator measures 。，、 at
+ * 20px, the cell of a Chinese character; the rest of both blocks are assumed to share it. Without
+ * these entries they fall to the 16px Latin fallback and a line runs over.
+ */
+const G2_FULL_WIDTH_PUNCTUATION = [
+  ...Array.from({length: 0x40}, (_, i) => String.fromCodePoint(0x3000 + i)),
+  ...Array.from({length: 0x5e}, (_, i) => String.fromCodePoint(0xff01 + i)),
+]
+
 export const G2_PROFILE: DisplayProfile = {
   ...G1_PROFILE,
   normalizeText: undefined, // G2 sends Unicode without the G1 Latin fallback.
@@ -103,6 +113,11 @@ export const G2_PROFILE: DisplayProfile = {
   textPaddingPx: 4,
   fontMetrics: {
     ...G1_PROFILE.fontMetrics,
+    // Measured with @evenrealities/evenhub-simulator 0.9.5 (one glyph 8 and 16 times, difference / 8):
+    // Chinese characters and full-width punctuation advance 20px, not the G1's 18. With 18, a full line
+    // of spaced characters held one more than the firmware fits, and that one wrapped onto its own line.
+    // Kana and Hangul are not measured and keep the G1 values.
+    uniformScripts: {...G1_PROFILE.fontMetrics.uniformScripts, cjk: 20},
     // Glyph map takes priority over uniformScripts in TextMeasurer, so the
     // Cyrillic table overrides the uniform width for G2 only —
     // G1 keeps its verified uniform 18px untouched.
@@ -111,6 +126,8 @@ export const G2_PROFILE: DisplayProfile = {
       ...Object.entries(G2_CYRILLIC_RENDERED_PX).map(
         ([char, renderedPx]) => [char, renderedPx / 2 - 1] as [string, number],
       ),
+      // Raw 9 renders as (9 + 1) * 2 = 20px.
+      ...G2_FULL_WIDTH_PUNCTUATION.map((char) => [char, 9] as [string, number]),
     ]),
   },
 }
