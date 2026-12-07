@@ -1,4 +1,5 @@
 import {describe, expect, it, mock} from "bun:test"
+import type {AudioChunkData} from "@mentra/miniapp"
 
 import {RecorderController} from "./RecorderController"
 
@@ -140,7 +141,7 @@ function makeHarness(
 ) {
   const writes: Uint8Array[] = []
   let committed = false
-  let audioHandler: ((data: {data: string; sampleRate?: number}) => void) | null = null
+  let audioHandler: ((data: AudioChunkData) => void) | null = null
   const writer = {
     key: "rec-test",
     write: mock(async (bytes: Uint8Array) => {
@@ -200,6 +201,8 @@ function makeHarness(
     controller: controller as unknown as {
       startRecording(): Promise<void>
       stopRecording(): Promise<void>
+      pauseRecording(): void
+      resumeRecording(): void
       startRecordingAction(): Promise<unknown>
       stopRecordingAction(): Promise<unknown>
       exportRecording(id: string): Promise<void>
@@ -214,6 +217,36 @@ function makeHarness(
 }
 
 describe("RecorderController recording edges", () => {
+  it("reports each captured frame's source immediately, including source changes and unknown frames", async () => {
+    const h = makeHarness()
+    await h.controller.startRecording()
+    const audio = h.getAudioHandler()
+    if (!audio) throw new Error("Recording did not subscribe to audio")
+
+    for (const source of ["glasses", "phone", undefined, "bluetooth"]) {
+      audio({data: "AQIDBA==", sampleRate: 16000, source})
+      expect(h.send).toHaveBeenLastCalledWith(
+        "rec:status",
+        expect.objectContaining({micSource: source}),
+      )
+    }
+    await h.controller.stopRecording()
+  })
+
+  it("waits for fresh source metadata after resuming capture", async () => {
+    const h = makeHarness()
+    await h.controller.startRecording()
+    const audio = h.getAudioHandler()
+    if (!audio) throw new Error("Recording did not subscribe to audio")
+    audio({data: "AQIDBA==", source: "glasses"})
+    h.controller.pauseRecording()
+
+    h.controller.resumeRecording()
+
+    expect(h.send).toHaveBeenLastCalledWith("rec:status", expect.objectContaining({micSource: undefined}))
+    await h.controller.stopRecording()
+  })
+
   it("stops active playback before starting a recording", async () => {
     const h = makeHarness()
     h.controller.playingId = "old-recording"

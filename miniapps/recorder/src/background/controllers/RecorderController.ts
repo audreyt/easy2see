@@ -61,6 +61,7 @@ export class RecorderController {
   private capturedBytes = 0
   private sampleRate = DEFAULT_SAMPLE_RATE
   private lastLevel = 0
+  private micSource: string | undefined
   private lastEmitMs = 0
   private writeErrored = false
   /** Epoch ms the current capture began — stable across pause + WebView reopen. */
@@ -328,6 +329,8 @@ export class RecorderController {
     if (d.sampleRate && d.sampleRate > 0) this.sampleRate = d.sampleRate
     const bytes = base64ToBytes(d.data || "")
     if (bytes.length === 0) return
+    const sourceChanged = this.micSource !== d.source
+    this.micSource = d.source
     this.chunks.push(bytes)
     this.bufBytes += bytes.length
     this.lastLevel = pcmPeakLevel(bytes)
@@ -335,7 +338,7 @@ export class RecorderController {
     if (!this.finalizing) {
       this.ui.send("rec:waveform", {ms: pcmDurationMs(this.capturedBytes, this.sampleRate), level: pcmRmsLevel(bytes)})
     }
-    this.maybeEmitProgress()
+    this.maybeEmitProgress(sourceChanged)
     if (this.bufBytes >= FLUSH_BYTES) this.scheduleDrain()
   }
 
@@ -377,12 +380,12 @@ export class RecorderController {
     return out
   }
 
-  private maybeEmitProgress(): void {
+  private maybeEmitProgress(sourceChanged = false): void {
     // Tail audio is still saved, but the displayed timer freezes at Stop.
     if (this.finalizing) return
     const captured = this.capturedBytes
     const ms = pcmDurationMs(captured, this.sampleRate)
-    if (ms - this.lastEmitMs < PROGRESS_MS) return
+    if (!sourceChanged && ms - this.lastEmitMs < PROGRESS_MS) return
     this.lastEmitMs = ms
     this.lastStatus = {
       recordingId: this.recordingId!,
@@ -390,6 +393,7 @@ export class RecorderController {
       ms,
       bytes: WAV_HEADER_BYTES + captured,
       level: this.lastLevel,
+      micSource: this.micSource,
       paused: false,
     }
     this.ui.send("rec:status", this.lastStatus)
@@ -431,6 +435,7 @@ export class RecorderController {
   private resumeRecording(): void {
     if (!this.recordingId || this.finalizing || !this.paused) return
     this.paused = false
+    this.micSource = undefined
     this.micUnsub = this.session.mic.onAudioChunk((d) => this.onChunk(d))
     this.subscribeTranscription()
     this.emitStatus()
@@ -446,6 +451,7 @@ export class RecorderController {
       ms: pcmDurationMs(captured, this.sampleRate),
       bytes: WAV_HEADER_BYTES + captured,
       level: this.paused ? 0 : this.lastLevel,
+      micSource: this.micSource,
       paused: this.paused,
     }
     this.ui.send("rec:status", this.lastStatus)
@@ -636,6 +642,7 @@ export class RecorderController {
     this.bufBytes = 0
     this.pcmBytes = 0
     this.capturedBytes = 0
+    this.micSource = undefined
     this.writeErrored = false
     this.captureStartedAt = 0
     this.captureTitle = ""

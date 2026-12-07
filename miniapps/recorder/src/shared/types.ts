@@ -39,6 +39,8 @@ export interface RecorderStatus {
   bytes: number
   /** Coarse 0–1 input level for the meter. */
   level: number
+  /** Source of the latest captured audio frame; absent until the host reports it. */
+  micSource?: string
   /** True while the capture is paused (mic + transcription feed suspended). */
   paused?: boolean
 }

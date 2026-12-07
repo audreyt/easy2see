@@ -182,6 +182,8 @@ export interface AudioChunkData {
   data: string
   sampleRate?: number
   format?: string
+  /** Native source for this frame. Absent on older hosts; unrecognized sources are unknown. */
+  source?: string
 }
 
 // ---------------------------------------------------------------------------

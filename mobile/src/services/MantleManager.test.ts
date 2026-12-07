@@ -12,6 +12,7 @@ import {deploymentStore} from "@/services/deployment/store"
 import {createConsumerDeployment} from "@/services/deployment/officialManifest"
 import type {WorkspaceDeployment} from "@/services/deployment/types"
 import {storage} from "@/utils/storage"
+import {useDebugStore} from "@/stores/debug"
 import {shouldHideMiniapp} from "@/services/miniapps/miniappVisibility"
 import {deploymentManagedMiniappSync} from "@/services/miniapps/deploymentManagedMiniappSync"
 import {installCloudWorkspaceApi} from "@/services/fleet/cloudWorkspaceApi"
@@ -132,6 +133,45 @@ let requestWifiSetup: (reason?: string, packageName?: string) => Promise<void>
 let routerPushSpy: jest.SpiedFunction<typeof router.push>
 let syncCoreDisplayOwner: () => void
 let syncGlassesPresentationState: (status: {state: string}) => void
+
+describe("microphone source forwarding", () => {
+  it.each(["glasses", "phone", undefined])("forwards the native PCM source %s to miniapps", async (source) => {
+    const originalPlatform = Platform.OS
+    const originalDebug = useDebugStore.getState()
+    const deployment = jest.spyOn(deploymentStore, "getActive").mockReturnValue(createConsumerDeployment())
+    const instance = new (mantle.constructor as new () => {
+      setupSubscriptions(): Promise<void>
+      subs: Array<{remove(): void}>
+    })()
+    jest.useFakeTimers()
+    jest.clearAllMocks()
+    Object.defineProperty(Platform, "OS", {configurable: true, value: "android"})
+    try {
+      await instance.setupSubscriptions()
+      emitBluetoothSdkEvent("mic_pcm", {
+        pcm: new Uint8Array([1, 2]).buffer,
+        sampleRate: 16000,
+        encoding: "pcm_s16le",
+        source,
+      })
+
+      expect(localMiniappRuntime.forwardEvent).toHaveBeenCalledWith("audio_chunk", {
+        data: "AQI=",
+        sampleRate: 16000,
+        format: "pcm_s16le",
+        source,
+      })
+    } finally {
+      instance.subs.forEach((sub) => sub.remove())
+      useDebugStore.setState(originalDebug)
+      deployment.mockRestore()
+      Object.defineProperty(Platform, "OS", {configurable: true, value: originalPlatform})
+      jest.clearAllTimers()
+      jest.useRealTimers()
+      jest.clearAllMocks()
+    }
+  })
+})
 
 describe("MantleManager", () => {
   const originalOverride = process.env.EXPO_PUBLIC_ENABLE_MENTRA_CALL_IOS

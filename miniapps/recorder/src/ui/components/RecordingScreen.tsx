@@ -178,7 +178,7 @@ export function RecordingScreen({
 
       <p className="flex items-center justify-center gap-1.5 mt-3 text-[12px]" style={{color: "var(--text-muted)"}}>
         <Mic className="w-3 h-3" />
-        Glasses mic
+        {status.micSource === "glasses" ? "Glasses mic" : status.micSource === "phone" ? "Phone mic" : "Microphone"}
       </p>
     </div>
   )
