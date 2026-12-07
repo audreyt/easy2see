@@ -22,13 +22,7 @@ class GeminiApiKeyStore(
 ) {
   constructor(context: Context) : this(KeystoreGeminiApiKeyBackingStore(context.applicationContext))
 
-  /**
-   * `keychain` is the cross-platform wire token for "held in the platform's secure key store"
-   * (see GeminiApiKeySource in BluetoothSdk.types.ts). The JavaScript key bridge and the
-   * Translation screen treat every other value as no key, so Android reports it too, even
-   * though the store behind it is an Android Keystore.
-   */
-  enum class KeySource(val wireValue: String) { KEYSTORE("keychain"), NONE("none") }
+  enum class KeySource(val wireValue: String) { KEYSTORE("keystore"), NONE("none") }
   data class Status(val configured: Boolean, val source: KeySource) {
     val dictionary: Map<String, Any> get() = mapOf("configured" to configured, "source" to source.wireValue)
   }
