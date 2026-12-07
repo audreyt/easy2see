@@ -84,6 +84,7 @@ import com.mapbox.navigation.core.trip.session.RouteProgressObserver
  */
 @OptIn(ExperimentalPreviewMapboxNavigationAPI::class)
 object NavigationManager {
+  const val available = true
   private const val TAG = "NavigationManager"
 
   private var mapboxNavigation: MapboxNavigation? = null

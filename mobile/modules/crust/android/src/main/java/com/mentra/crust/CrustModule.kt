@@ -796,6 +796,9 @@ class CrustModule : Module() {
     // MARK: - Navigation Commands (Google Navigation SDK)
 
     AsyncFunction("startNavigation") { lat: Double, lng: Double, options: Map<String, Any?>? ->
+      if (!NavigationManager.available) {
+        return@AsyncFunction mapOf("ok" to false, "error" to "navigation unavailable in Easy2See")
+      }
       val activity = appContext.currentActivity
         ?: return@AsyncFunction mapOf("ok" to false, "error" to "no current activity (app backgrounded?)")
       val simulate = (options?.get("simulate") as? Boolean) ?: false
@@ -944,6 +947,10 @@ class CrustModule : Module() {
     // friction-free. Idempotent — resolves immediately when the user has
     // already accepted (in-process flag, on-disk pref, or SDK state).
     AsyncFunction("requestNavigationPermission") { promise: expo.modules.kotlin.Promise ->
+      if (!NavigationManager.available) {
+        promise.resolve(mapOf("ok" to false, "accepted" to false, "error" to "navigation unavailable in Easy2See"))
+        return@AsyncFunction
+      }
       val activity = appContext.currentActivity
       if (activity == null) {
         promise.resolve(mapOf("ok" to false, "accepted" to false, "error" to "no current activity"))

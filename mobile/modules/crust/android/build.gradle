@@ -2,6 +2,7 @@ apply plugin: 'com.android.library'
 
 group = 'com.mentra.crust'
 version = '0.1.0'
+def isEasy2See = System.getenv("EASY2SEE") == "1"
 
 def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
 apply from: expoModulesCorePlugin
@@ -59,6 +60,7 @@ android {
   sourceSets {
     main {
       assets.srcDirs += '../../jspolyfill/assets'
+      java.srcDirs += isEasy2See ? 'src/easy2see/java' : 'src/mapbox/java'
     }
   }
   compileOptions {
@@ -104,7 +106,9 @@ dependencies {
   // unsuffixed 3.25.0 artifacts still ship 4 KB-aligned native libraries,
   // which Google Play rejects for 64-bit updates after Feb 1, 2027.
   def isChinaBuild = System.getenv("EXPO_PUBLIC_DEPLOYMENT_REGION") == "china"
-  if (isChinaBuild) {
+  if (isEasy2See) {
+    // Easy2See has no navigation miniapp and ships no Mapbox SDK.
+  } else if (isChinaBuild) {
     compileOnly 'com.mapbox.navigationcore:navigation-ndk27:3.25.0'
     compileOnly 'com.mapbox.navigationcore:tripdata-ndk27:3.25.0'
   } else {
