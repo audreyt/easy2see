@@ -2,7 +2,7 @@
 
 What is ready, what Play will ask, and what is still open before Easy2See
 (`org.audreyt.easy2see`) can be published. Checked on 2026-12-07 against the release
-bundle built from `e98a0853bc`. For what the Android app does and does not do, see
+bundle built from `182900fe11`. For what the Android app does and does not do, see
 [`android-parity.md`](android-parity.md).
 
 The app record exists in Play Console and an internal testing release is live; see
@@ -23,11 +23,11 @@ bun run prepare:easy2see && bun build:google:play
 | Check           | Result                                                                                                                           | How it was checked                                                             |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Package         | `org.audreyt.easy2see`                                                                                                           | `bundletool dump manifest`                                                     |
-| Version         | 3.6.0, code 306004167                                                                                                            | `bundletool dump manifest`                                                     |
+| Version         | 3.6.0, code 306004209                                                                                                            | `bundletool dump manifest`                                                     |
 | SDK levels      | min 28, target 36, compile 37                                                                                                    | `bundletool dump manifest`                                                     |
 | Signature       | verified, signer SHA-256 `9be8b510…63094c` = the upload keystore                                                                 | `jarsigner -verify`, `keytool -printcert -jarfile`                             |
 | Bundle validity | valid                                                                                                                            | `bundletool validate`                                                          |
-| Bundle file     | 140.1 MB, SHA-256 `bf6731f24943361bae32f515d4d777e3a8bd92ae5d8849435d213c9342a40024`                                             | file size, `shasum -a 256`                                                     |
+| Bundle file     | 140.1 MB, SHA-256 `94171bf5237c5cfaaafaf0aa46b3cceb1a00e2fe270dbe58d936b0051a982e9f`                                             | file size, `shasum -a 256`                                                     |
 | Download size   | 123.8 to 124.2 MB                                                                                                                | `bundletool build-apks` + `get-size total`                                     |
 | 16 KB pages     | all 58 native libraries in the bundle have 16 KB ELF segment alignment, and the bundle config sets `PAGE_ALIGNMENT_16K` for them | `llvm-objdump -p` on every `base/lib/arm64-v8a/*.so`, `bundletool dump config` |
 | ABIs            | `arm64-v8a` only                                                                                                                 | native library folders in the bundle                                           |
@@ -185,8 +185,8 @@ As of 2026-12-07:
 - The app record exists: Easy2See, `org.audreyt.easy2see`, English (United States), app,
   free, on a personal developer account. Play Console asks for the package name when the
   app is created.
-- Internal testing is active: release 306004018 (3.6.0), the second one, has been available to internal
-  testers since 2026-12-07, with one tester. It needed no review. The opt-in link is on
+- Internal testing is active since 2026-12-07, with one tester. The live release is 306004209
+  (3.6.0), the third one, published 2026-12-08. No release needed a review. The opt-in link is on
   the track's Testers tab. Until the app is reviewed, testers see the temporary name
   "org.audreyt.easy2see (unreviewed)".
 - Play signs releases with a key it generated; no choice or terms dialog appeared. The app
