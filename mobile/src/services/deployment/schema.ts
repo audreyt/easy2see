@@ -112,6 +112,7 @@ export const deploymentManifestSchema = z
         cloudSpeech: z.boolean(),
         onDeviceSpeech: z.boolean(),
         navigation: z.boolean(),
+        backgroundLocation: z.boolean().optional(),
       })
       .strict(),
     telemetry: z.boolean(),

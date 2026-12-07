@@ -2314,6 +2314,13 @@ class LocalMiniappRuntime {
     }
 
     for (const stream of streams) {
+      if ((stream === "location_update" || stream === "location_stream") && !isFeatureEnabled("backgroundLocation")) {
+        this.sendResult(packageName, requestId, false, undefined, {
+          code: MiniappErrorCode.NOT_IMPLEMENTED,
+          message: "Background location is disabled by this deployment",
+        })
+        return
+      }
       if (stream === "wake_word" && !isFeatureEnabled("onDeviceSpeech")) {
         this.sendResult(packageName, requestId, false, undefined, {
           code: MiniappErrorCode.NOT_IMPLEMENTED,

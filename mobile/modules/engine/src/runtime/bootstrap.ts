@@ -136,7 +136,13 @@ export interface LocalMiniappPolicy {
 
 export type MiniappAvailabilityMode = "interactive" | "background"
 
-export type IslandFeatureName = "managedStreams" | "nativeMeetings" | "cloudSpeech" | "onDeviceSpeech" | "navigation"
+export type IslandFeatureName =
+  | "managedStreams"
+  | "nativeMeetings"
+  | "cloudSpeech"
+  | "onDeviceSpeech"
+  | "navigation"
+  | "backgroundLocation"
 
 export type IslandAnalytics = (event: string, props?: Record<string, unknown>) => void
 

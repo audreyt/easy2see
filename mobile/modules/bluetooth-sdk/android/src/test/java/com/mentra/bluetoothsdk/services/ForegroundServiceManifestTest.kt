@@ -46,18 +46,20 @@ class ForegroundServiceManifestTest {
     }
 
     @Test
-    fun `Easy2See host starts and refreshes without the dataSync permission`() {
+    fun `Easy2See host starts and refreshes without dataSync or location permissions`() {
         val application = RuntimeEnvironment.getApplication()
         val component = ComponentName(application, ForegroundService::class.java)
         val info = application.packageManager.getServiceInfo(component, 0)
         val easy2SeeTypes =
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         ReflectionHelpers.setField(info, "mForegroundServiceType", easy2SeeTypes)
         shadowOf(application.packageManager).addOrUpdateService(info)
-        shadowOf(application).denyPermissions(Manifest.permission.FOREGROUND_SERVICE_DATA_SYNC)
+        shadowOf(application).denyPermissions(
+            Manifest.permission.FOREGROUND_SERVICE_DATA_SYNC,
+            Manifest.permission.FOREGROUND_SERVICE_LOCATION,
+        )
         shadowOf(application).grantPermissions(
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.RECORD_AUDIO,

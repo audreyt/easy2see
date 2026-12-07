@@ -14,19 +14,25 @@ const serviceName = "com.mentra.bluetoothsdk.services.ForegroundService"
 const removed = [
   "android.permission.QUERY_ALL_PACKAGES",
   "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+  "android.permission.FOREGROUND_SERVICE_LOCATION",
   "android.permission.SYSTEM_ALERT_WINDOW",
   "android.permission.NFC",
 ]
 const retained = [
   "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
   "android.permission.FOREGROUND_SERVICE_MICROPHONE",
-  "android.permission.FOREGROUND_SERVICE_LOCATION",
   "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
   "android.permission.READ_PHONE_STATE",
   "android.permission.READ_CALENDAR",
   "android.permission.WRITE_CALENDAR",
   "android.permission.RECORD_AUDIO",
   "android.permission.CAMERA",
+  "android.permission.ACCESS_FINE_LOCATION",
+  "android.permission.ACCESS_COARSE_LOCATION",
+]
+const locationServices = [
+  "expo.modules.location.services.LocationTaskService",
+  "expo.modules.location.next.locationForegroundService.LocationForegroundService",
 ]
 
 async function applyManifest(easy2see, manifest) {
@@ -60,7 +66,17 @@ async function fixture() {
     "$": {"xmlns:android": "http://schemas.android.com/apk/res/android"},
     "uses-permission": [...removed, ...retained].map((name) => ({$: {"android:name": name}})),
     "queries": [{package: [{$: {"android:name": "org.example.visible"}}]}],
-    "application": [{$: {}, service: structuredClone(sdk.manifest.application[0].service)}],
+    "application": [
+      {
+        $: {},
+        service: [
+          ...structuredClone(sdk.manifest.application[0].service),
+          ...locationServices.map((name) => ({
+            $: {"android:name": name, "android:foregroundServiceType": "location", "android:enabled": "true"},
+          })),
+        ],
+      },
+    ],
   }
 }
 
@@ -84,10 +100,15 @@ for (const easy2see of [true, false]) {
     assert.equal(
       service.$["android:foregroundServiceType"],
       easy2see
-        ? "connectedDevice|location|mediaPlayback|microphone"
+        ? "connectedDevice|mediaPlayback|microphone"
         : "dataSync|connectedDevice|location|mediaPlayback|microphone",
     )
     assert.equal(service.$["tools:replace"], easy2see ? "android:foregroundServiceType" : undefined)
+    for (const name of locationServices) {
+      const locationService = manifest.application[0].service.find((entry) => entry.$["android:name"] === name)
+      assert.equal(locationService.$["android:enabled"], easy2see ? "false" : "true", name)
+      assert.equal(locationService.$["tools:replace"], easy2see ? "android:enabled" : undefined, name)
+    }
     assert.deepEqual(manifest.queries[0].package, [{$: {"android:name": "org.example.visible"}}])
     const intents = manifest.queries.flatMap((query) => query.intent ?? [])
     assert.deepEqual(

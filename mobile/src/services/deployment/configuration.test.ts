@@ -241,6 +241,13 @@ it("retains workspace capability limits and official OTA fallback policy", async
   })
 })
 
+it("passes an explicit background location policy to the engine without changing the default", () => {
+  const consumer = createConsumerDeployment()
+  expect(deploymentCloudConfigValues(consumer).features?.backgroundLocation).toBeUndefined()
+  consumer.manifest.features.backgroundLocation = false
+  expect(deploymentCloudConfigValues(consumer).features?.backgroundLocation).toBe(false)
+})
+
 it("preserves legacy overrides when restoring an existing consumer login after upgrade", async () => {
   const persistence: DeploymentStorage = {load: () => null, save: jest.fn(), remove: jest.fn()}
   const store = new DeploymentStore(persistence)

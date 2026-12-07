@@ -96,6 +96,7 @@ export interface DeploymentManifest {
     cloudSpeech: boolean
     onDeviceSpeech: boolean
     navigation: boolean
+    backgroundLocation?: boolean
   }
   telemetry: boolean
 }

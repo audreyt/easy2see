@@ -129,6 +129,9 @@ export function deploymentCloudConfigValues(deployment: ActiveDeployment): Retur
       cloudSpeech: manifest.features.cloudSpeech,
       onDeviceSpeech: manifest.features.onDeviceSpeech,
       navigation: manifest.features.navigation,
+      ...(manifest.features.backgroundLocation === undefined
+        ? {}
+        : {backgroundLocation: manifest.features.backgroundLocation}),
     },
     audioFrameSizeBytes: lc3FrameSizeBytes(),
   }

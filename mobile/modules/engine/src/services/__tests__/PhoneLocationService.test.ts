@@ -5,6 +5,7 @@ import {readFileSync} from "node:fs"
 import type {LocationTaskOptions} from "expo-location"
 
 const platform = {OS: "android"}
+const features = {backgroundLocation: true}
 const appStateListeners = new Set<(state: string) => void>()
 const appState = {
   currentState: "active",
@@ -40,6 +41,9 @@ mock.module("expo-location", () => ({
   startLocationUpdatesAsync,
 }))
 mock.module("expo-task-manager", () => ({defineTask: mock(() => {})}))
+mock.module("../../runtime/bootstrap", () => ({
+  isFeatureEnabled: (name: string) => name !== "backgroundLocation" || features.backgroundLocation,
+}))
 mock.module("../LocalMiniappRuntime", () => ({default: {forwardEvent: mock(() => {})}}))
 
 const {setLocationTier, stopPhoneLocation} = await import("../PhoneLocationService")
@@ -57,6 +61,7 @@ async function flushLocationWork(): Promise<void> {
 
 beforeEach(() => {
   platform.OS = "android"
+  features.backgroundLocation = true
   appState.currentState = "active"
   nativeForeground = true
   registered = false
@@ -75,6 +80,22 @@ afterEach(async () => {
 })
 
 describe("PhoneLocationService Android while-in-use location", () => {
+  test.each(["active", "background"])(
+    "disabled background location stops stale registration while %s without starting a service",
+    async (state) => {
+      features.backgroundLocation = false
+      registered = true
+      changeAppState(state)
+
+      await setLocationTier("high")
+
+      expect(startLocationUpdatesAsync).not.toHaveBeenCalled()
+      expect(stopLocationUpdatesAsync).toHaveBeenCalledWith("handleLocationUpdates")
+      expect(registered).toBe(false)
+      expect(appStateListeners.size).toBe(0)
+    },
+  )
+
   test("starts realtime updates without requesting disallowed background location permission", async () => {
     await setLocationTier("realtime")
 

@@ -333,6 +333,7 @@ function withAndroidManifestModifications(config: any) {
         ? [
             "android.permission.QUERY_ALL_PACKAGES",
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            "android.permission.FOREGROUND_SERVICE_LOCATION",
             "android.permission.SYSTEM_ALERT_WINDOW",
             "android.permission.NFC",
           ]
@@ -467,10 +468,26 @@ function withAndroidManifestModifications(config: any) {
           service = {$: {"android:name": serviceName}}
           app.service.push(service)
         }
-        service.$["android:foregroundServiceType"] = "connectedDevice|location|mediaPlayback|microphone"
+        service.$["android:foregroundServiceType"] = "connectedDevice|mediaPlayback|microphone"
         const replacements = new Set((service.$["tools:replace"] ?? "").split(",").filter(Boolean))
         replacements.add("android:foregroundServiceType")
         service.$["tools:replace"] = [...replacements].join(",")
+        // Block native task/session restoration too, before JavaScript can apply
+        // the deployment policy. Foreground-only location uses neither service.
+        for (const name of [
+          "expo.modules.location.services.LocationTaskService",
+          "expo.modules.location.next.locationForegroundService.LocationForegroundService",
+        ]) {
+          let locationService = app.service.find((entry: any) => entry.$["android:name"] === name)
+          if (!locationService) {
+            locationService = {$: {"android:name": name}}
+            app.service.push(locationService)
+          }
+          locationService.$["android:enabled"] = "false"
+          const replace = new Set((locationService.$["tools:replace"] ?? "").split(",").filter(Boolean))
+          replace.add("android:enabled")
+          locationService.$["tools:replace"] = [...replace].join(",")
+        }
       }
       if (!app.$["android:networkSecurityConfig"]) {
         app.$["android:networkSecurityConfig"] = "@xml/network_security_config"

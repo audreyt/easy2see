@@ -18,6 +18,7 @@ import * as Location from "expo-location"
 import * as TaskManager from "expo-task-manager"
 import {AppState, Platform} from "react-native"
 
+import {isFeatureEnabled} from "../runtime/bootstrap"
 import localMiniappRuntime from "./LocalMiniappRuntime"
 
 export const LOCATION_TASK_NAME = "handleLocationUpdates"
@@ -167,7 +168,7 @@ async function reconcileLocationTier(): Promise<void> {
 export function setLocationTier(tier: "off" | "passive" | "low" | "high" | "realtime" | string): Promise<void> {
   console.log("ISLAND: setLocationTier()", tier)
   // Empty/unknown legacy settings must not turn permission into tracking demand.
-  effectiveTier = ACTIVE_LOCATION_TIERS.has(tier) ? tier : "off"
+  effectiveTier = isFeatureEnabled("backgroundLocation") && ACTIVE_LOCATION_TIERS.has(tier) ? tier : "off"
   pendingLocationRequest = {tier: effectiveTier}
   try {
     if (!foregroundRetrySubscription) {

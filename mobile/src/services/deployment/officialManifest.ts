@@ -1,4 +1,5 @@
 import Constants from "expo-constants";
+import {Platform} from "react-native";
 
 import {
 	APP_STORE_REVIEW_URL,
@@ -156,6 +157,7 @@ export function createEasy2SeeManifest(): DeploymentManifest {
 			cloudSpeech: false,
 			onDeviceSpeech: true,
 			navigation: false,
+			...(Platform.OS === "android" ? {backgroundLocation: false} : {}),
 		},
 		telemetry: false,
 	};

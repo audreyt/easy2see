@@ -8,7 +8,8 @@ jest.mock("expo-constants", () => ({
 	default: { expoConfig: { extra: { easy2see: true } } },
 }));
 
-import { createConsumerDeployment } from "./officialManifest";
+import {Platform} from "react-native";
+import { createConsumerDeployment, createOfficialManifest } from "./officialManifest";
 import { deploymentManifestSchema } from "./schema";
 import { type DeploymentStorage, DeploymentStore } from "./store";
 
@@ -19,6 +20,19 @@ const emptyStorage: DeploymentStorage = {
 };
 
 describe("Easy2See local deployment", () => {
+	it.each(["android", "ios"])("disables background location only on Easy2See Android (%s)", (os) => {
+		const previous = Platform.OS;
+		Object.defineProperty(Platform, "OS", {value: os});
+		try {
+			const manifest = createConsumerDeployment().manifest;
+			expect(manifest.features.backgroundLocation).toBe(os === "android" ? false : undefined);
+			expect(deploymentManifestSchema.parse(manifest)).toEqual(manifest);
+			expect(createOfficialManifest().features.backgroundLocation).toBeUndefined();
+		} finally {
+			Object.defineProperty(Platform, "OS", {value: previous});
+		}
+	});
+
 	it("selects the local manifest when extra.easy2see is packaged", () => {
 		const deployment = createConsumerDeployment();
 		expect(deployment.kind).toBe("consumer");
@@ -35,6 +49,7 @@ describe("Easy2See local deployment", () => {
 			cloudSpeech: false,
 			onDeviceSpeech: true,
 			navigation: false,
+			...(Platform.OS === "android" ? {backgroundLocation: false} : {}),
 		});
 		expect(deployment.manifest.content.wallpaperUrls).toEqual([]);
 		expect(deployment.manifest.artifacts.mentraLiveOtaManifestUrl)
