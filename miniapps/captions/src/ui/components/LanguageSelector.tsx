@@ -1,8 +1,9 @@
+import {getMentraOSGlobals} from "@mentra/miniapp"
 import {Search, X, Check} from "lucide-react"
 import type {CSSProperties} from "react"
 import {useState} from "react"
 
-import {LOCAL_LANGUAGES, getLanguageName, getFlagEmoji} from "../lib/languages"
+import {languagesFor, getLanguageName, getFlagEmoji} from "../lib/languages"
 
 interface LanguageSelectorProps {
   currentLanguage: string
@@ -65,7 +66,7 @@ export function LanguageSelector({
     }
   }
 
-  const filteredLanguages = LOCAL_LANGUAGES.filter(
+  const filteredLanguages = languagesFor(getMentraOSGlobals().platform).filter(
     (lang) =>
       lang.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       lang.code.toLowerCase().includes(searchQuery.toLowerCase()) ||

@@ -1,7 +1,7 @@
 import {describe, expect, test} from "bun:test"
 
 import {SUPPORTED_TRANSCRIPTION_LANGUAGES} from "../../../../cloud-v2/packages/protocol/src/languages"
-import {LOCAL_LANGUAGES, engineFor, toLocalLanguageTag} from "./languages"
+import {LOCAL_LANGUAGES, engineFor, languagesFor, toLocalLanguageTag, unsupportedLanguages} from "./languages"
 
 // Easy2See explicitly requests Apple Speech on-device lanes. The host's LocalTranslationLocales
 //            speechLocaleIdentifier table maps these wire tags to Apple
@@ -95,6 +95,26 @@ describe("local language table", () => {
       expect(lang.needsDownload).toBe(false)
     }
     expect(engineFor("auto")).toBe("apple")
+  })
+})
+
+describe("Android language list", () => {
+  test("offers only languages Sherpa has a model for, as downloads", () => {
+    const android = languagesFor("android")
+    expect(android.map((l) => l.code)).toEqual(["zh-CN", "en-US", "fr-FR", "de-DE", "ko-KR", "ru-RU", "es-ES"])
+    expect(android.every((l) => l.engine === "sherpa" && l.needsDownload)).toBe(true)
+    expect(languagesFor("ios")).toBe(LOCAL_LANGUAGES)
+    expect(languagesFor(undefined)).toBe(LOCAL_LANGUAGES)
+  })
+
+  test("Traditional Chinese has no Android model and is reported, not relabeled", () => {
+    expect(unsupportedLanguages("android", ["zh-TW", "zh-HK", "zh-Hant", "ja-JP", "fr", "zh-CN", "auto"])).toEqual([
+      "zh-TW",
+      "zh-HK",
+      "zh-Hant",
+      "ja-JP",
+    ])
+    expect(unsupportedLanguages("ios", ["zh-TW", "ja-JP"])).toEqual([])
   })
 })
 

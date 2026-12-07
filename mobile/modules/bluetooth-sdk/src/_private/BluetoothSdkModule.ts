@@ -340,13 +340,14 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   ): Promise<{available: boolean; reason: string}>
 
   /**
-   * Read whether a Gemini Live Translate API key is available (runtime Keychain). Never returns the secret key string itself.
+   * Read whether a Gemini Live Translate API key is available in the platform secure store.
+   * Never returns the secret key string itself.
    */
   getGeminiApiKeyStatus(): Promise<GeminiApiKeyStatus>
 
   /**
    * Save (trimmed non-empty) or clear (empty string) the runtime Gemini API
-   * key in iOS Keychain, immediately re-engaging active Gemini Live
+   * key in iOS Keychain or Android Keystore, immediately re-engaging active Gemini Live
    * translation when configured. Returns only `{ configured, source }`.
    */
   setGeminiApiKey(key: string): Promise<GeminiApiKeyStatus>

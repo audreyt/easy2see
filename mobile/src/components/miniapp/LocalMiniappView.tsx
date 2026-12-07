@@ -118,6 +118,7 @@ function LocalMiniappView({
   const miniappViewRef = useRef<MiniappViewHandle | null>(null)
   const webViewRef = useRef<WebView | null>(null)
   const screenRef = useRef<MiniappScreen | null>(null)
+  const keyModule = requireOptionalNativeModule<GeminiKeyModule>("BluetoothSdk")
   const stageModule = Platform.OS === "ios" ? requireOptionalNativeModule<StageModule>("BluetoothSdk") : null
   const stageEnabled =
     packageName === "com.mentra.teleprompter" && !devBuild && stageModule?.supportsDuoStage?.() === true
@@ -285,7 +286,7 @@ function LocalMiniappView({
         documentUrl,
         packageName,
         screen,
-        native: stageModule,
+        native: keyModule,
         onKeyChanged: () => localMiniappRuntime.refreshLocalTranslation(),
         reply: (script) => {
           if (screenRef.current === screen && webViewRef.current === webView) webView?.injectJavaScript(script)
@@ -375,7 +376,7 @@ function LocalMiniappView({
       }
       return true
     },
-    [settleKeeperAfterLoad, packageName, stageModule, stageEnabled],
+    [settleKeeperAfterLoad, packageName, keyModule, stageModule, stageEnabled],
   )
 
   const {setForceGestureEnabled} = useNavigationStore.getState()

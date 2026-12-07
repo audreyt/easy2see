@@ -11,7 +11,7 @@ type GeminiKeyStatus = {
 }
 
 /**
- * The installed Translation screen may manage runtime Keychain credentials.
+ * The installed Translation screen may manage secure platform credentials.
  * Consume rejected key messages too, so they never reach the ordinary UI/log router.
  */
 export function handleGeminiKeyMessage({

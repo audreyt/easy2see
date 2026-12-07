@@ -177,3 +177,41 @@ test("a credential change clears a previous native failure without changing its 
   expect(coordinator.isActive()).toBe(true)
   expect(calls.at(-1)).toEqual({active: true, engine: "tibetan_in", pairs: requested})
 })
+
+for (const engine of ["auto", "tibetan_in", "local"] as const) {
+  for (const configured of [true, false]) {
+    test(`Android ${engine} with key=${configured} follows native availability`, async () => {
+      platform.OS = "android"
+      const requested = pairs()
+      const available = configured && engine !== "local"
+      const reason = engine === "local" ? "android-local-translation-unavailable"
+        : configured ? "gemini-live" : "gemini-no-key"
+      bluetoothSdk.probeLocalTranslation = async (_pairs: TranslationPair[], mode: TranslationEngine) => {
+        probes.push(mode)
+        return {available, reason}
+      }
+
+      await coordinator.onSubscriptionChange(requested, engine)
+
+      expect(probes).toEqual([engine])
+      expect(calls).toEqual([{active: available, engine, pairs: requested}])
+      expect(states.at(-1)).toEqual({active: available, engine, reason})
+    })
+  }
+}
+
+for (const os of ["ios", "android"]) {
+  for (const feature of ["cloudSpeech", "onDeviceSpeech"]) {
+    test(`${os} preserves the ${feature} deployment gate before native audio`, async () => {
+      platform.OS = os
+      features[feature] = false
+
+      await coordinator.onSubscriptionChange(pairs(), "auto")
+
+      expect(probes).toEqual([])
+      expect(calls.at(-1)?.active).toBe(false)
+      expect(states.at(-1)?.reason).toBe(feature === "cloudSpeech"
+        ? "cloud-speech-disabled" : "on-device-speech-disabled")
+    })
+  }
+}

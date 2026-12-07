@@ -36,3 +36,21 @@ test.each([
     await act(() => root.unmount())
   }
 })
+
+test("on Android the picker lists only Sherpa languages and no Traditional Chinese", async () => {
+  ;(window as unknown as {MentraOS?: {platform: string}}).MentraOS = {platform: "android"}
+  const root = createRoot(document.body.appendChild(document.createElement("div")))
+  try {
+    await act(() =>
+      root.render(<LanguageSelector currentLanguage="auto" currentHints={[]} onSave={async () => {}} onCancel={() => {}} />),
+    )
+    const labels = [...document.querySelectorAll("button")].map((button) => button.textContent ?? "")
+    expect(labels.some((text) => text.includes("Français"))).toBe(true)
+    expect(labels.some((text) => text.includes("Chinese (Simplified)"))).toBe(true)
+    expect(labels.some((text) => text.includes("Chinese (Traditional)"))).toBe(false)
+    expect(labels.some((text) => text.includes("日本語"))).toBe(false)
+  } finally {
+    await act(() => root.unmount())
+    delete (window as unknown as {MentraOS?: unknown}).MentraOS
+  }
+})

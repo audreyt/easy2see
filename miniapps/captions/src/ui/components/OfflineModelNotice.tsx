@@ -1,4 +1,25 @@
+import {getMentraOSGlobals} from "@mentra/miniapp"
+
+import {unsupportedLanguages} from "../../shared/languages"
 import type {OfflineModelStatus} from "../../shared/types"
+import {getLanguageName} from "../lib/languages"
+
+/**
+ * Android has Sherpa models for a few languages only. A saved language without one would show an
+ * empty caption screen, so say so and point at the picker.
+ */
+export function UnsupportedLanguageNotice({codes, className = ""}: {codes: string[]; className?: string}) {
+  const missing = unsupportedLanguages(getMentraOSGlobals().platform, codes)
+  if (missing.length === 0) return null
+  return (
+    <p
+      role="alert"
+      className={`text-sm font-['Red_Hat_Display'] rounded-xl px-3 py-2 bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-100 ${className}`}>
+      No on-device speech model on Android for {missing.map(getLanguageName).join(", ")}. Captions will stay blank
+      until you pick a supported language.
+    </p>
+  )
+}
 
 /**
  * What the phone's on-device speech model is doing for offline captions, in

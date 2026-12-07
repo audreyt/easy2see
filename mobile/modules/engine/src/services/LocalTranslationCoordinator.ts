@@ -1,5 +1,3 @@
-import {Platform} from "react-native"
-
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
 import {isFeatureEnabled} from "../runtime/bootstrap"
 import type {TranslationPair} from "./TranscriptionRouting"
@@ -53,7 +51,7 @@ class LocalTranslationCoordinator {
     void this.run()
   }
 
-  /** Re-probe the requested network engine after its runtime Keychain credential changes. */
+  /** Re-probe the requested network engine after its secure platform credential changes. */
   onCredentialChange(): Promise<void> {
     if (this.desired.engine === "local" || this.desired.pairs.length === 0) return Promise.resolve()
     this.failed = null
@@ -86,8 +84,7 @@ class LocalTranslationCoordinator {
       let available = false
       let reason: string | null = null
       if (pairs.length > 0) {
-        if (Platform.OS !== "ios") reason = "unsupported-platform"
-        else if (!isFeatureEnabled("onDeviceSpeech")) reason = "on-device-speech-disabled"
+        if (!isFeatureEnabled("onDeviceSpeech")) reason = "on-device-speech-disabled"
         else if (engine !== "local" && !isFeatureEnabled("cloudSpeech")) reason = "cloud-speech-disabled"
         else if (this.failed?.key === key) reason = this.failed.reason
         else {
