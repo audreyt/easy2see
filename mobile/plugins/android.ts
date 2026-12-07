@@ -170,11 +170,16 @@ function withAppBuildGradleModifications(config: any) {
 
     // 1. Add release credentials and conditional Sentry script (after jscFlavor)
     if (!buildGradle.includes("releaseStorePassword =")) {
-      // China builds (EXPO_PUBLIC_DEPLOYMENT_REGION=china) use a separate keystore
-      // so the global upload key cannot accidentally sign a China APK.
+      // China builds (EXPO_PUBLIC_DEPLOYMENT_REGION=china) and Easy2See builds (EASY2SEE=1) each use
+      // a separate keystore, so the global upload key cannot accidentally sign either of them.
       const isChinaBuild = process.env.EXPO_PUBLIC_DEPLOYMENT_REGION === "china"
-      const keystoreFilename = isChinaBuild ? "china-upload-keystore.jks" : "upload-keystore.jks"
-      const regionLabel = isChinaBuild ? "china" : "default"
+      const isEasy2See = process.env.EASY2SEE === "1"
+      const keystoreFilename = isEasy2See
+        ? "easy2see-upload-keystore.jks"
+        : isChinaBuild
+        ? "china-upload-keystore.jks"
+        : "upload-keystore.jks"
+      const regionLabel = isEasy2See ? "easy2see" : isChinaBuild ? "china" : "default"
       const credentialsAndSentry = `
 /**
  * Release-Store credentials.
