@@ -200,12 +200,18 @@ As of 2026-12-07:
 - Play asked for no privacy policy and no permission or foreground service declaration
   before the internal release.
 - The store listing is saved as a draft and not sent for review: descriptions, icon,
-  feature graphic, six phone screenshots, the Productivity category and the privacy
+  feature graphic, six phone screenshots, six 7-inch and six 10-inch tablet screenshots,
+  the Productivity category and the privacy
   policy link. The contact details (email and website) are saved and published.
 - The App content forms are saved with the answers under "Data safety" and "Other forms",
   and not sent for review. Content rating is complete: ESRB Everyone, PEGI 3, USK all
   ages, IARC 3+. The questionnaire required accepting the IARC Terms of Use.
-- "Set up your app" shows 10 of 11 complete; "Set up your store listing" is the one left.
+- "Set up your app" shows 10 of 11 complete; "Set up your store listing" is the one left. It
+  waits for the owner's answer to the listing's AI asset declaration. Until setup is
+  complete, Play keeps "Send app for review" disabled; eight changes are listed as not sent.
+- Demonstration clips for the three foreground service types are in the owner's Google
+  Drive. Two open by link; the microphone clip still needs link sharing turned on. The
+  three declarations are approved but not entered.
 
 ## Only you can do, in Play Console
 
