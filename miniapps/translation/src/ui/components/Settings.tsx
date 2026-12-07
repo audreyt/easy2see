@@ -1,3 +1,4 @@
+import {getMentraOSGlobals} from "@mentra/miniapp"
 import {useState, useEffect} from "react"
 
 import {GeminiApiKeyStatus} from "../hooks/useGeminiKeyStatus"
@@ -87,6 +88,8 @@ export function Settings({
     onClearGeminiKey?.()
   }
 
+  // Each platform keeps the key in its own secure store; name the one this phone has.
+  const keyStoreName = getMentraOSGlobals().platform === "android" ? "Android Keystore" : "iOS Keychain"
   const geminiKeyBadge =
     geminiKeyStatus?.source === "keychain"
         ? {label: "Active (Saved)", tone: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"}
@@ -269,7 +272,7 @@ export function Settings({
               )}
             </div>
             <p className="text-[11px] text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display'] leading-snug">
-              Stored privately in this device&apos;s iOS Keychain. Required for Gemini Live and Tibetan translation.
+              Stored privately in this device&apos;s {keyStoreName}. Required for Gemini Live and Tibetan translation.
             </p>
           </div>
         </div>
