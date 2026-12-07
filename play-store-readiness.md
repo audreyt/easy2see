@@ -2,7 +2,7 @@
 
 What is ready, what Play will ask, and what is still open before Easy2See
 (`org.audreyt.easy2see`) can be published. Checked on 2026-12-07 against the release
-bundle built from `9fc965c26c`. For what the Android app does and does not do, see
+bundle built from `e98a0853bc`. For what the Android app does and does not do, see
 [`android-parity.md`](android-parity.md).
 
 The app record exists in Play Console and an internal testing release is live; see
@@ -23,11 +23,11 @@ bun run prepare:easy2see && bun build:google:play
 | Check           | Result                                                                                                                           | How it was checked                                                             |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Package         | `org.audreyt.easy2see`                                                                                                           | `bundletool dump manifest`                                                     |
-| Version         | 3.6.0, code 306004018                                                                                                            | `bundletool dump manifest`                                                     |
+| Version         | 3.6.0, code 306004167                                                                                                            | `bundletool dump manifest`                                                     |
 | SDK levels      | min 28, target 36, compile 37                                                                                                    | `bundletool dump manifest`                                                     |
 | Signature       | verified, signer SHA-256 `9be8b510…63094c` = the upload keystore                                                                 | `jarsigner -verify`, `keytool -printcert -jarfile`                             |
 | Bundle validity | valid                                                                                                                            | `bundletool validate`                                                          |
-| Bundle file     | 140.1 MB, SHA-256 `86d68b1e696d8dd9dab9202faefd489d5334860e8517337d906e6b845e8a34c3`                                             | file size, `shasum -a 256`                                                     |
+| Bundle file     | 140.1 MB, SHA-256 `bf6731f24943361bae32f515d4d777e3a8bd92ae5d8849435d213c9342a40024`                                             | file size, `shasum -a 256`                                                     |
 | Download size   | 123.8 to 124.2 MB                                                                                                                | `bundletool build-apks` + `get-size total`                                     |
 | 16 KB pages     | all 58 native libraries in the bundle have 16 KB ELF segment alignment, and the bundle config sets `PAGE_ALIGNMENT_16K` for them | `llvm-objdump -p` on every `base/lib/arm64-v8a/*.so`, `bundletool dump config` |
 | ABIs            | `arm64-v8a` only                                                                                                                 | native library folders in the bundle                                           |
@@ -201,13 +201,11 @@ As of 2026-12-07:
   before the internal release.
 - The store listing is saved as a draft and not sent for review: descriptions, icon,
   feature graphic, six phone screenshots, the Productivity category and the privacy
-  policy link. Contact details are not saved: Play only offers "Save and publish" for
-  them.
-- Closed testing, open testing and production are locked behind "Complete the initial
-  setup tasks first": the eleven items under "Set up your app" (privacy policy, sign-in
-  details, ads, content rating, target audience, data safety, government apps, financial
-  features, health, category and contact details, store listing).
-- Play showed no tester-count or duration requirement for production access.
+  policy link. The contact details (email and website) are saved and published.
+- The App content forms are saved with the answers under "Data safety" and "Other forms",
+  and not sent for review. Content rating is complete: ESRB Everyone, PEGI 3, USK all
+  ages, IARC 3+. The questionnaire required accepting the IARC Terms of Use.
+- "Set up your app" shows 10 of 11 complete; "Set up your store listing" is the one left.
 
 ## Only you can do, in Play Console
 
