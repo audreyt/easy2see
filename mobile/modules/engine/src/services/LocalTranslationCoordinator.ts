@@ -9,6 +9,20 @@ export interface LocalTranslationState {
   readonly reason: string | null
 }
 
+/**
+ * `cloudSpeech` is the deployment's own cloud speech service. A Gemini key the person stored on this phone is their
+ * own provider, so the network engines may run on it where the deployment has cloud speech off. Native that cannot
+ * report a key keeps them off.
+ */
+async function ownGeminiKeyStored(): Promise<boolean> {
+  try {
+    return (await BluetoothSdk.getGeminiApiKeyStatus()).configured === true
+  } catch (error) {
+    console.warn("[LocalTranslation] Native Gemini key status failed", error)
+    return false
+  }
+}
+
 /** Owns the single native pipeline. Routing and fallback remain per listener. */
 class LocalTranslationCoordinator {
   private desired = {pairs: [] as TranslationPair[], engine: "local" as TranslationEngine}
@@ -85,7 +99,9 @@ class LocalTranslationCoordinator {
       let reason: string | null = null
       if (pairs.length > 0) {
         if (!isFeatureEnabled("onDeviceSpeech")) reason = "on-device-speech-disabled"
-        else if (engine !== "local" && !isFeatureEnabled("cloudSpeech")) reason = "cloud-speech-disabled"
+        else if (engine !== "local" && !isFeatureEnabled("cloudSpeech") && !(await ownGeminiKeyStored())) {
+          reason = "cloud-speech-disabled"
+        }
         else if (this.failed?.key === key) reason = this.failed.reason
         else {
           try {

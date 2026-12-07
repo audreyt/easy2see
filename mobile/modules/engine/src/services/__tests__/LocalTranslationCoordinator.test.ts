@@ -26,6 +26,7 @@ beforeEach(async () => {
   platform.OS = "ios"
   for (const key of Object.keys(features)) delete features[key]
   bluetoothSdk.getLocalSpeechCapabilities = () => ({translationEngineSelection: true})
+  bluetoothSdk.getGeminiApiKeyStatus = async () => ({configured: false, source: "none"})
   bluetoothSdk.probeLocalTranslation = async (_pairs: TranslationPair[], engine: TranslationEngine) => {
     probes.push(engine)
     return {available: true, reason: "ok"}
@@ -215,3 +216,43 @@ for (const os of ["ios", "android"]) {
     })
   }
 }
+
+for (const os of ["ios", "android"]) {
+  for (const engine of ["auto", "tibetan_in"] as const) {
+    test(`${os} ${engine} runs on the person's own Gemini key where cloud speech is off`, async () => {
+      platform.OS = os
+      features.cloudSpeech = false
+      bluetoothSdk.getGeminiApiKeyStatus = async () => ({configured: true, source: "keychain"})
+      const requested = pairs()
+
+      await coordinator.onSubscriptionChange(requested, engine)
+
+      expect(probes).toEqual([engine])
+      expect(calls).toEqual([{active: true, engine, pairs: requested}])
+    })
+  }
+}
+
+test("saving a key re-probes a network engine that cloud speech had refused", async () => {
+  features.cloudSpeech = false
+  await coordinator.onSubscriptionChange(pairs(), "auto")
+  expect(states.at(-1)?.reason).toBe("cloud-speech-disabled")
+
+  bluetoothSdk.getGeminiApiKeyStatus = async () => ({configured: true, source: "keychain"})
+  await coordinator.onCredentialChange()
+
+  expect(probes).toEqual(["auto"])
+  expect(coordinator.isActive()).toBe(true)
+})
+
+test("native that cannot report a key keeps cloud speech off", async () => {
+  features.cloudSpeech = false
+  bluetoothSdk.getGeminiApiKeyStatus = async () => {
+    throw new Error("old native")
+  }
+
+  await coordinator.onSubscriptionChange(pairs(), "auto")
+
+  expect(probes).toEqual([])
+  expect(states.at(-1)?.reason).toBe("cloud-speech-disabled")
+})
