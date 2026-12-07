@@ -24,7 +24,9 @@ export function Header({state, ai, speech, appBarBackground}: HeaderProps) {
         style={{backgroundColor: appBarBackground}}>
         {/* Status pinned to the LEFT edge — the host's floating minimize/close
             capsule overlays the top-right, so nothing may render there. */}
-        <span className="absolute left-4 top-1/2 -translate-y-1/2 text-white/85 text-sm font-medium">{STATE_LABEL[state]}</span>
+        <span className="absolute left-4 top-1/2 -translate-y-1/2 text-white/85 text-sm font-medium">
+          {STATE_LABEL[state]}
+        </span>
         <div className="flex justify-start items-center gap-2">
           <MessageSquareText className="w-5 h-5 text-white" aria-hidden="true" />
           <span className="text-white text-lg font-semibold">Easy2Say</span>
@@ -35,7 +37,10 @@ export function Header({state, ai, speech, appBarBackground}: HeaderProps) {
       {!ai.available && (
         <div className="w-full px-4 py-2 bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-900">
           <span className="text-amber-800 dark:text-amber-200 text-xs">
-            On-device AI unavailable{ai.reason ? `: ${ai.reason}` : ""} — Settings › Apple Intelligence &amp; Siri.
+            On-device AI unavailable{ai.reason ? `: ${ai.reason}` : ""}
+            {/* Only an iPhone whose Apple Intelligence is switched off has that setting to visit.
+                An unsupported OS (every Android phone) or an ineligible device does not. */}
+            {ai.reason === "apple-intelligence-not-enabled" ? " — Settings › Apple Intelligence & Siri." : "."}{" "}
             Transcription still works; AI cues are off.
           </span>
         </div>
