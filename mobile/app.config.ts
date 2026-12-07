@@ -95,7 +95,7 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       `MENTRAOS_BUILD_NAME="${variantName}" is invalid. Must start with a letter and contain only letters, digits, spaces, or underscores.`,
     )
   }
-  // Easy2See keeps its separate iOS identity and local deployment on every track.
+  // Easy2See keeps its separate identity and local deployment on every track.
   const isEasy2See = process.env.EASY2SEE === "1"
   const appName = isEasy2See ? "Easy2See" : variantName && isValidVariant ? variantName : variant.appName
   // The native projects keep the Mentra App's name, which the build scripts and

@@ -18,4 +18,7 @@ test("Easy2See resolves production configuration without a navigation token", ()
 	);
 	assert.equal(config.extra.easy2see, true);
 	assert.equal(config.ios.bundleIdentifier, "org.audreyt.easy2see");
+	assert.equal(config.android.package, "org.audreyt.easy2see");
+	assert.equal(config.name, "Easy2See");
+	assert.equal(config.android.googleServicesFile, undefined);
 });

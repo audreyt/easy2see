@@ -8,10 +8,12 @@ const {resolveAppTrack} = require("./app-track.cjs")
 const VARIANT_RE = /^[a-zA-Z][a-zA-Z0-9_ ]*$/
 
 function resolveAndroidPackageName({
+  easy2see = process.env.EASY2SEE,
   region = process.env.EXPO_PUBLIC_DEPLOYMENT_REGION,
   buildName = process.env.MENTRAOS_BUILD_NAME,
   track = resolveAppTrack(),
 } = {}) {
+  if (easy2see === "1") return "org.audreyt.easy2see"
   const base =
     region === "china" ? "com.mentra.mentra.cn" : track === "dev" ? "com.mentra.mentra.dev" : "com.mentra.mentra"
   const variantName = typeof buildName === "string" ? buildName.trim() : ""

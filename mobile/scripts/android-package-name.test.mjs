@@ -7,6 +7,31 @@ import {resolveAndroidPackageName} from "./android-package-name.cjs"
 const require = createRequire(import.meta.url)
 const RN_CONFIG = join(import.meta.dirname, "..", "react-native.config.js")
 
+test("Easy2See keeps its Android package across regions, tracks and variants", () => {
+  for (const track of ["dev", "staging"]) {
+    for (const region of ["global", "china"]) {
+      assert.equal(
+        resolveAndroidPackageName({easy2see: "1", track, region, buildName: " QA Build "}),
+        "org.audreyt.easy2see",
+      )
+    }
+  }
+  assert.equal(resolveAndroidPackageName({easy2see: "0", track: "dev", buildName: ""}), "com.mentra.mentra.dev")
+})
+
+test("react-native autolinking uses the Easy2See package from the environment", () => {
+  const previous = process.env.EASY2SEE
+  process.env.EASY2SEE = "1"
+  delete require.cache[RN_CONFIG]
+  try {
+    assert.equal(require(RN_CONFIG).project.android.packageName, "org.audreyt.easy2see")
+  } finally {
+    if (previous === undefined) delete process.env.EASY2SEE
+    else process.env.EASY2SEE = previous
+    delete require.cache[RN_CONFIG]
+  }
+})
+
 test("defaults to the Mentra applicationId", () => {
   assert.equal(
     resolveAndroidPackageName({track: "staging", region: undefined, buildName: undefined}),
