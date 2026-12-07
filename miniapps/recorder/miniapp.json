@@ -14,7 +14,7 @@
   "permissions": [
     {
       "type": "MICROPHONE",
-      "description": "Records audio from the connected glasses microphone"
+      "description": "Records audio from your glasses or phone microphone"
     }
   ],
   "hardwareRequirements": [

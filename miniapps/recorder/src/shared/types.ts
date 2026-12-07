@@ -63,7 +63,7 @@ export interface RecorderSnapshot {
   /** Id of the recording currently playing back, or null. */
   playingId: string | null
   playPositionMs?: number
-  /** True when a glasses microphone is available to record from. */
+  /** True when the miniapp declares microphone access in its manifest. */
   hasMic: boolean
   /** Accumulated live transcript (final + interim) for an in-progress capture. */
   transcript?: string

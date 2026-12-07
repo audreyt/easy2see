@@ -264,8 +264,8 @@ function EmptyState({hasMic}: {hasMic: boolean}) {
         </p>
         <p className="text-[13px] leading-snug max-w-[16rem]" style={{color: "var(--text-muted)"}}>
           {hasMic
-            ? "Tap the mic to capture audio from your glasses. Recordings are saved on your phone."
-            : "Connect glasses with a microphone to start recording."}
+            ? "Tap the mic to start recording. Recordings are saved on your phone."
+            : "Recording needs microphone access, which this miniapp does not have."}
         </p>
       </div>
     </div>
