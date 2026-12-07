@@ -155,6 +155,7 @@ export type LocalTranscriptionUnavailableEvent = {
  */
 export type TranslationEngine = "auto" | "tibetan_in" | "local"
 
+/** "keychain" names the platform secure key store: iOS Keychain or Android Keystore. */
 export type GeminiApiKeySource = "keychain" | "none"
 
 export type GeminiApiKeyStatus = {

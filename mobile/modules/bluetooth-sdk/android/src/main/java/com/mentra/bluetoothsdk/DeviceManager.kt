@@ -41,6 +41,11 @@ import com.mentra.bluetoothsdk.stt.STTTools
 import com.mentra.bluetoothsdk.stt.SherpaOnnxTranscriber
 import com.mentra.bluetoothsdk.stt.SpeechActivityDetector
 import com.mentra.bluetoothsdk.stt.WakeWordDetector
+import com.mentra.bluetoothsdk.translation.AndroidTranslationSession
+import com.mentra.bluetoothsdk.translation.GeminiApiKeyStore
+import com.mentra.bluetoothsdk.translation.GeminiLiveTranslateClient
+import com.mentra.bluetoothsdk.translation.GeminiNetworkReachability
+import com.mentra.bluetoothsdk.translation.GeminiSessionClient
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +87,37 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private var sendStateWorkItem: Runnable? = null
     private var phoneMic: PhoneMic? = null
+    private val translationSession = lazy {
+        AndroidTranslationSession(
+            GeminiApiKeyStore.shared(Bridge.getContext()),
+            { GeminiSessionClient(GeminiLiveTranslateClient(Bridge.getContext())) },
+            Bridge::sendLocalTranslation,
+            Bridge::sendLocalTranslationUnavailable,
+        )
+    }
+    private val translationNetwork = lazy {
+        GeminiNetworkReachability(Bridge.getContext())
+    }
+
+    @Synchronized
+    fun setLocalTranslation(active: Boolean, pairs: List<Map<String, String>>, engine: String?) {
+        translationSession.value.setTranslation(active, pairs, engine)
+        setMicState()
+    }
+
+    @Synchronized
+    fun setGeminiApiKey(key: String): Map<String, Any> {
+        val status = translationSession.value.setKey(key)
+        setMicState()
+        return status
+    }
+
+    @Synchronized
+    fun getGeminiApiKeyStatus(): Map<String, Any> = translationSession.value.keyStatus()
+
+    @Synchronized
+    fun probeLocalTranslation(pairs: List<Map<String, String>>, engine: String?): Map<String, Any> =
+        translationSession.value.probe(pairs, engine, translationNetwork.value.also { it.start() }.isOnline)
 
     // Track last known permissions
     private var lastHadBluetoothPermission = false
@@ -959,6 +995,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         handleSendingPcm(pcmData)
         // Non-null only while on-device transcription is in demand.
         transcription.current?.acceptAudio(pcmData)
+        if (translationSession.isInitialized()) translationSession.value.acceptAudio(pcmData)
     }
 
     // turns a single mic on and turns off all other mics:
@@ -2305,7 +2342,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     fun setMicState() {
         val willSendPcm = shouldSendPcm || shouldSendLc3
         val willSendTranscript = shouldSendTranscript || localSttFallbackActive
-        val nextEnabled = willSendPcm || willSendTranscript
+        val willTranslate = translationSession.isInitialized() && translationSession.value.needsMicrophone
+        val nextEnabled = willSendPcm || willSendTranscript || willTranslate
         // Load the recognizer while on-device transcription is in demand; release it when not.
         transcription.setDemand(willSendTranscript)
         micEnabled = nextEnabled
@@ -2749,6 +2787,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     // MARK: Cleanup
+    @Synchronized
     fun cleanup() {
         recoveryListenerId?.let { DeviceStore.store.removeListener(it) }
         recoveryListenerId = null
@@ -2761,6 +2800,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
         // Release on-device voice models (each on its own worker).
         transcription.setDemand(false)
+        if (translationSession.isInitialized()) translationSession.value.close()
+        if (translationNetwork.isInitialized()) translationNetwork.value.close()
         WakeWordDetector.shutdown()
         SpeechActivityDetector.shutdown()
 

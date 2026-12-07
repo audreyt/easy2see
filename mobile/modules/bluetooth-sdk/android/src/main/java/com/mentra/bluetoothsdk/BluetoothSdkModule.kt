@@ -960,25 +960,35 @@ class BluetoothSdkModule : Module() {
             withContext(Dispatchers.IO) { deviceManager?.restartTranscriber() }
         }
 
-        // On-device Apple Speech + Translation is iOS-only (the Easy2Say
-        // stack). Accept the call so RN never crashes on an unimplemented
-        // native method; log so the gap is visible. probeReason is accepted
-        // and ignored — Android never runs the hop.
+        // Android supports Gemini auto/Tibetan input using a runtime Keystore key.
+        // Strict Apple on-device translation remains unavailable.
         Function("getLocalSpeechCapabilities") {
-            mapOf("translationEngineSelection" to false)
+            com.mentra.bluetoothsdk.translation.TranslationEngineMode.capabilities
         }
 
-        AsyncFunction("setLocalTranslation") Coroutine { active: Boolean, _: List<Map<String, String>>, _: String?, _: String? ->
-            if (active) {
-                Bridge.log("setLocalTranslation: on-device translation pipeline is iOS-only; ignoring")
+        // probeReason is an Apple pipeline hint; Gemini owns its network availability.
+        AsyncFunction("setLocalTranslation") Coroutine { active: Boolean, pairs: List<Map<String, String>>, _: String?, engine: String? ->
+            withContext(Dispatchers.IO) {
+                requireNotNull(deviceManager).setLocalTranslation(active, pairs, engine)
             }
         }
 
-        // Android translation is knowingly dropped (AC-3): the probe reports
-        // unavailable so the engine never activates a hop here — and the
-        // coordinator's policy never cloud-fallbacks on Android either.
-        AsyncFunction("probeLocalTranslation") Coroutine { _: List<Map<String, String>>, _: String? ->
-            mapOf("available" to false, "reason" to "android-out-of-scope")
+        AsyncFunction("probeLocalTranslation") Coroutine { pairs: List<Map<String, String>>, engine: String? ->
+            withContext(Dispatchers.IO) {
+                requireNotNull(deviceManager).probeLocalTranslation(pairs, engine)
+            }
+        }
+
+        AsyncFunction("setGeminiApiKey") Coroutine { key: String ->
+            withContext(Dispatchers.IO) {
+                requireNotNull(deviceManager).setGeminiApiKey(key)
+            }
+        }
+
+        AsyncFunction("getGeminiApiKeyStatus") Coroutine { ->
+            withContext(Dispatchers.IO) {
+                requireNotNull(deviceManager).getGeminiApiKeyStatus()
+            }
         }
 
         // Contract A transcribe-only Apple Speech route is iOS-only. Accept

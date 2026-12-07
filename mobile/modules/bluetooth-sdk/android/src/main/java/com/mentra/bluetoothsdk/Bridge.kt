@@ -616,6 +616,20 @@ public class Bridge private constructor() {
             sendTypedMessage("local_transcription", transcription)
         }
 
+        /** Gemini payload matches the iOS local_translation event, including original-only interims. */
+        @JvmStatic
+        fun sendLocalTranslation(translation: Map<String, Any>) {
+            val text = translation["text"] as? String ?: ""
+            val original = translation["originalText"] as? String ?: ""
+            if (text.isEmpty() && original.isEmpty()) return
+            sendTypedMessage("local_translation", translation)
+        }
+
+        @JvmStatic
+        fun sendLocalTranslationUnavailable(reason: String) {
+            sendTypedMessage("local_translation_unavailable", mapOf("reason" to reason))
+        }
+
         /** Convenience method for sending local transcription from transcriber */
         @JvmStatic
         fun sendLocalTranscription(text: String, isFinal: Boolean, language: String) {
