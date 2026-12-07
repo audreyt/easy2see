@@ -318,8 +318,12 @@ describe("installed translation Gemini key bridge", () => {
     })
   }
 
-  it.each(["status", "set", "clear"])("returns only key presence after trusted %s", async (action) => {
-    const nativeStatus = {configured: true, source: "keychain", key: "synthetic-private-value"}
+  it.each([
+    ["ios", "keychain", "status"], ["ios", "keychain", "set"], ["ios", "keychain", "clear"],
+    ["android", "keychain", "status"], ["android", "keychain", "set"], ["android", "keychain", "clear"],
+  ] as const)("returns only key presence on %s from %s after trusted %s", async (os, source, action) => {
+    jest.replaceProperty(Platform, "OS", os)
+    const nativeStatus = {configured: true, source, key: "synthetic-private-value"}
     mockStage.getGeminiApiKeyStatus.mockResolvedValueOnce(nativeStatus)
     mockStage.setGeminiApiKey.mockResolvedValueOnce(nativeStatus)
     const view = render(<LocalMiniappView {...props} packageName={packageName} />)
@@ -337,7 +341,7 @@ describe("installed translation Gemini key bridge", () => {
       expect(mockRefreshLocalTranslation).toHaveBeenCalledTimes(1)
     }
     const script = mockInjectJavaScript.mock.calls.flat().join("")
-    expect(script).toContain('detail:{"configured":true,"source":"keychain"}')
+    expect(script).toContain(`detail:{"configured":true,"source":"${source}"}`)
     expect(script).not.toContain("synthetic-private-value")
     expect(script).not.toContain("synthetic-runtime-key")
     const dispatchEvent = jest.fn()
@@ -347,7 +351,7 @@ describe("installed translation Gemini key bridge", () => {
     }
     deliver({location: {href: `${screen.uiUri}#settings`}, dispatchEvent}, StatusEvent)
     expect(dispatchEvent).toHaveBeenCalledWith(
-      new StatusEvent("e2s-gemini-key-status", {detail: {configured: true, source: "keychain"}}),
+      new StatusEvent("e2s-gemini-key-status", {detail: {configured: true, source}}),
     )
     dispatchEvent.mockClear()
     deliver({location: {href: "https://example.invalid/"}, dispatchEvent}, StatusEvent)
@@ -374,10 +378,9 @@ describe("installed translation Gemini key bridge", () => {
     expect(mockInjectJavaScript).not.toHaveBeenCalled()
   })
 
-  it.each(["other-package", "development", "remote-screen", "android"])(
-    "denies a surface without installed iOS translation identity: %s",
+  it.each(["other-package", "development", "remote-screen"])(
+    "denies a surface without installed translation identity: %s",
     async (surface) => {
-      if (surface === "android") jest.replaceProperty(Platform, "OS", "android")
       const installed = surface === "development"
         ? {...screen, devBuild: true}
         : surface === "remote-screen"
@@ -479,6 +482,22 @@ describe("installed teleprompter HDMI bridge", () => {
     jest.replaceProperty(Platform, "OS", "ios")
     mockStage.supportsDuoStage.mockReturnValue(true)
     jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(screen)
+  })
+
+  it("keeps Duo stage disabled on Android even when native advertises it", async () => {
+    jest.replaceProperty(Platform, "OS", "android")
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+
+    await act(async () => {
+      miniappWebView(view)?.props.onMessage({
+        nativeEvent: {url: screen.uiUri, data: JSON.stringify({type: "duoStage", action: "openDeck"})},
+      })
+    })
+
+    expect(mockStage.supportsDuoStage).not.toHaveBeenCalled()
+    expect(mockStage.openDuoStageDeck).not.toHaveBeenCalled()
+    expect(mockStage.addListener).not.toHaveBeenCalled()
   })
 
   it("opens sibling decks from the installed bundle and retains the native call contract", async () => {
