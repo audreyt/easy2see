@@ -181,15 +181,15 @@ async function syncDefaults(isCurrent: () => boolean): Promise<void> {
     refused.clear()
     refusedFor = deployment
   }
+  // A deployment that names no miniapp host installs none: there is no list to ask for, and nothing to wait for.
+  if (!deployment.manifest.artifacts.firstPartyMiniappsUrl) {
+    useDefaultMiniappsStore.setState(IDLE)
+    return
+  }
   const defaults = await defaultsFor(deployment)
   if (!current()) return
   if (defaults === null) {
     useDefaultMiniappsStore.setState({status: "waiting", pending: [], listings: {}, failed: []})
-    return
-  }
-  // A deployment that names no miniapp host installs none: nothing to wait for.
-  if (!deployment.manifest.artifacts.firstPartyMiniappsUrl) {
-    useDefaultMiniappsStore.setState(IDLE)
     return
   }
   let pending = defaults.filter((packageName) => isMissing(deployment, packageName))

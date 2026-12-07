@@ -221,6 +221,19 @@ describe("default miniapps", () => {
     expect(useDefaultMiniappsStore.getState()).toEqual(IDLE)
   })
 
+  it("waits for nothing when a deployment with no miniapp host can't read a list", async () => {
+    // The account-free local deployment: its miniapps ship in the app, and it has no Core to ask.
+    const deployment = createConsumerDeployment()
+    deployment.manifest.artifacts = {...deployment.manifest.artifacts, firstPartyMiniappsUrl: null}
+    activate(deployment)
+    coreUnreachable()
+
+    await defaultMiniapps.sync()
+
+    expect(global.fetch).not.toHaveBeenCalled()
+    expect(useDefaultMiniappsStore.getState()).toEqual(IDLE)
+  })
+
   it("stops when the deployment changes", async () => {
     const consumer = activate(createConsumerDeployment())
     coreServes(["com.mentra.ai", "com.mentra.notes"])
