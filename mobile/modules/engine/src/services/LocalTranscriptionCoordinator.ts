@@ -38,6 +38,7 @@ export interface LocalTranscriptionUnavailable {
  *  - "sherpa": always Sherpa — the existing LocalSttFallbackCoordinator path.
  *  - "apple": Apple when the native probe says the locale has an on-device
  *    recognizer; otherwise the stream is reported unavailable to the miniapp.
+ *    On Android there is no Apple Speech, so the request is served by Sherpa.
  *  - "auto" (the default): Apple when the probe is positive AND (Sherpa has
  *    no model for the locale OR it is a Traditional/regional Chinese locale
  *    OR the stream is unpinned — the heard language may be zh-TW); else
@@ -189,10 +190,11 @@ class LocalTranscriptionCoordinator {
         continue
       }
       if (!appleSupported) {
-        // Android / other platforms and deployments with on-device speech
-        // disabled: explicit "apple" is unavailable; "auto" keeps the
-        // historical Sherpa route.
-        if (req.engine === "apple") {
+        // Android has no Apple Speech, so an "apple" request (Captions asks
+        // for it on every platform) is served by Sherpa. iOS with on-device
+        // speech disabled and other platforms: explicit "apple" is
+        // unavailable. "auto" keeps the historical Sherpa route.
+        if (req.engine === "apple" && platform !== "android") {
           unavailable.push({packageName: req.packageName, stream: req.stream, reason: "unsupported-platform"})
         } else {
           engines.set(req.key, "sherpa")

@@ -139,7 +139,7 @@ describe("local transcription coordinator (Contract A)", () => {
     expect(unavailable).toEqual([])
   })
 
-  test("explicit apple on Android is unavailable — no probe, no activation", async () => {
+  test("explicit apple on Android resolves to sherpa — no probe, no activation", async () => {
     installProbe({available: true, reason: "ok"})
     platform.OS = "android"
     const r = req("en-US", "apple")
@@ -149,10 +149,8 @@ describe("local transcription coordinator (Contract A)", () => {
 
     expect(probeCalls).toEqual([])
     expect(activationCalls).toEqual([[false, []]])
-    expect(resolved.get(r.key)).toBeUndefined()
-    expect(unavailable).toEqual([
-      {packageName: r.packageName, stream: r.stream, reason: "unsupported-platform"},
-    ])
+    expect(resolved.get(r.key)).toBe("sherpa")
+    expect(unavailable).toEqual([])
   })
 
   test("explicit apple on iOS with a denied probe reports the native reason", async () => {
