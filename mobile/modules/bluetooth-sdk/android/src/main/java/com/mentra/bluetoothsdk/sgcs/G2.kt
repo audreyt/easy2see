@@ -1,6 +1,7 @@
 package com.mentra.bluetoothsdk.sgcs
 
 import com.mentra.bluetoothsdk.utils.G2Text
+import com.mentra.bluetoothsdk.utils.G2TwoToneCaptionRenderer
 import com.mentra.bluetoothsdk.PhotoRequest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothGatt
@@ -20,6 +21,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import com.mentra.bluetoothsdk.Bridge
 import com.mentra.bluetoothsdk.DeviceManager
@@ -47,6 +49,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** Independent cadence inputs mirror Swift's structural, context and progress gates. */
+internal fun g2CaptionRenderDelayMs(
+    input: G2TwoToneCaptionRenderer.Input,
+    elapsedMs: Long,
+    forceDirty: Boolean,
+    hasAllContainers: Boolean,
+    contextChanged: Boolean
+): Long {
+    val endpoint = when (input.layout) {
+        G2TwoToneCaptionRenderer.LayoutMode.INLINE ->
+            input.spokenChars == 0 || input.spokenChars == input.current.length
+        G2TwoToneCaptionRenderer.LayoutMode.SPLIT_BILINGUAL -> false
+    }
+    return if (forceDirty || !hasAllContainers || contextChanged || endpoint || elapsedMs >= 220) 0
+        else 220 - elapsedMs
+}
 
 // ---------- G2 Protocol Constants ----------
 
@@ -2185,6 +2204,17 @@ class G2 : SGCManager() {
             return
         }
 
+        if (G2TwoToneCaptionRenderer.containsTibetan(text)) {
+            val removedText = textContainers.isNotEmpty()
+            if (removedText) {
+                textContainers.clear()
+                sceneTextByElement.clear()
+            }
+            applySceneRichText(tibetanCaption(text, "__legacy_tibetan__"), false)
+            if (removedText) requestPageRebuild()
+            return
+        }
+
         val rx = x ?: defaultTextX
         // Legacy callers can hand us y beyond the canvas — clamp it first so
         // the height formula below can't go negative/below one fw line.
@@ -2273,6 +2303,7 @@ class G2 : SGCManager() {
             return
         }
         Bridge.log("G2: clearDisplay()")
+        cancelPendingRichText()
         // Clear the text in place — do NOT shut down + rebuild the EvenHub page. Tearing the page
         // down (rebuildPage) kills audio streaming AND triggers a firmware systemExit /
         // dashboard-close → recovery → another rebuild. The cloud sends clearDisplay in bursts
@@ -2434,6 +2465,23 @@ class G2 : SGCManager() {
     // 150x150 → two stacked).
     private val sceneImageByElement = mutableMapOf<String, List<Int>>()
 
+    private var richTextCoalesceJob: Job? = null
+    private var richTextGeneration = 0L
+    private var lastRichTextRenderMs = 0L
+    private var lastRichTextContextKey = ""
+
+    private fun cancelPendingRichText() {
+        richTextGeneration++
+        richTextCoalesceJob?.cancel()
+        richTextCoalesceJob = null
+        lastRichTextContextKey = ""
+    }
+
+    private fun tibetanCaption(text: String, elementId: String) = SceneElement(
+        elementId, "rich_text", 88, 44, 400, 200, text, null, 0, 0, "updated", "",
+        spokenChars = text.length, fontSize = 22
+    )
+
     private data class ImageTile(val dx: Int, val dy: Int, val w: Int, val h: Int)
 
     /** Tile rects (relative to the element box) with firmware-acceptable sizes. Row-major. */
@@ -2499,8 +2547,7 @@ class G2 : SGCManager() {
     override fun applySceneFrame(frame: SceneFrame) {
         displayScope.launch {
             if (frame.replay) {
-                sceneTextByElement.clear()
-                sceneImageByElement.clear()
+                onSceneReplay(frame.appId)
             }
             sceneBatchActive = true
             sceneStructuralPending = false
@@ -2521,12 +2568,17 @@ class G2 : SGCManager() {
                             applySceneText("", el.x, el.y, el.w, el.h, maxOf(1, el.border), el.radius, el.id)
                         "image" ->
                             el.data?.let { applySceneBitmap(it, el.x, el.y, el.w, el.h, el.id) }
+                        "rich_text" -> applySceneRichText(el, frame.replay || el.change == "created")
                         else -> Bridge.log("G2: applySceneFrame: unknown element type ${el.type}")
                     }
                 }
                 for (id in frame.removed) {
                     if (id !in paintedIds) applySceneRemove(id)
                 }
+                if (frame.elements.none {
+                    it.type == "rich_text" || (it.type == "text" &&
+                        G2TwoToneCaptionRenderer.containsTibetan(it.text ?: ""))
+                }) cancelPendingRichText()
             } finally {
                 // Flush inside finally: a mid-frame exception must not strand
                 // a pending structural rebuild (the page would sit stale until
@@ -2544,6 +2596,7 @@ class G2 : SGCManager() {
     override fun onSceneReplay(appId: String) {
         // A replay frame repaints from scratch through the create path; forget
         // the element mapping so creates re-match/re-register cleanly.
+        cancelPendingRichText()
         sceneTextByElement.clear()
         sceneImageByElement.clear()
     }
@@ -2573,6 +2626,12 @@ class G2 : SGCManager() {
         borderRadius: Int,
         elementId: String
     ) {
+        if (G2TwoToneCaptionRenderer.containsTibetan(text)) {
+            applySceneRichText(tibetanCaption(text, elementId), false)
+            return
+        }
+        if (sceneImageByElement.containsKey(elementId)) applySceneRemove(elementId)
+
         // Same firmware min-height guard as sendText2, applied before the
         // registry rect checks so grown rects stay consistent across calls.
         @Suppress("NAME_SHADOWING")
@@ -2660,6 +2719,126 @@ class G2 : SGCManager() {
         return true
     }
 
+    private suspend fun applySceneRichText(element: SceneElement, forceDirty: Boolean) {
+        val useNativeDashboard = DeviceStore.get("bluetooth", "use_native_dashboard") as? Boolean ?: false
+        if (useNativeDashboard && dashboardShowing > 0) return
+        val oldTextId = sceneTextByElement.remove(element.id)
+        val removedText = oldTextId != null && textContainers.removeAll { it.id == oldTextId }
+        val width = if (element.w > 0) minOf(element.w, 400) else 400
+        val height = if (element.h > 0) minOf(element.h, 200) else 200
+        val x = element.x.coerceIn(0, 576 - width)
+        val y = element.y.coerceIn(0, 288 - height)
+        val tiles = imageTileRects(width, height)
+        if (tiles.size > imageContainerIDPool.size) return
+        val input = G2TwoToneCaptionRenderer.Input(
+            current = element.text ?: "", spokenChars = element.spokenChars ?: 0,
+            upcoming = element.upcoming ?: "", secondary = element.secondary ?: "",
+            layout = G2TwoToneCaptionRenderer.LayoutMode.entries.find { it.wireValue == element.layout }
+                ?: G2TwoToneCaptionRenderer.LayoutMode.INLINE,
+            width = width, height = height, dimLevel = element.dimLevel ?: 7,
+            fontSize = (element.fontSize ?: 24).toFloat()
+        )
+        val existing = sceneImageByElement[element.id].orEmpty()
+        val hasAllContainers = existing.size == tiles.size && tiles.all { t ->
+            imageContainers.any { it.id in existing && it.matches(x + t.dx, y + t.dy, t.w, t.h) }
+        }
+        val contextKey = buildString {
+            append("${element.id}|$x,$y,${width}x$height|${input.layout.wireValue}|${input.dimLevel}|${input.fontSize.toInt()}")
+            if (input.layout == G2TwoToneCaptionRenderer.LayoutMode.INLINE) {
+                append("|${input.current}|${input.upcoming}")
+            }
+        }
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = if (now >= lastRichTextRenderMs) now - lastRichTextRenderMs else 220
+        val delayMs = g2CaptionRenderDelayMs(input, elapsed, forceDirty, hasAllContainers,
+            contextKey != lastRichTextContextKey)
+        richTextGeneration++
+        val generation = richTextGeneration
+        richTextCoalesceJob?.cancel()
+        richTextCoalesceJob = null
+        // Geometry belongs to the scene; Input independently applies the renderer's clamps.
+        val resolved = element.copy(x = x, y = y, w = width, h = height)
+        if (delayMs == 0L) {
+            lastRichTextContextKey = contextKey
+            lastRichTextRenderMs = now
+            commitRichText(input, resolved, forceDirty)
+        } else {
+            richTextCoalesceJob = displayScope.launch {
+                delay(delayMs)
+                if (generation != richTextGeneration) return@launch
+                richTextCoalesceJob = null
+                lastRichTextContextKey = contextKey
+                lastRichTextRenderMs = SystemClock.elapsedRealtime()
+                commitRichText(input, resolved, false)
+            }
+        }
+        if (removedText) requestPageRebuild()
+    }
+
+    private suspend fun commitRichText(
+        input: G2TwoToneCaptionRenderer.Input,
+        element: SceneElement,
+        forceDirty: Boolean
+    ) {
+        val output = G2TwoToneCaptionRenderer.render(input, context = context)
+        // The renderer has a 20px minimum canvas; crop its padded output for smaller scene boxes.
+        val gray = ByteArray(element.w * element.h)
+        for (row in 0 until element.h) {
+            System.arraycopy(output.grayscalePixels, row * output.width, gray, row * element.w, element.w)
+        }
+        applyGrayscaleTiles(gray, element, forceDirty)
+    }
+
+    /** Commit every tile on Main before the first suspension, so newer frames cannot tear it. */
+    private suspend fun applyGrayscaleTiles(
+        gray: ByteArray,
+        element: SceneElement,
+        forceDirty: Boolean = false
+    ): Boolean {
+        val tiles = imageTileRects(element.w, element.h)
+        val encoded = tiles.map { t ->
+            val pixels = ByteArray(t.w * t.h)
+            for (row in 0 until t.h) {
+                System.arraycopy(gray, (t.dy + row) * element.w + t.dx, pixels, row * t.w, t.w)
+            }
+            build4BitBmp(pixels, t.w, t.h) ?: return false
+        }
+        sceneImageByElement[element.id]?.forEach { cid ->
+            imageContainers.find { it.id == cid }?.let { c ->
+                if (tiles.none { c.matches(element.x + it.dx, element.y + it.dy, it.w, it.h) } &&
+                    c.bmpData.isNotEmpty()) {
+                    c.bmpData = ByteArray(0)
+                    c.dirty = true
+                }
+            }
+        }
+        var structural = false
+        val cids = tiles.mapIndexed { i, t ->
+            val tx = element.x + t.dx
+            val ty = element.y + t.dy
+            val existing = imageContainers.find { it.matches(tx, ty, t.w, t.h) }
+            if (existing != null) {
+                if (forceDirty || !existing.bmpData.contentEquals(encoded[i])) {
+                    existing.bmpData = encoded[i]
+                    existing.dirty = true
+                }
+                existing.id
+            } else {
+                structural = true
+                addImageContainer(tx, ty, t.w, t.h, encoded[i]).apply { dirty = true }.id
+            }
+        }
+        val taken = cids.toSet()
+        for (key in sceneImageByElement.keys.toList()) {
+            val remaining = sceneImageByElement[key].orEmpty().filter { it !in taken }
+            if (remaining.isEmpty()) sceneImageByElement.remove(key) else sceneImageByElement[key] = remaining
+        }
+        sceneImageByElement[element.id] = cids
+        signalDisplayDirty()
+        if (structural) requestPageRebuild()
+        return true
+    }
+
     /** Scene bitmap upsert — rebuilds go through the batch flag (see applySceneFrame). */
     private suspend fun applySceneBitmap(
         base64ImageData: String,
@@ -2713,31 +2892,9 @@ class G2 : SGCManager() {
                 return false
             }
             Bridge.log("G2: applySceneBitmap '$elementId' ${width}x$height → ${tiles.size} tiles")
-            for (t in tiles) {
-                val tilePixels = ByteArray(t.w * t.h)
-                for (row in 0 until t.h) {
-                    System.arraycopy(gray, (t.dy + row) * width + t.dx, tilePixels, row * t.w, t.w)
-                }
-                val bmp = build4BitBmp(tilePixels, t.w, t.h) ?: run {
-                    Bridge.log("G2: applySceneBitmap - tile encode failed")
-                    return false
-                }
-                val tx = x + t.dx
-                val ty = y + t.dy
-                val idx = imageContainers.indexOfFirst { it.matches(tx, ty, t.w, t.h) }
-                if (idx >= 0) {
-                    imageContainers[idx].bmpData = bmp
-                    imageContainers[idx].dirty = true
-                    cids.add(imageContainers[idx].id)
-                } else {
-                    val container = addImageContainer(tx, ty, t.w, t.h, bmp)
-                    val j = imageContainers.indexOfFirst { it.id == container.id }
-                    if (j >= 0) imageContainers[j].dirty = true
-                    cids.add(container.id)
-                    requestPageRebuild()
-                }
-            }
-            signalDisplayDirty()
+            return applyGrayscaleTiles(gray, SceneElement(
+                elementId, "image", x, y, width, height, null, base64ImageData, 0, 0, "updated", ""
+            ), forceDirty = true)
         }
 
         // Container ids may have been LRU-recycled from other elements.
@@ -2809,6 +2966,7 @@ class G2 : SGCManager() {
             }
         }
         sceneImageByElement.remove(elementId)?.let { ids ->
+            cancelPendingRichText()
             for (id in ids) {
                 val idx = imageContainers.indexOfFirst { it.id == id }
                 if (idx >= 0 && imageContainers[idx].bmpData.isNotEmpty()) {
@@ -3155,6 +3313,11 @@ class G2 : SGCManager() {
     /// the foreground by tearing down whatever EvenHub page we currently own.
     /// The glasses fall back to the dashboard automatically when no page is up.
     override fun showDashboard() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { showDashboard() }
+            return
+        }
+        cancelPendingRichText()
         Bridge.log("G2: showDashboard()")
         // Dashboard is open: a 0/1 flag (the old +=2/-=1 depth dance drifted >0 and wedged the
         // mic). dashboardOpening latches so the open-confirm 08011A00 doesn't trigger recovery.
@@ -3718,10 +3881,12 @@ class G2 : SGCManager() {
         // Keep GATT teardown synchronous for manager replacement, but never
         // remove containers underneath Main's reconcile/scene iteration.
         if (Looper.myLooper() == Looper.getMainLooper()) {
+            cancelPendingRichText()
             imageContainers.clear()
             textContainers.clear()
         } else {
             mainHandler.post {
+                cancelPendingRichText()
                 imageContainers.clear()
                 textContainers.clear()
             }
@@ -4452,6 +4617,7 @@ class G2 : SGCManager() {
                         rightAuthenticated = false
 
                         startupPageCreated = false
+                        cancelPendingRichText()
                         pageCreated = false
                         dashboardShowing = 0
                         dashboardOpening = false

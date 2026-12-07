@@ -14,7 +14,7 @@ import com.mentra.bluetoothsdk.utils.ConnTypes
  */
 data class SceneElement(
         val id: String,
-        val type: String, // "text" | "rect" | "image"
+        val type: String, // "text" | "rect" | "image" | "rich_text"
         val x: Int,
         val y: Int,
         val w: Int,
@@ -24,7 +24,13 @@ data class SceneElement(
         val border: Int,
         val radius: Int,
         val change: String, // "created" | "updated" | "moved" | "unchanged"
-        val contentHash: String
+        val contentHash: String,
+        val spokenChars: Int? = null,
+        val upcoming: String? = null,
+        val secondary: String? = null,
+        val layout: String? = null,
+        val dimLevel: Int? = null,
+        val fontSize: Int? = null
 )
 
 /**
@@ -216,6 +222,15 @@ abstract class SGCManager {
             when (el.type) {
                 "text" ->
                     drawLayoutText(el.text ?: "", el.x, el.y, el.w, el.h, el.border, el.radius, el.id, frame.appId)
+                "rich_text" -> {
+                    val lines = if (el.layout == "split_bilingual") {
+                        listOf(el.secondary ?: "", el.text ?: "")
+                    } else {
+                        listOf(el.text ?: "", el.upcoming ?: "")
+                    }
+                    drawLayoutText(lines.filter { it.isNotEmpty() }.joinToString("\n"),
+                        el.x, el.y, el.w, el.h, 0, 0, el.id, frame.appId)
+                }
                 "rect" ->
                     drawLayoutText("", el.x, el.y, el.w, el.h, maxOf(1, el.border), el.radius, el.id, frame.appId)
                 "image" ->

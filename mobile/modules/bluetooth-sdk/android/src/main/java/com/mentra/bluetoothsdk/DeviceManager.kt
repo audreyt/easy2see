@@ -1903,7 +1903,13 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                     border = (style?.get("border") as? Number)?.toInt() ?: 0,
                     radius = (style?.get("radius") as? Number)?.toInt() ?: 0,
                     change = el["change"] as? String ?: "created",
-                    contentHash = el["contentHash"] as? String ?: ""
+                    contentHash = el["contentHash"] as? String ?: "",
+                    spokenChars = (el["spokenChars"] as? Number)?.toInt(),
+                    upcoming = el["upcoming"] as? String,
+                    secondary = el["secondary"] as? String,
+                    layout = style?.get("layout") as? String,
+                    dimLevel = (style?.get("dimLevel") as? Number)?.toInt(),
+                    fontSize = (style?.get("fontSize") as? Number)?.toInt()
                 )
             }
         return SceneFrame(
