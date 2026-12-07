@@ -62,7 +62,9 @@ class GeminiSupportTest {
     assertThat(store.resolveKey()).isNull()
     assertThat(store.status().dictionary).isEqualTo(mapOf("configured" to false, "source" to "none"))
     val saved = store.setKey("  synthetic-runtime-key  ")
-    assertThat(saved.dictionary).isEqualTo(mapOf("configured" to true, "source" to "keystore"))
+    // "keychain" is the cross-platform token the JavaScript bridge accepts; any other value
+    // reads as no key, leaving a saved key invisible to the Translation screen.
+    assertThat(saved.dictionary).isEqualTo(mapOf("configured" to true, "source" to "keychain"))
     assertThat(saved.toString()).doesNotContain("synthetic-runtime-key")
     assertThat(store.resolveKey()).isEqualTo("synthetic-runtime-key")
     assertThat(GeminiApiKeyStore(backing).resolveKey()).isEqualTo("synthetic-runtime-key")
