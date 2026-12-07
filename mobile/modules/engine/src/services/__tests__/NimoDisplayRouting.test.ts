@@ -352,7 +352,8 @@ describe("render text feedback and source replay", () => {
     expect(lastScene().replay).toBe(true)
     const g2Text = lastScene().elements[0].text
     expect(g2Text).not.toBe(nimoText)
-    expect(g2Text).toEndWith("twelve")
+    // The G2's padded container leaves 92px of this box, less than "twelve" needs on one line.
+    expect(g2Text?.replace(/\n/g, "")).toEndWith("twelve")
     selectedModel = "Even Realities G1"
     localDisplayManager.replayCurrent()
     expect(sent.at(-1)?.layout?.layoutType).toBe("text_wall")

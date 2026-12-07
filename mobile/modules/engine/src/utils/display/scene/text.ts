@@ -4,6 +4,11 @@ import type {DisplayProfile} from "../profiles/types"
 import {TextWrapper} from "../wrapper/TextWrapper"
 import type {SceneBox, SceneTextLayout, SceneTextLine, SceneTextStyle} from "./types"
 
+/** The width a line may occupy in a box of this width: the native text container pads both sides. */
+function lineWidth(width: number, profile: DisplayProfile): number {
+  return Math.max(0, width - 2 * (profile.textPaddingPx ?? 0))
+}
+
 /** Resolve source positions while wrapping, before truncation or inserted ellipses.
  * Matching is sequential within each paragraph: repeated words cannot jump to
  * another occurrence. The wrapper can collapse whitespace, insert CJK spaces,
@@ -21,7 +26,7 @@ export function sourceLines(
   let paragraphStart = 0
   for (const paragraph of normalized.text.split("\n")) {
     const wrapped = wrapper.wrap(paragraph, {
-      maxWidthPx: width,
+      maxWidthPx: lineWidth(width, profile),
       maxLines: Infinity,
       maxBytes: Infinity,
       ...(style.breakMode ? {breakMode: style.breakMode} : {}),
@@ -84,7 +89,10 @@ export function processText(
     const decorate = () => (fromEnd ? `…${chars.join("")}` : `${chars.join("")}…`)
     const fits = () => {
       const candidate = lines.map((l, i) => (i === index ? decorate() : l.text)).join("\n")
-      return measurer.fitsInWidth(decorate(), box.w) && measurer.getByteSize(candidate) <= profile.maxPayloadBytes
+      return (
+        measurer.fitsInWidth(decorate(), lineWidth(box.w, profile)) &&
+        measurer.getByteSize(candidate) <= profile.maxPayloadBytes
+      )
     }
     while (chars.length && !fits()) fromEnd ? chars.shift() : chars.pop()
     lines = lines.map((line, i) => (i === index ? {...line, text: fits() ? decorate() : ""} : line))

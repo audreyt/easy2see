@@ -76,6 +76,16 @@ describe("render text selection", () => {
     expect(processText(text, box, {maxLines: 2, textWindow: "end"}, NIMO_PROFILE).text).toBe("latest\nwords")
     expect(processText(text, box, {maxLines: 2}, NIMO_PROFILE).text).toBe("old\nold")
   })
+  test("a G2 line leaves room for the padding its driver puts around a text container", () => {
+    const widest = (profile: typeof G2_PROFILE) => {
+      const measurer = new TextMeasurer(profile)
+      const {text} = processText("字".repeat(60), {x: 0, y: 0, w: 490, h: 288}, {breakMode: "character"}, profile)
+      return Math.max(...text.split("\n").map((line) => measurer.measureText(line)))
+    }
+    // 27 characters fill 486 of the box's 490px; the padded G2 container holds 482.
+    expect(widest(G1_PROFILE)).toBe(486)
+    expect(widest(G2_PROFILE)).toBe(468)
+  })
   test("the physical box remains the hard limit", () => {
     const result = processText("one\ntwo\nthree", {...box, h: 40}, {maxLines: 5, textWindow: "end"}, NIMO_PROFILE)
     expect(result.text).toBe("two\nthree")

@@ -98,6 +98,9 @@ export const G2_PROFILE: DisplayProfile = {
   // clean. With this set, the scene pipeline height-clips text so a box is
   // never handed more lines than fit.
   lineHeightPx: 40,
+  // Both drivers create every text container with 4px of padding
+  // (G2.kt defaultTextPaddingLength, G2.swift defaultTextContainer).
+  textPaddingPx: 4,
   fontMetrics: {
     ...G1_PROFILE.fontMetrics,
     // Glyph map takes priority over uniformScripts in TextMeasurer, so the

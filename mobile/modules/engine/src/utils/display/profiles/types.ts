@@ -27,6 +27,13 @@ export interface DisplayProfile {
    */
   lineHeightPx?: number
 
+  /**
+   * Padding in px that the native driver puts on each side of a firmware text
+   * container. Text wraps to the box width less both sides; a line any wider is
+   * re-wrapped by the firmware, which strands its last character on a line of its own.
+   */
+  textPaddingPx?: number
+
   /** Maximum safe payload size in bytes (for BLE transmission) */
   maxPayloadBytes: number
 
