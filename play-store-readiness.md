@@ -2,7 +2,7 @@
 
 What is ready, what Play will ask, and what is still open before Easy2See
 (`org.audreyt.easy2see`) can be published. Checked on 2026-12-07 against the release
-bundle built from `5acdac8998`. For what the Android app does and does not do, see
+bundle built from `9fc965c26c`. For what the Android app does and does not do, see
 [`android-parity.md`](android-parity.md).
 
 The app record exists in Play Console and an internal testing release is live; see
@@ -23,11 +23,11 @@ bun run prepare:easy2see && bun build:google:play
 | Check           | Result                                                                                                                           | How it was checked                                                             |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Package         | `org.audreyt.easy2see`                                                                                                           | `bundletool dump manifest`                                                     |
-| Version         | 3.6.0, code 306003928                                                                                                            | `bundletool dump manifest`                                                     |
+| Version         | 3.6.0, code 306004018                                                                                                            | `bundletool dump manifest`                                                     |
 | SDK levels      | min 28, target 36, compile 37                                                                                                    | `bundletool dump manifest`                                                     |
 | Signature       | verified, signer SHA-256 `9be8b510…63094c` = the upload keystore                                                                 | `jarsigner -verify`, `keytool -printcert -jarfile`                             |
 | Bundle validity | valid                                                                                                                            | `bundletool validate`                                                          |
-| Bundle file     | 140.1 MB, SHA-256 `c1af791b30d9f1d2039a0cb7d846064cc88b9d812a0d3f70fb51f6d939061840`                                             | file size, `shasum -a 256`                                                     |
+| Bundle file     | 140.1 MB, SHA-256 `86d68b1e696d8dd9dab9202faefd489d5334860e8517337d906e6b845e8a34c3`                                             | file size, `shasum -a 256`                                                     |
 | Download size   | 123.8 to 124.2 MB                                                                                                                | `bundletool build-apks` + `get-size total`                                     |
 | 16 KB pages     | all 58 native libraries in the bundle have 16 KB ELF segment alignment, and the bundle config sets `PAGE_ALIGNMENT_16K` for them | `llvm-objdump -p` on every `base/lib/arm64-v8a/*.so`, `bundletool dump config` |
 | ABIs            | `arm64-v8a` only                                                                                                                 | native library folders in the bundle                                           |
@@ -64,20 +64,21 @@ higher code, which is what Play requires of each upload. Pin a number with
 
 Sources are from the manifest merger report of the release build.
 
-| Permission                                                                                 | Comes from                                                                                                          | Play consequence                                                                          |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Install-referrer service, `c2dm.permission.RECEIVE`                                        | `expo-application` (`installreferrer` 2.2) and `expo-notifications` (`firebase-messaging` 25.0.1)                   | None. Since `2781d0786c` the bundle requests no Ad Services or advertising-ID permission. |
-| `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `_MICROPHONE`, `_LOCATION`, `_MEDIA_PLAYBACK`       | `mobile/plugins/android.ts`; for Easy2See, `com.mentra.bluetoothsdk.services.ForegroundService` declares these four | One declaration per type, each with a description and a video. **Decision 3.**            |
-| `READ_PHONE_STATE`, `READ_CALENDAR`, `WRITE_CALENDAR`                                      | the app's generated manifest; pairing checks phone state, and calendar events are sent to the glasses               | No form, but reviewed against the listing.                                                |
-| `RECORD_AUDIO`, `CAMERA`, fine and coarse location, Bluetooth, nearby Wi-Fi, notifications | core features                                                                                                       | Data safety answers and in-app permission prompts.                                        |
-| Notification listener service                                                              | Crust notification bridge                                                                                           | Covered by the privacy policy; user grants it in system settings.                         |
+| Permission                                                                                 | Comes from                                                                                                           | Play consequence                                                                          |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Install-referrer service, `c2dm.permission.RECEIVE`                                        | `expo-application` (`installreferrer` 2.2) and `expo-notifications` (`firebase-messaging` 25.0.1)                    | None. Since `2781d0786c` the bundle requests no Ad Services or advertising-ID permission. |
+| `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `_MICROPHONE`, `_MEDIA_PLAYBACK`                    | `mobile/plugins/android.ts`; for Easy2See, `com.mentra.bluetoothsdk.services.ForegroundService` declares these three | One declaration per type, each with a description and a video.                            |
+| `READ_PHONE_STATE`, `READ_CALENDAR`, `WRITE_CALENDAR`                                      | the app's generated manifest; pairing checks phone state, and calendar events are sent to the glasses                | No form, but reviewed against the listing.                                                |
+| `RECORD_AUDIO`, `CAMERA`, fine and coarse location, Bluetooth, nearby Wi-Fi, notifications | core features                                                                                                        | Data safety answers and in-app permission prompts.                                        |
+| Notification listener service                                                              | Crust notification bridge                                                                                            | Covered by the privacy policy; user grants it in system settings.                         |
 
 Not requested: background location, SMS, call log, all-files access, install packages,
 accessibility service.
 
 Removed for Easy2See in `5acdac8998`: `QUERY_ALL_PACKAGES` (a launcher-intent `<queries>`
 entry keeps app names for notifications), `FOREGROUND_SERVICE_DATA_SYNC`,
-`SYSTEM_ALERT_WINDOW` and `NFC`. The bundle requests 57 permissions. The Mentra App's
+`SYSTEM_ALERT_WINDOW` and `NFC`. In `9fc965c26c` the location service type and
+`FOREGROUND_SERVICE_LOCATION` went too. The bundle requests 56 permissions. The Mentra App's
 manifest is unchanged.
 
 ### Data safety
@@ -154,10 +155,11 @@ Graphics Play requires:
 2. **Resolved in `5acdac8998`: `QUERY_ALL_PACKAGES`.** Replaced by a launcher-intent
    `<queries>` entry, so notification app names still resolve for apps with a launcher
    icon. Not checked: labels of apps that have no launcher icon.
-3. **Decision: foreground service types.** Four remain: connected device, microphone,
-   location and media playback. Each needs a declaration with a description and a video.
-   Dropping location and media playback would cut that to two, at the cost of background
-   location for miniapps and background playback in the recorder.
+3. **Decided: foreground service types.** Three remain: connected device, microphone and
+   media playback. The location type was dropped in `9fc965c26c`: no bundled miniapp uses
+   location, and the engine now refuses location streams in Easy2See on Android. Each
+   remaining type needs a declaration with a description and a video; demonstration clips
+   are recorded and kept outside the repo.
 4. **Kept: phone state and calendar permissions.** Pairing refuses to scan without phone
    state (`mobile/src/utils/pairing/preparePairingScan.ts`), and calendar events are sent
    to the glasses. The overlay permission was removed in `5acdac8998`.
@@ -192,6 +194,10 @@ As of 2026-12-07:
   reaches it at major version 21.
 - Play asked for no privacy policy and no permission or foreground service declaration
   before the internal release.
+- The store listing is saved as a draft and not sent for review: descriptions, icon,
+  feature graphic, six phone screenshots, the Productivity category and the privacy
+  policy link. Contact details are not saved: Play only offers "Save and publish" for
+  them.
 - Closed testing, open testing and production are locked behind "Complete the initial
   setup tasks first": the eleven items under "Set up your app" (privacy policy, sign-in
   details, ads, content rating, target audience, data safety, government apps, financial
@@ -204,7 +210,7 @@ As of 2026-12-07:
    the first internal testing release.
 2. Fill in the app-content forms: privacy policy, app access, ads, content rating, target
    audience, data safety, government apps, financial features and health.
-3. Complete the foreground service declarations for the four remaining types, each with a
+3. Complete the foreground service declarations for the three remaining types, each with a
    description and a demonstration video.
 4. Review the listing text and graphics before the listing goes public.
 5. Decide countries, then send the app for review. Play showed no closed-testing
