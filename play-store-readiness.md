@@ -95,18 +95,23 @@ Facts that the answers must agree with:
 - Captions run on the phone (Sherpa). Translation sends microphone audio straight from the
   phone to Google's Gemini API, only after the user enters their own API key.
 
-Suggested answers: no data collected by the developer; audio is
-sent to Google only at the user's request and with the user's own key, which Play treats as
-a user-initiated transfer. The privacy policy at <https://easy2see.app/privacy/> must say
-this about Gemini in plain words. These are legal declarations made in your name.
+Decided on 2026-12-07: declare Audio (voice or sound recordings) as collected, optional,
+for app functionality and encrypted in transit. It is not declared as shared, because the
+user starts the transfer with their own key, and not as ephemeral, because how long Google
+keeps it is not ours to state. There is no deletion-request mechanism: the developer holds
+no data. The privacy policy at <https://easy2see.app/privacy/> covers Android since
+`d206d1643b` and says this about Gemini. These are legal declarations made in the owner's
+name.
 
 ### Other forms
 
-- Content rating questionnaire (IARC): no violence, no user-generated content shared with
-  others, no purchases. Expected result: Everyone.
-- Target audience: adults and teens; not designed for children.
+Decided on 2026-12-07:
+
+- Content rating questionnaire (IARC): utility app, "No" to every content question.
+- Target audience: 13 and over; not designed for children.
 - Ads: none. App access: everything is usable without sign-in; reviewers can choose
   "Set up without glasses".
+- Government apps: no. Financial features: none. Health features: none.
 - Privacy policy: <https://easy2see.app/privacy/>. Support: <https://easy2see.app/support/>.
 
 ## Store listing
