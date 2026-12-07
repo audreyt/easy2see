@@ -19,7 +19,12 @@ function acsPods(podfileDirectory) {
   pod 'AzureCommunicationCalling', :podspec => File.join(acs_meeting_ios, 'AzureCommunicationCalling.podspec')`
 }
 
-module.exports = function withAcsMeeting(config) {
+// A host without native meetings leaves the iOS half of this module out with
+// `["@mentra/acs-meeting", {ios: false}]`: Calling links CallKit, which the China App Store does
+// not allow in any app, used or not. The JavaScript side already runs without the native module.
+const EXCLUDED_FROM_AUTOLINKING = "use_expo_modules!(exclude: ['@mentra/acs-meeting'])"
+
+module.exports = function withAcsMeeting(config, {ios = true} = {}) {
   config = withAppBuildGradle(config, (config) => {
     if (config.modResults.language !== "groovy") {
       throw new Error("@mentra/acs-meeting requires a Groovy app/build.gradle")
@@ -48,11 +53,24 @@ dependencies {
   return withPodfile(config, (config) => {
     // Podfiles generated before the vendored pods carry the old hook that
     // built Common from source. Drop it so a prebuild in place replaces it.
-    const contents =
+    // A prebuild in place may follow one for the other kind of host: start from the plain call.
+    const contents = (
       removeGeneratedContents(config.modResults.contents, "acs-common-framework") ?? config.modResults.contents
+    ).replace(EXCLUDED_FROM_AUTOLINKING, "use_expo_modules!")
     const anchor = /^\s*use_expo_modules!/m
     if (!anchor.test(contents)) {
       throw new Error("@mentra/acs-meeting needs use_expo_modules! in the Podfile's app target")
+    }
+    if (!ios) {
+      const excluded = (removeGeneratedContents(contents, "acs-vendored-pods") ?? contents).replace(
+        /^([ \t]*)use_expo_modules!$/m,
+        `$1${EXCLUDED_FROM_AUTOLINKING}`,
+      )
+      if (!excluded.includes(EXCLUDED_FROM_AUTOLINKING)) {
+        throw new Error("@mentra/acs-meeting can only be left out of a Podfile that calls use_expo_modules! plainly")
+      }
+      config.modResults.contents = excluded
+      return config
     }
     config.modResults.contents = mergeContents({
       src: contents,

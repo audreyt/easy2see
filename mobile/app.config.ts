@@ -339,7 +339,9 @@ module.exports = ({config}: ConfigContext): Partial<ExpoConfig> => {
       "./plugins/remove-ipad-orientations.js",
       // Crust owns the Android dependencies and iOS Mapbox SPM/build-order setup.
       "@mentra/crust",
-      "@mentra/acs-meeting",
+      // Easy2See has no native meetings (its manifest turns them off), so its iOS build leaves out
+      // the calling SDK and, with it, the CallKit framework the China App Store rejects.
+      isEasy2See ? ["@mentra/acs-meeting", {ios: false}] : "@mentra/acs-meeting",
       // The engine claims the miniapp links (the open link and the package link) as Universal Links and App Links
       // on the directory website's hosts; the rest of that website stays in the browser.
       ...(variant.appLinks && !isEasy2See ? ["@mentra/engine"] : []),

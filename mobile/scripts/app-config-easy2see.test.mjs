@@ -20,5 +20,10 @@ test("Easy2See resolves production configuration without a navigation token", ()
 	assert.equal(config.ios.bundleIdentifier, "org.audreyt.easy2see");
 	assert.equal(config.android.package, "org.audreyt.easy2see");
 	assert.equal(config.name, "Easy2See");
+	// No native meetings: the iOS build leaves out the calling SDK, which links CallKit.
+	assert.deepEqual(
+		config.plugins.find((plugin) => Array.isArray(plugin) && plugin[0] === "@mentra/acs-meeting"),
+		["@mentra/acs-meeting", { ios: false }],
+	);
 	assert.equal(config.android.googleServicesFile, undefined);
 });

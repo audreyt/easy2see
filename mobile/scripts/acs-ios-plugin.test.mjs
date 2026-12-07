@@ -9,8 +9,8 @@ const withAcsMeeting = require("../modules/acs-meeting/app.plugin.js")
 
 const PODFILE_DIR = path.resolve(import.meta.dirname, "../../examples/bluetooth/react-native/ios")
 
-async function applyPlugin(contents) {
-  const config = withAcsMeeting({name: "Test", slug: "test"})
+async function applyPlugin(contents, props) {
+  const config = withAcsMeeting({name: "Test", slug: "test"}, props)
   const result = await config.mods.ios.podfile({
     ...config,
     modRequest: {platform: "ios", modName: "podfile", platformProjectRoot: PODFILE_DIR},
@@ -55,6 +55,17 @@ test("ACS plugin replaces the old hook that built Common from source", async () 
   const generated = await applyPlugin(podfile + old)
   assert.doesNotMatch(generated, /acs-common-framework/)
   assert.match(generated, /acs-vendored-pods/)
+})
+
+test("ACS plugin leaves the calling SDK out of an iOS host that turns it off", async () => {
+  const excluded = await applyPlugin(podfile, {ios: false})
+  assert.match(excluded, /^  use_expo_modules!\(exclude: \['@mentra\/acs-meeting'\]\)$/m)
+  assert.doesNotMatch(excluded, /AzureCommunication|acs-vendored-pods/)
+  assert.equal(await applyPlugin(excluded, {ios: false}), excluded)
+  // One checkout builds both kinds of host: each prebuild in place undoes the other's.
+  const included = await applyPlugin(podfile)
+  assert.equal(await applyPlugin(included, {ios: false}), excluded)
+  assert.equal(await applyPlugin(excluded), included)
 })
 
 test("ACS plugin refuses a Podfile without an Expo app target", async () => {
