@@ -180,7 +180,7 @@ As of 2026-12-07:
 - The app record exists: Easy2See, `org.audreyt.easy2see`, English (United States), app,
   free, on a personal developer account. Play Console asks for the package name when the
   app is created.
-- Internal testing is active: release 306003928 (3.6.0) has been available to internal
+- Internal testing is active: release 306004018 (3.6.0), the second one, has been available to internal
   testers since 2026-12-07, with one tester. It needed no review. The opt-in link is on
   the track's Testers tab. Until the app is reviewed, testers see the temporary name
   "org.audreyt.easy2see (unreviewed)".
