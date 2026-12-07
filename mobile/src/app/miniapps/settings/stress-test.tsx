@@ -7,7 +7,7 @@
 // agents/spike-results/jsc-spike-iphone15-release-50ctx.log).
 
 import {useEffect} from "react"
-import {ScrollView, View, Text} from "react-native"
+import {Platform, ScrollView, View, Text} from "react-native"
 
 import {Header, Screen} from "@/components/ignite"
 import {Group} from "@/components/ui"
@@ -157,40 +157,43 @@ export default function StressTest() {
             />
           </Group>
 
-          <Group title="JSContext memory benchmark (no WebView)">
-            <RouteButton
-              label="Spawn 1 JSContext"
-              subtitle="Measures per-context memory cost"
-              onPress={async () => {
-                const baseline = engine.dev.getMemoryMB()
-                const result = (BluetoothSdk as any).jscSpawnAndMeasure(1, baseline)
-                console.log("STRESS: jsc-spike", JSON.stringify(result))
-              }}
-            />
-            <RouteButton
-              label="Spawn 10 JSContexts"
-              onPress={async () => {
-                const baseline = engine.dev.getMemoryMB()
-                const result = (BluetoothSdk as any).jscSpawnAndMeasure(10, baseline)
-                console.log("STRESS: jsc-spike", JSON.stringify(result))
-              }}
-            />
-            <RouteButton
-              label="Spawn 50 JSContexts"
-              onPress={async () => {
-                const baseline = engine.dev.getMemoryMB()
-                const result = (BluetoothSdk as any).jscSpawnAndMeasure(50, baseline)
-                console.log("STRESS: jsc-spike", JSON.stringify(result))
-              }}
-            />
-            <RouteButton
-              label="Kill all JSContexts"
-              onPress={() => {
-                (BluetoothSdk as any).jscKillAll()
-                console.log("STRESS: jsc-killed-all")
-              }}
-            />
-          </Group>
+          {/* The JavaScriptCore harness is native iOS code; Android has no counterpart. */}
+          {Platform.OS === "ios" && (
+            <Group title="JSContext memory benchmark (no WebView)">
+              <RouteButton
+                label="Spawn 1 JSContext"
+                subtitle="Measures per-context memory cost"
+                onPress={async () => {
+                  const baseline = engine.dev.getMemoryMB()
+                  const result = (BluetoothSdk as any).jscSpawnAndMeasure(1, baseline)
+                  console.log("STRESS: jsc-spike", JSON.stringify(result))
+                }}
+              />
+              <RouteButton
+                label="Spawn 10 JSContexts"
+                onPress={async () => {
+                  const baseline = engine.dev.getMemoryMB()
+                  const result = (BluetoothSdk as any).jscSpawnAndMeasure(10, baseline)
+                  console.log("STRESS: jsc-spike", JSON.stringify(result))
+                }}
+              />
+              <RouteButton
+                label="Spawn 50 JSContexts"
+                onPress={async () => {
+                  const baseline = engine.dev.getMemoryMB()
+                  const result = (BluetoothSdk as any).jscSpawnAndMeasure(50, baseline)
+                  console.log("STRESS: jsc-spike", JSON.stringify(result))
+                }}
+              />
+              <RouteButton
+                label="Kill all JSContexts"
+                onPress={() => {
+                  ;(BluetoothSdk as any).jscKillAll()
+                  console.log("STRESS: jsc-killed-all")
+                }}
+              />
+            </Group>
+          )}
         </View>
       </ScrollView>
     </Screen>
