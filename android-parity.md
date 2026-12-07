@@ -38,6 +38,8 @@ falls back to the debug keystore.
 | Duo stage and speech bias for Teleprompter                          | `DuoStage.swift`                                       | Not ported. The stage module is requested on iOS only; Teleprompter runs without it.                                                                                                                                                                                                                      | `mobile/src/components/miniapp/LocalMiniappView.tsx:122`                                                                                                                                                                                                                                                                                                                                           |
 | MemoMind One glasses                                                | `MemoMindOne.swift`, `GmWire.swift`                    | Not ported. The model is not offered when pairing.                                                                                                                                                                                                                                                        | `mobile/src/app/pairing/select-glasses-model.tsx:98`, `mobile/modules/bluetooth-sdk/android/src/main/java/com/mentra/bluetoothsdk/DeviceManager.kt:1433`                                                                                                                                                                                                                                           |
 | JavaScriptCore stress harness (Super Mode)                          | Native                                                 | Not ported. The buttons are shown on iOS only.                                                                                                                                                                                                                                                            | `mobile/src/app/miniapps/settings/stress-test.tsx:161`                                                                                                                                                                                                                                                                                                                                             |
+| Firebase Analytics                                                  | Left out of autolinking                                | Left out of autolinking when `EASY2SEE=1`. Firebase Messaging stays through `expo-notifications`, with no Firebase project configured.                                                                                                                                                                    | `mobile/plugins/ios-easy2see-pods.ts:8`, `mobile/react-native.config.js:6`                                                                                                                                                                                                                                                                                                                         |
+| Teams calling SDK (`@mentra/acs-meeting`)                           | Left out, because it links CallKit                     | Still linked and unused: the deployment turns native meetings off.                                                                                                                                                                                                                                        | `mobile/app.config.ts:344`, `mobile/modules/acs-meeting/app.plugin.js:27`, `mobile/src/services/deployment/officialManifest.ts:155`                                                                                                                                                                                                                                                                |
 
 A deployment that names no miniapp host, such as Easy2See, installs its
 miniapps from the app itself and asks no server for a list
@@ -58,10 +60,14 @@ miniapps from the app itself and asks no server for a list
 
 ## Not verified
 
-- Nothing here has run against real glasses on Android. The caption frames
-  were rendered and inspected on an emulator and on a Pixel; the Bluetooth
-  path to an Even G2 has not been exercised from Android.
-- Gemini translation has not run against the live service from Android. Its
-  protocol tests pass; the live test is skipped without `GEMINI_API_KEY`.
+- Two-tone `rich_text` frames (Tibetan, and the bilingual mode) have not been
+  seen on real glasses from Android. They were rendered and inspected on an
+  emulator and on a Pixel. Firmware-text captions from Translation and
+  Teleprompter did reach an Even G2 from a Pixel 11 Pro Fold, and their line
+  breaks were checked on the glass.
+- Gemini translation ran against the live service from that Pixel with the
+  owner's own key: English speech to Traditional Chinese text. A Tibetan
+  target has not been run live from Android, and the live unit test is still
+  skipped without `GEMINI_API_KEY`.
 - Sherpa decodes with the model selected on the Speech page. Whether picking
   a language in Captions switches that model has not been checked on a phone.
