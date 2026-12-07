@@ -75,6 +75,10 @@ Sources are from the manifest merger report of the release build.
 Not requested: background location, SMS, call log, all-files access, install packages,
 accessibility service.
 
+Fine location is asked for at pairing because Android's Bluetooth scan requires it; no
+Easy2See feature reads the position. `AD_ID` is removed in `mobile/plugins/android.ts`, so
+the bundle cannot read the advertising ID.
+
 Removed for Easy2See in `5acdac8998`: `QUERY_ALL_PACKAGES` (a launcher-intent `<queries>`
 entry keeps app names for notifications), `FOREGROUND_SERVICE_DATA_SYNC`,
 `SYSTEM_ALERT_WINDOW` and `NFC`. In `9fc965c26c` the location service type and
@@ -212,6 +216,10 @@ As of 2026-12-07:
 - Demonstration clips for the three foreground service types are in the owner's Google
   Drive. Two open by link; the microphone clip still needs link sharing turned on. The
   three declarations are approved but not entered.
+- App content lists three declarations under "Need attention", none started: Advertising
+  ID, Location permissions and Foreground service permissions. Play detects
+  `ACCESS_FINE_LOCATION`. The foreground service form wants one task chosen per type before
+  it shows its text and video fields.
 
 ## Only you can do, in Play Console
 
@@ -219,8 +227,11 @@ As of 2026-12-07:
    the first internal testing release.
 2. Fill in the app-content forms: privacy policy, app access, ads, content rating, target
    audience, data safety, government apps, financial features and health.
-3. Complete the foreground service declarations for the three remaining types, each with a
-   description and a demonstration video.
+3. Complete the three declarations Play lists under "Need attention": Advertising ID
+   (whether the app uses it), Location permissions (which feature needs fine location, and
+   why coarse location is not enough), and the foreground service declarations for the
+   three types, each with a task chosen from Play's list, a description and a demonstration
+   video.
 4. Review the listing text and graphics before the listing goes public.
 5. Decide countries, then send the app for review. Play showed no closed-testing
    requirement for this account, but it shows production's conditions only once the setup
