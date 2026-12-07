@@ -39,18 +39,19 @@ function appConfig(overrides = {}, extra = {}) {
   )
 }
 
-for (const [name, env, androidPackage] of [
-  ["staging", {}, "com.mentra.mentra"],
-  ["dev", {MENTRA_APP_TRACK: "dev"}, "com.mentra.mentra.dev"],
-  ["China", {EXPO_PUBLIC_DEPLOYMENT_REGION: "china"}, "com.mentra.mentra.cn"],
-  ["named dev", {MENTRA_APP_TRACK: "dev", MENTRAOS_BUILD_NAME: "Local Test"}, "com.mentra.mentra.dev.localtest"],
+for (const [name, env] of [
+  ["staging", {}],
+  ["dev", {MENTRA_APP_TRACK: "dev"}],
+  ["China", {EXPO_PUBLIC_DEPLOYMENT_REGION: "china"}],
+  ["named dev", {MENTRA_APP_TRACK: "dev", MENTRAOS_BUILD_NAME: "Local Test"}],
 ]) {
-  test(`Easy2See keeps its iOS identity and disables telemetry on ${name}`, () => {
+  test(`Easy2See keeps its identity and disables telemetry on ${name}`, () => {
     const {config, analytics} = appConfig(env)
     assert.equal(config.name, "Easy2See")
     assert.equal(config.ios.infoPlist.CFBundleDisplayName, "Easy2See")
     assert.equal(config.ios.bundleIdentifier, "org.audreyt.easy2see")
-    assert.equal(config.android.package, androidPackage)
+    // Easy2See has one Android package on every track, region and named build.
+    assert.equal(config.android.package, "org.audreyt.easy2see")
     assert.equal(config.scheme, "org.audreyt.easy2see")
     assert.deepEqual(config.ios.infoPlist.CFBundleURLTypes[0].CFBundleURLSchemes, ["org.audreyt.easy2see"])
     assert.equal(config.extra.easy2see, true)
