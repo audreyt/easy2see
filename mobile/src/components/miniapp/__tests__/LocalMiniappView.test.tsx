@@ -128,6 +128,8 @@ jest.mock("../../../../modules/engine/src/utils/timers", () => ({
   },
 }))
 jest.mock("@mentra/engine-host-internal", () => ({
+  // The key bridge checks a page against the package's real per-platform origin.
+  miniappOrigin: jest.requireActual("../../../../modules/engine/src/services/miniappOrigin").miniappOrigin,
   useAppStatusStore: {getState: () => ({foregroundedPackage: mockForegroundedPackage})},
   localMiniappRuntime: {
     hasManifestPermission: () => false,
@@ -303,6 +305,13 @@ describe("installed translation Gemini key bridge", () => {
     uiOriginName: packageName,
     uiRootDir: `file:///documents/lmas/${packageName}/1.0.27/`,
   }
+  // Android serves an installed package from its https origin, not the iOS scheme.
+  const androidScreen = {
+    ...screen,
+    uiUri: `https://${packageName}.miniapp.invalid/ui/index.html`,
+    uiOrigin: `https://${packageName}.miniapp.invalid`,
+  }
+  const screens = {ios: screen, android: androidScreen}
 
   beforeEach(() => {
     jest.replaceProperty(Platform, "OS", "ios")
@@ -323,6 +332,8 @@ describe("installed translation Gemini key bridge", () => {
     ["android", "keychain", "status"], ["android", "keychain", "set"], ["android", "keychain", "clear"],
   ] as const)("returns only key presence on %s from %s after trusted %s", async (os, source, action) => {
     jest.replaceProperty(Platform, "OS", os)
+    const screen = screens[os]
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(screen)
     const nativeStatus = {configured: true, source, key: "synthetic-private-value"}
     mockStage.getGeminiApiKeyStatus.mockResolvedValueOnce(nativeStatus)
     mockStage.setGeminiApiKey.mockResolvedValueOnce(nativeStatus)
@@ -330,7 +341,9 @@ describe("installed translation Gemini key bridge", () => {
     await finishLaunch()
     mockInjectJavaScript.mockClear()
 
-    await send(view, {type: "geminiKey", action, key: "  synthetic-runtime-key  "}, `${screen.uiUri}#settings`)
+    // The WebView names the sender by document URL on iOS and by frame origin on Android.
+    const sender = os === "android" ? screen.uiOrigin : `${screen.uiUri}#settings`
+    await send(view, {type: "geminiKey", action, key: "  synthetic-runtime-key  "}, sender)
 
     if (action === "status") {
       expect(mockStage.getGeminiApiKeyStatus).toHaveBeenCalledTimes(1)
@@ -371,6 +384,29 @@ describe("installed translation Gemini key bridge", () => {
 
     for (const action of ["status", "set", "clear"]) {
       await send(view, {type: "geminiKey", action, key: "synthetic-runtime-key"}, url)
+    }
+
+    expect(mockStage.getGeminiApiKeyStatus).not.toHaveBeenCalled()
+    expect(mockStage.setGeminiApiKey).not.toHaveBeenCalled()
+    expect(mockInjectJavaScript).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    undefined,
+    "null",
+    "https://example.invalid",
+    "https://com.mentra.other.miniapp.invalid",
+    // An old WebView without the message listener reports the top page's URL, not the sender.
+    androidScreen.uiUri,
+  ])("denies every key operation from an untrusted Android sender: %s", async (sender) => {
+    jest.replaceProperty(Platform, "OS", "android")
+    jest.mocked(miniappLauncher.ensureRunning).mockResolvedValue(androidScreen)
+    const view = render(<LocalMiniappView {...props} packageName={packageName} />)
+    await finishLaunch()
+    mockInjectJavaScript.mockClear()
+
+    for (const action of ["status", "set", "clear"]) {
+      await send(view, {type: "geminiKey", action, key: "synthetic-runtime-key"}, sender)
     }
 
     expect(mockStage.getGeminiApiKeyStatus).not.toHaveBeenCalled()

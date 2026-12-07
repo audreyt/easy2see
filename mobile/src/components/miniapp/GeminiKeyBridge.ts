@@ -1,3 +1,6 @@
+import {Platform} from "react-native"
+
+import {miniappOrigin} from "@mentra/engine-host-internal"
 import type {MiniappScreen} from "@mentra/engine/miniapp-view"
 
 export interface GeminiKeyModule {
@@ -40,16 +43,22 @@ export function handleGeminiKeyMessage({
   if (!message || typeof message !== "object" || !("type" in message) || message.type !== "geminiKey") {
     return false
   }
-  const origin = "miniapp://com.mentra.translation"
+  // The installed package's own origin: miniapp://<package> on iOS, https://<host> on Android.
+  // Only that package's UI document, from an installed release, may use this bridge.
+  const android = Platform.OS === "android"
+  const origin = miniappOrigin("com.mentra.translation", android ? "android" : "ios")
   if (
     packageName !== "com.mentra.translation" ||
     !native ||
     !screen ||
+    !origin ||
     screen.devBuild !== false ||
     screen.uiOriginName !== packageName ||
     screen.uiOrigin !== origin ||
     screen.uiUri !== `${origin}/ui/index.html` ||
-    documentUrl?.split("#")[0] !== screen.uiUri
+    // What the WebView names as a message's sender: iOS gives the document's URL. Android's message
+    // listener gives only the sending frame's origin, which serves nothing but this package's bundle.
+    (android ? documentUrl !== origin : documentUrl?.split("#")[0] !== screen.uiUri)
   ) {
     return true
   }
