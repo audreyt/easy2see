@@ -5,8 +5,8 @@ What is ready, what Play will ask, and what is still open before Easy2See
 bundle built from `5acdac8998`. For what the Android app does and does not do, see
 [`android-parity.md`](android-parity.md).
 
-The app record exists in Play Console; see "Play Console state". Publishing to production
-is a separate decision.
+The app record exists in Play Console and an internal testing release is live; see
+"Play Console state". Publishing to production is a separate decision.
 
 ## The bundle
 
@@ -113,7 +113,7 @@ this about Gemini in plain words. These are legal declarations made in your name
 Drafts, limited to what `android-parity.md` says the Android app does.
 
 - Title (30 max): `Easy2See`
-- Short description (80 max): `Private captions, translation and conversation cues for display glasses.`
+- Short description (80 max): `Live captions, translation and a teleprompter for display glasses.`
 - Full description (4000 max): the draft below. It promises only what Android does: there
   is no on-device Traditional Chinese model, translation needs the user's own Gemini key,
   and Apple Intelligence cues are iOS only.
@@ -178,8 +178,20 @@ As of 2026-12-07:
 - The app record exists: Easy2See, `org.audreyt.easy2see`, English (United States), app,
   free, on a personal developer account. Play Console asks for the package name when the
   app is created.
-- Internal testing has no release yet. It needs no review: select testers, create a
-  release, confirm.
+- Internal testing is active: release 306003928 (3.6.0) has been available to internal
+  testers since 2026-12-07, with one tester. It needed no review. The opt-in link is on
+  the track's Testers tab. Until the app is reviewed, testers see the temporary name
+  "org.audreyt.easy2see (unreviewed)".
+- Play signs releases with a key it generated; no choice or terms dialog appeared. The app
+  signing certificate's SHA-256 is
+  `FF:E2:F9:0E:C2:DA:90:E8:98:F2:10:C0:E8:9D:A8:73:2C:F7:FF:B3:F3:8B:55:D9:1C:62:BD:57:11:FC:2F:58`.
+  The upload certificate is the keystore under "Signing".
+- At this first release Play flagged the version code as "significantly higher than your
+  previous version code" and asked for an acknowledgement that version codes cannot be
+  reduced later. Play's maximum is 2,100,000,000; the scheme under "Version codes"
+  reaches it at major version 21.
+- Play asked for no privacy policy and no permission or foreground service declaration
+  before the internal release.
 - Closed testing, open testing and production are locked behind "Complete the initial
   setup tasks first": the eleven items under "Set up your app" (privacy policy, sign-in
   details, ads, content rating, target audience, data safety, government apps, financial
@@ -188,13 +200,13 @@ As of 2026-12-07:
 
 ## Only you can do, in Play Console
 
-1. Done on 2026-12-07: the app record.
-2. Enrol in Play App Signing with a Google-generated key on the first upload (decided).
-3. Fill in Data safety, content rating, target audience, ads and app access.
-4. Complete the declarations for whichever restricted permissions and foreground service
-   types remain, including the demonstration videos.
-5. Upload the listing text and graphics.
-6. Upload the bundle to an internal or closed testing track first. A personal developer
-   account created after 13 November 2023 must run a closed test with at least 12 testers
-   for 14 days before Play grants production access.
-7. Decide countries and submit for review.
+1. Done on 2026-12-07: the app record, Play App Signing with a Google-generated key, and
+   the first internal testing release.
+2. Fill in the app-content forms: privacy policy, app access, ads, content rating, target
+   audience, data safety, government apps, financial features and health.
+3. Complete the foreground service declarations for the four remaining types, each with a
+   description and a demonstration video.
+4. Review the listing text and graphics before the listing goes public.
+5. Decide countries, then send the app for review. Play showed no closed-testing
+   requirement for this account, but it shows production's conditions only once the setup
+   tasks are complete.
