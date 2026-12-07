@@ -10,7 +10,15 @@
 
 import {chineseScript, LOCAL_LANGUAGES, type LocalLanguage} from "../../shared/languages"
 
-export {chineseScript, engineFor, isLocalLanguageTag, LOCAL_LANGUAGES, toLocalLanguageTag} from "../../shared/languages"
+export {
+  chineseScript,
+  engineFor,
+  isLocalLanguageTag,
+  languagesFor,
+  LOCAL_LANGUAGES,
+  toLocalLanguageTag,
+  unsupportedLanguages,
+} from "../../shared/languages"
 export type {LocalLanguage, LocalSpeechEngine} from "../../shared/languages"
 
 export type Language = LocalLanguage

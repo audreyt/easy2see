@@ -3,7 +3,7 @@ import {useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
 import {BottomNav} from "./components/BottomNav"
 import {Header} from "./components/Header"
 import {LanguageSelector} from "./components/LanguageSelector"
-import {OfflineModelNotice} from "./components/OfflineModelNotice"
+import {OfflineModelNotice, UnsupportedLanguageNotice} from "./components/OfflineModelNotice"
 import {Settings} from "./components/Settings"
 import {TranscriptList} from "./components/TranscriptList"
 import {useDeveloperMode} from "./hooks/useDeveloperMode"
@@ -121,6 +121,12 @@ export function App() {
             />
           ) : (
             <div className="h-full flex flex-col">
+              {settings && (
+                <UnsupportedLanguageNotice
+                  codes={[settings.language, ...settings.languageHints]}
+                  className="mx-4 mt-3"
+                />
+              )}
               <OfflineModelNotice
                 enabled
                 status={offlineModelStatus}

@@ -79,6 +79,32 @@ export const LOCAL_LANGUAGES: LocalLanguage[] = [
   apple("vi-VN", "Vietnamese", "Tiếng Việt", "🇻🇳"),
 ]
 
+/**
+ * Languages with a Sherpa model on Android (STTModelManager: en, fr, de, es, zh, ko, ru). The
+ * host resolves Captions' "apple" request to Sherpa there. Sherpa's zh model is Simplified only:
+ * Android has no zh-TW or zh-HK, and nothing here converts Simplified output to Traditional.
+ */
+const ANDROID_SHERPA_CODES = ["en-US", "fr-FR", "de-DE", "es-ES", "zh-CN", "ko-KR", "ru-RU"]
+
+const ANDROID_LANGUAGES: LocalLanguage[] = LOCAL_LANGUAGES.filter((l) => ANDROID_SHERPA_CODES.includes(l.code)).map(
+  (l) => ({...l, engine: "sherpa", needsDownload: true}),
+)
+
+/** The languages the picker offers on a host platform (`window.MentraOS.platform`). */
+export function languagesFor(platform: string | undefined): LocalLanguage[] {
+  return platform === "android" ? ANDROID_LANGUAGES : LOCAL_LANGUAGES
+}
+
+/** Stored language and hints that have no on-device model on this platform ("auto" is never listed). */
+export function unsupportedLanguages(platform: string | undefined, codes: string[]): string[] {
+  const offered = languagesFor(platform)
+  return codes.filter((code) => {
+    if (code === "auto") return false
+    const tag = toLocalLanguageTag(code)
+    return !offered.some((l) => l.code === tag)
+  })
+}
+
 /** Traditional-script markers: explicit Hant, or a Traditional-script region. */
 const TRADITIONAL_ZH_SUBTAGS: Record<string, true> = {hant: true, tw: true, hk: true, mo: true}
 
