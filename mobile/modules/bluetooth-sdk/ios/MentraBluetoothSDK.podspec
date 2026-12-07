@@ -55,6 +55,7 @@ Pod::Spec.new do |s|
 
   s.resource_bundles = {
     'BluetoothSDKPrivacy' => ['Source/PrivacyInfo.xcprivacy'],
+    'MentraBluetoothSDKFonts' => ['Source/Resources/MonlamTBslim-bitmap-1bit-16-24-32px.ttf'],
     # NIMO firmware the SGC installs when connected glasses report another version.
     'MentraNimoFirmware' => ['Resources/NimoFirmware/*.bin']
   }

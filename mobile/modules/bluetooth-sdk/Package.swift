@@ -30,7 +30,8 @@ let package = Package(
         "utils/TarBz2Extractor.swift",
       ],
       resources: [
-        .process("PrivacyInfo.xcprivacy")
+        .process("PrivacyInfo.xcprivacy"),
+        .copy("Resources/MonlamTBslim-bitmap-1bit-16-24-32px.ttf"),
       ]
     ),
     .target(

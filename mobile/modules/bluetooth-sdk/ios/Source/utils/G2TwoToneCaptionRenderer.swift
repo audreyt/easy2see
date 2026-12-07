@@ -116,6 +116,26 @@ enum G2TwoToneCaptionRenderer {
 
     private static let horizontalPadding: CGFloat = 4
 
+    private static let monlamTibetanFont: CTFont? = {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundleName = "MentraBluetoothSDKFonts"
+        guard let url = Bundle(for: G2.self).url(forResource: bundleName, withExtension: "bundle")
+            ?? Bundle.main.url(forResource: bundleName, withExtension: "bundle"),
+            let bundle = Bundle(url: url)
+        else { return nil }
+        #endif
+        guard let url = bundle.url(forResource: "MonlamTBslim-bitmap-1bit-16-24-32px", withExtension: "ttf"),
+              let descriptor = (CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor])?.first
+        else { return nil }
+
+        // At 24 px even ordinary stacked syllables exceed the 30 px row budget.
+        // Use the 16 px strike to keep three Tibetan rows per 100 px tile band.
+        let font = CTFontCreateWithFontDescriptor(descriptor, 16, nil)
+        return fontSupportsTibetan(font) ? font : nil
+    }()
+
     /// True if `text` contains any Tibetan Unicode scalar (`U+0F00..U+0FFF`).
     static func containsTibetan(_ text: String) -> Bool {
         text.unicodeScalars.contains { $0.value >= 0x0F00 && $0.value <= 0x0FFF }
@@ -130,9 +150,11 @@ enum G2TwoToneCaptionRenderer {
             && glyphs.allSatisfy { $0 != 0 }
     }
 
-    /// Resolve a crisp Tibetan font (`Kailasa-Bold`, built-in in iOS `/System/Library/Fonts/Core/Kailasa.ttc`
-    /// and macOS) verified to contain real Tibetan glyphs, with guaranteed `CTFontCreateForString` fallback.
+    /// Prefer the bundled bitmap font, with the system Tibetan cascade if it cannot be loaded.
     static func resolveTibetanFont(size: CGFloat) -> CTFont {
+        if let monlamTibetanFont {
+            return monlamTibetanFont
+        }
         let clampedSize = min(22, max(12, size))
         let candidates = [
             "Kailasa-Bold",
@@ -164,7 +186,7 @@ enum G2TwoToneCaptionRenderer {
         return base
     }
 
-    /// Resolve the best band font for `text`: `Kailasa-Bold` (`<=22pt`) for Tibetan bands,
+    /// Resolve the best band font for `text`: Monlam for Tibetan bands,
     /// `PingFangTC-Semibold` for CJK/Latin bands.
     static func resolveFont(size: CGFloat, forText text: String) -> CTFont {
         containsTibetan(text) ? resolveTibetanFont(size: size) : resolveFont(size: size)
@@ -509,7 +531,7 @@ enum G2TwoToneCaptionRenderer {
 
         let ascent = CTFontGetAscent(font)
         let descent = CTFontGetDescent(font)
-        // Tibetan stacked conjuncts (`Kailasa-Bold @ <=22pt`) need ~29px ink height and 30px row
+        // Tibetan stacked conjuncts need up to 29px ink height and a 30px row
         // step -> 3 crisp rows inside each 100px tile band (6 full lines across 400x200).
         // PingFang TC's nominal ascent+descent (~1.32x fontSize) has ~6px empty headroom; using
         // ~1.16x fontSize (28px at 24pt) keeps 3 rows cleanly inside each 100px tile band.
@@ -700,10 +722,11 @@ enum G2TwoToneCaptionRenderer {
                     if !spokenVisible && spokenLen == nsLen { continue }
 
                     let lineFont = (input.layout == .splitBilingual && item.band == 0) ? secondaryFont : font
+                    let isTibetan = containsTibetan(item.line.text)
                     var lineAttrs: [NSAttributedString.Key: Any] = [
                         NSAttributedString.Key(kCTFontAttributeName as String): lineFont,
                     ]
-                    if !containsTibetan(item.line.text) {
+                    if !isTibetan {
                         lineAttrs[NSAttributedString.Key(kCTLigatureAttributeName as String)] = 0
                     }
                     let attr = NSMutableAttributedString(
@@ -742,7 +765,7 @@ enum G2TwoToneCaptionRenderer {
                         let splitY = floor(CGFloat(h) / 2)
                         clipTopTopDown = item.band == 0 ? 0 : splitY
                         clipHeight = item.band == 0 ? splitY : (CGFloat(h) - splitY)
-                    } else if containsTibetan(item.line.text) && h > tileHeight {
+                    } else if isTibetan && h > tileHeight {
                         if item.band == 0 {
                             clipTopTopDown = 0
                             clipHeight = CGFloat(tileHeight - 1) // y = 0..<99 (keep y=99..100 spotless)
@@ -762,6 +785,10 @@ enum G2TwoToneCaptionRenderer {
                     )
                     ctx.saveGState()
                     ctx.clip(to: bandRectCG)
+                    // Core Text uses Monlam's embedded strike with antialiasing disabled.
+                    if isTibetan && lineFont === monlamTibetanFont {
+                        ctx.setShouldAntialias(false)
+                    }
                     let cgBaselineY = CGFloat(h) - item.baselineY
                     ctx.textPosition = CGPoint(x: horizontalPadding, y: cgBaselineY)
                     CTLineDraw(ctLine, ctx)

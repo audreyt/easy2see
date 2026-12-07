@@ -435,7 +435,7 @@ final class G2TwoToneCaptionRendererTests: XCTestCase {
         XCTAssertTrue(g2.testPageCreated, "Split bilingual update must never trigger page rebuild")
     }
 
-    func testTibetanKailasaFontSelectionBandFitAndZeroSeamCrossing() {
+    func testTibetanMonlamFontSelectionBandFitAndZeroSeamCrossing() {
         let boLong = "སྐུ་ཁམས་བཟང་། ང་ནི་བསྟན་འཛིན་དབྱངས་ཅན་མཚོ་ཡིན། འདི་ནི་བོད་མིའི་མིང་ཞིག་རེད། ཡིན་ནའང་ང་ནི་ཐའེ་ཝན་ནས་ཡིན། སྒྱུ་རྩལ་ཚན་རིག་དངོས་མང་འགྲེམས་སྟོན་ཁང་ལ་ཐུགས་རྗེ་ཆེ་ཞུ།"
         let zhLong = "大家好，我是測試讀者。這是一個藏文名字，但我來自臺灣，謝謝藝術科學博物館讓我用華語分享想法。"
 
@@ -444,8 +444,8 @@ final class G2TwoToneCaptionRendererTests: XCTestCase {
 
         let boFont = G2TwoToneCaptionRenderer.resolveFont(size: 24, forText: boLong)
         let boFontName = CTFontCopyPostScriptName(boFont) as String
-        XCTAssertTrue(boFontName.localizedCaseInsensitiveContains("Kailasa"), "Expected Kailasa font for Tibetan, got \(boFontName)")
-        XCTAssertLessThanOrEqual(CTFontGetSize(boFont), 22)
+        XCTAssertEqual(boFontName, "MonlamTBslim-Bitmap")
+        XCTAssertEqual(CTFontGetSize(boFont), 16)
 
         // Direction 1: zh-TW (dim top) -> Tibetan (bright bottom)
         let zhToBo = G2TwoToneCaptionRenderer.render(
@@ -498,6 +498,17 @@ final class G2TwoToneCaptionRendererTests: XCTestCase {
         XCTAssertEqual(boToZh.nibbles[(101 * 400) ..< (102 * 400)].max(), 0, "y=101 must stay black")
         XCTAssertEqual(boToZh.nibbles[0 ..< (97 * 400)].max(), 7)
         XCTAssertEqual(boToZh.nibbles[(102 * 400) ..< (200 * 400)].max(), 15)
+    }
+
+    func testTibetanCaptionDrawsTheEmbeddedOneBitStrikeAtBothBrightnesses() {
+        let text = "ཀ"
+        let cases: [(spokenChars: Int, brightness: UInt8)] = [(0, 7), (1, 15)]
+        for (spokenChars, brightness) in cases {
+            let rendered = G2TwoToneCaptionRenderer.render(.init(current: text, spokenChars: spokenChars))
+            XCTAssertEqual(Set(rendered.nibbles), Set([0, brightness]))
+            // The supplied 16 px Monlam strike for U+0F40 contains 63 set pixels.
+            XCTAssertEqual(rendered.nibbles.filter { $0 == brightness }.count, 63)
+        }
     }
 
     func testExportVisualPNGPreviewsWhenRequested() throws {
