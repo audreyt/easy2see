@@ -317,6 +317,7 @@ function withAndroidManifestModifications(config: any) {
   return withAndroidManifest(config, (config) => {
     const manifest: any = config.modResults.manifest
     const pkg = getAndroidPackageName(config)
+    const isEasy2See = process.env.EASY2SEE === "1"
 
     // Remove permissions that Google Play doesn't allow for our use case
     // We only SAVE photos from glasses - we don't need to READ the user's photo library
@@ -328,6 +329,14 @@ function withAndroidManifestModifications(config: any) {
       "android.permission.READ_MEDIA_VIDEO",
       "android.permission.WRITE_MEDIA_VIDEO", // Not needed - MediaStore API works without it on API 29+
       "android.permission.ACCESS_MEDIA_LOCATION", // Not needed - we save photos, don't read EXIF from user's library
+      ...(isEasy2See
+        ? [
+            "android.permission.QUERY_ALL_PACKAGES",
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            "android.permission.SYSTEM_ALERT_WINDOW",
+            "android.permission.NFC",
+          ]
+        : []),
     ]
 
     // Ensure tools namespace is available for manifest merger directives
@@ -448,6 +457,21 @@ function withAndroidManifestModifications(config: any) {
     // Add networkSecurityConfig and enableOnBackInvokedCallback to application tag
     const app = manifest.application?.[0]
     if (app) {
+      if (isEasy2See) {
+        // ForegroundService reads its merged manifest type mask at runtime. Its
+        // existing connectedDevice bootstrap needs no dataSync permission.
+        app.service ??= []
+        const serviceName = "com.mentra.bluetoothsdk.services.ForegroundService"
+        let service = app.service.find((entry: any) => entry.$["android:name"] === serviceName)
+        if (!service) {
+          service = {$: {"android:name": serviceName}}
+          app.service.push(service)
+        }
+        service.$["android:foregroundServiceType"] = "connectedDevice|location|mediaPlayback|microphone"
+        const replacements = new Set((service.$["tools:replace"] ?? "").split(",").filter(Boolean))
+        replacements.add("android:foregroundServiceType")
+        service.$["tools:replace"] = [...replacements].join(",")
+      }
       if (!app.$["android:networkSecurityConfig"]) {
         app.$["android:networkSecurityConfig"] = "@xml/network_security_config"
       }
@@ -521,6 +545,30 @@ function withAndroidManifestModifications(config: any) {
             },
           })
         }
+      }
+    }
+
+    if (isEasy2See) {
+      // Notification app lists and labels only need user-facing launcher apps.
+      manifest.queries ??= []
+      const hasLauncherQuery = manifest.queries.some((query: any) =>
+        query.intent?.some(
+          (intent: any) =>
+            intent.action?.some((action: any) => action.$["android:name"] === "android.intent.action.MAIN") &&
+            intent.category?.some(
+              (category: any) => category.$["android:name"] === "android.intent.category.LAUNCHER",
+            ),
+        ),
+      )
+      if (!hasLauncherQuery) {
+        manifest.queries.push({
+          intent: [
+            {
+              action: [{$: {"android:name": "android.intent.action.MAIN"}}],
+              category: [{$: {"android:name": "android.intent.category.LAUNCHER"}}],
+            },
+          ],
+        })
       }
     }
 
