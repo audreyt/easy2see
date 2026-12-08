@@ -13,7 +13,7 @@ import {TextWrapper} from "../wrapper/TextWrapper"
 import type {DisplayProfile} from "../profiles/types"
 import type {DiffableElement} from "./differ"
 import type {SceneBox, SceneDisplayCapabilities, SceneElementInput, SceneRichTextStyle, SceneTextStyle} from "./types"
-import {processText, sourceLines} from "./text"
+import {lineWidth, processText, sourceLines} from "./text"
 import type {SceneTextLayout} from "./types"
 import {elementContentHash} from "./types"
 import {sceneBudget} from "./budget"
@@ -298,8 +298,12 @@ export function processScene(
       continue
     }
     const maxLines = lineHeight ? Math.max(1, Math.floor(clamped.h / lineHeight)) : profile.maxLines
+    // Wrap inside the native container's padding, exactly as sourceLines()
+    // does for the layout feedback below; a line that fills the full box
+    // width is wrapped again by the firmware, stranding its last glyph.
+    const maxWidthPx = lineWidth(clamped.w, profile)
     const result = wrapper.wrap(el.text ?? "", {
-      maxWidthPx: clamped.w,
+      maxWidthPx,
       maxLines,
       ...(style.breakMode ? {breakMode: style.breakMode} : {}),
     })
@@ -310,12 +314,12 @@ export function processScene(
         // Trim the last line until it fits WITH the ellipsis appended —
         // otherwise the extra glyph can overflow the clamped box width.
         let last = lines[lines.length - 1]
-        while (last.length > 0 && !measurer.fitsInWidth(`${last}…`, clamped.w)) {
+        while (last.length > 0 && !measurer.fitsInWidth(`${last}…`, maxWidthPx)) {
           last = last.slice(0, -1)
         }
         // A box narrower than the ellipsis glyph itself gets an empty line —
         // never emit a line wider than the clamped box.
-        const ellipsized = last.length > 0 || measurer.fitsInWidth("…", clamped.w) ? `${last}…` : ""
+        const ellipsized = last.length > 0 || measurer.fitsInWidth("…", maxWidthPx) ? `${last}…` : ""
         lines = [...lines.slice(0, -1), ellipsized]
       }
     }

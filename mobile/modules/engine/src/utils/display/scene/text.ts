@@ -5,7 +5,7 @@ import {TextWrapper} from "../wrapper/TextWrapper"
 import type {SceneBox, SceneTextLayout, SceneTextLine, SceneTextStyle} from "./types"
 
 /** The width a line may occupy in a box of this width: the native text container pads both sides. */
-function lineWidth(width: number, profile: DisplayProfile): number {
+export function lineWidth(width: number, profile: DisplayProfile): number {
   return Math.max(0, width - 2 * (profile.textPaddingPx ?? 0))
 }
 

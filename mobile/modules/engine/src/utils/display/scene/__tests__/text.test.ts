@@ -99,6 +99,36 @@ describe("render text selection", () => {
     expect(new TextMeasurer(G2_PROFILE).measureText("字。，、")).toBe(80)
     expect(new TextMeasurer(G1_PROFILE).measureText("字")).toBe(18)
   })
+  test("word wrapping never inserts a space the source did not have", () => {
+    const box490 = {x: 0, y: 0, w: 490, h: 288}
+    for (const breakMode of ["word", "strict-word"] as const) {
+      // Unspaced Chinese fills the padded G2 line: 24 characters, not 19 spaced ones.
+      const {text} = processText("字".repeat(60), box490, {breakMode}, G2_PROFILE)
+      expect(text.split("\n")).toEqual(["字".repeat(24), "字".repeat(24), "字".repeat(12)])
+      // Mixed scripts keep the source's own spacing, including real spaces.
+      expect(processText("中文abc def 日本語です 한국어 문장", box490, {breakMode}, G2_PROFILE).text).toBe(
+        "中文abc def 日本語です 한국어 문장",
+      )
+      const wrapper = new TextWrapper(new TextMeasurer(G1_PROFILE))
+      expect(wrapper.wrap("你好，世界。Hello world", {maxWidthPx: 576, breakMode}).lines).toEqual([
+        "你好，世界。Hello world",
+      ])
+    }
+  })
+  test("a positioned G2 text box without line options also wraps inside the container padding", () => {
+    const measurer = new TextMeasurer(G2_PROFILE)
+    const scene = processScene(
+      [{type: "text", id: "t", box: {x: 0, y: 0, w: 490, h: 288}, text: "字".repeat(60), style: {breakMode: "word"}}],
+      {...caps, width: 576, height: 288},
+      G2_PROFILE,
+      true,
+    )
+    const lines = scene.elements[0].text!.split("\n")
+    expect(lines).toEqual(["字".repeat(24), "字".repeat(24), "字".repeat(12)])
+    expect(Math.max(...lines.map((line) => measurer.measureText(line)))).toBe(480)
+    // The layout feedback describes exactly the lines that are sent.
+    expect(scene.textLayout?.t.lines.map((line) => line.text)).toEqual(lines)
+  })
   test("the physical box remains the hard limit", () => {
     const result = processText("one\ntwo\nthree", {...box, h: 40}, {maxLines: 5, textWindow: "end"}, NIMO_PROFILE)
     expect(result.text).toBe("two\nthree")
