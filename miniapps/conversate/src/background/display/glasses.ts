@@ -11,18 +11,30 @@
  *   - double_tap     : ends the session (handled by the controller, which
  *                      subscribes onTouch and calls display gestures here).
  *
- * Rendering is replace-the-frame via session.display.render; text is
- * pre-wrapped here because the lens is monospace-ish and the host clips.
+ * Rendering is replace-the-frame via session.display.render, and every
+ * element is a plain `text` element so the G2 draws it in its FIRMWARE font
+ * (no phone-side rasterizing, no bitmap tiles). The host wraps and fits text
+ * with the calibrated G2 metrics (40px rows, 4px container padding, CJK 20px),
+ * so this file only places boxes on that 40px row grid and passes
+ * `maxLines`; it does not pre-wrap. The one exception is Tibetan: the G2
+ * firmware has no Tibetan glyphs, so the host driver reroutes any text
+ * element containing U+0F00–0FFF to its bitmap renderer. That fallback lives
+ * host-side on purpose; nothing here needs to change for it.
+ *
+ * Element ids and boxes are fixed for a given live-line setting: a changed
+ * id set or box forces a G2 page rebuild (flicker), while a text-only change
+ * updates the firmware container in place. Unused slots carry "" while
+ * anything is on screen; a frame with nothing to show is render([]).
  */
 
 import type {Cue, TranscriptFinal} from "../../shared/types"
 
 export interface GlassesRenderElement {
   type: "text"
-  id?: string
+  id: string
   box: {x: number; y: number; w: number; h: number}
   text: string
-  style?: {overflow?: "clip" | "ellipsis"; breakMode?: "word" | "character"}
+  style: {maxLines: number; overflow?: "clip" | "ellipsis"; breakMode?: "word" | "character"}
 }
 
 export type GlassesRender = (elements: GlassesRenderElement[]) => void
@@ -47,68 +59,9 @@ const KIND_LABEL: Record<Cue["kind"], string> = {
   suggestion: "SUGGESTION",
 }
 
-/** CJK glyphs are ~2x a Latin cell on the lens. */
-function cellWidth(ch: string): number {
-  return /[㐀-鿿豈-﫿぀-ヿ가-힯　-〿＀-￯]/.test(ch) ? 2 : 1
-}
-
-/** Wrap text to `cells` display cells; returns at most `maxLines` lines. */
-export function wrapLensText(text: string, cells: number, maxLines: number): string[] {
-  const words = text.split(/\s+/).filter((w) => w.length > 0)
-  const lines: string[] = []
-  let cur = ""
-  let curW = 0
-  const pushWord = (w: string) => {
-    const wW = [...w].reduce((a, c) => a + cellWidth(c), 0)
-    const gap = cur ? 1 : 0
-    if (curW + gap + wW <= cells) {
-      cur = cur ? cur + " " + w : w
-      curW += gap + wW
-      return true
-    }
-    return false
-  }
-  let dropped = false
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]
-    if (pushWord(word)) continue
-    if (cur) {
-      lines.push(cur)
-      cur = ""
-      curW = 0
-      if (lines.length >= maxLines) {
-        dropped = true
-        break
-      }
-    }
-    // Word longer than a line: hard-split by cells (CJK or URLs).
-    let rest = word
-    while ([...rest].reduce((a, c) => a + cellWidth(c), 0) > cells && lines.length < maxLines) {
-      let take = 0
-      let w = 0
-      for (const ch of rest) {
-        if (w + cellWidth(ch) > cells) break
-        w += cellWidth(ch)
-        take += ch.length
-      }
-      lines.push(rest.slice(0, take))
-      rest = rest.slice(take)
-    }
-    if (lines.length >= maxLines) {
-      dropped = true
-      break
-    }
-    cur = rest
-    curW = [...rest].reduce((a, c) => a + cellWidth(c), 0)
-  }
-  if (lines.length < maxLines && cur) lines.push(cur)
-  // Ellipsize the last line when content was dropped.
-  if (dropped && lines.length > 0) {
-    const last = lines[lines.length - 1]
-    lines[lines.length - 1] = last.length > 1 ? last.slice(0, -1) + "…" : last + "…"
-  }
-  return lines
-}
+/** One G2 firmware text row: the host fits floor(h / 40) lines in a box. */
+export const LENS_ROW_PX = 40
+const MARGIN_X = 8
 
 export class GlassesDisplay {
   private readonly width: number
@@ -141,14 +94,14 @@ export class GlassesDisplay {
     this.cueDurationMs = options.cueDurationMs ?? 8_000
   }
 
-  /** Approximate monospace cells per line on the lens (~8px cell at 576px). */
-  private get cellsPerLine(): number {
-    return Math.floor(this.width / 8.5)
+  /** Whole firmware rows on the lens (7 on the G2's 288px). */
+  private get rows(): number {
+    return Math.max(1, Math.floor(this.height / LENS_ROW_PX))
   }
 
+  /** Rows left for the cue body: header and language note take one each, the live line one. */
   private get bodyLines(): number {
-    // Title takes one line; live line takes one; ~5 lines total on 288px.
-    return this.liveLine ? 3 : 4
+    return Math.max(1, this.rows - 2 - (this.liveLine ? 1 : 0))
   }
 
   /** A new cue arrived from the LLM. */
@@ -231,53 +184,51 @@ export class GlassesDisplay {
     }
   }
 
+  private slot(id: string, row: number, rows: number, text: string, style: GlassesRenderElement["style"]) {
+    return {
+      type: "text" as const,
+      id,
+      box: {x: MARGIN_X, y: row * LENS_ROW_PX, w: this.width - 2 * MARGIN_X, h: rows * LENS_ROW_PX},
+      text,
+      style,
+    }
+  }
+
   private renderFrame(): void {
-    const els: GlassesRenderElement[] = []
-    const cells = this.cellsPerLine
+    let header = ""
+    let body = ""
+    let note = ""
 
     if (this.cueVisible && this.cues.length > 0) {
       const idx = this.pageIndex < 0 ? this.cues.length - 1 : this.pageIndex
       const cue = this.cues[idx]
-      const header =
+      // The language note shows on its own row, so the header needs no marker
+      // glyph (a symbol like ⓘ may be missing from the firmware font).
+      header =
         `${KIND_LABEL[cue.kind]} · ${cue.title}` +
-        (this.pinned && this.cues.length > 1 ? `  (${idx + 1}/${this.cues.length})` : "") +
-        (cue.languageNote ? "  ⓘ" : "")
-      const titleLines = wrapLensText(header, cells, 1)
-      const bodyLines = wrapLensText(cue.body, cells, this.bodyLines)
-      const text = [...titleLines, ...bodyLines]
-      els.push({
-        type: "text",
-        id: "conversate-cue",
-        box: {x: 8, y: 8, w: this.width - 16, h: this.height - (this.liveLine ? 48 : 16)},
-        text: text.join("\n"),
-        style: {overflow: "ellipsis", breakMode: "word"},
-      })
-      if (cue.languageNote) {
-        els.push({
-          type: "text",
-          id: "conversate-cue-lang",
-          box: {x: 8, y: this.height - (this.liveLine ? 72 : 40), w: this.width - 16, h: 24},
-          text: wrapLensText(cue.languageNote, cells, 1).join(""),
-          style: {overflow: "ellipsis"},
-        })
-      }
+        (this.pinned && this.cues.length > 1 ? `  (${idx + 1}/${this.cues.length})` : "")
+      body = cue.body
+      note = cue.languageNote ?? ""
     } else if (this.pendingCount > 0) {
-      els.push({
-        type: "text",
-        id: "conversate-pending",
-        box: {x: 8, y: 8, w: this.width - 16, h: 40},
-        text: `● ${this.pendingCount} new cue${this.pendingCount > 1 ? "s" : ""}`,
-      })
+      header = `● ${this.pendingCount} new cue${this.pendingCount > 1 ? "s" : ""}`
     }
 
-    if (this.liveLine && this.liveText) {
-      els.push({
-        type: "text",
-        id: "conversate-live",
-        box: {x: 8, y: this.height - 32, w: this.width - 16, h: 28},
-        text: wrapLensText(this.liveText, cells, 1).join(""),
-        style: {overflow: "ellipsis"},
-      })
+    // Nothing to show: hand the lens back exactly as clear() does.
+    if (!header && !body && !note && !(this.liveLine && this.liveText)) {
+      this.render([])
+      return
+    }
+
+    const bodyLines = this.bodyLines
+    const els: GlassesRenderElement[] = [
+      this.slot("conversate-header", 0, 1, header, {maxLines: 1, overflow: "ellipsis"}),
+      this.slot("conversate-body", 1, bodyLines, body, {maxLines: bodyLines, overflow: "ellipsis", breakMode: "word"}),
+      this.slot("conversate-note", 1 + bodyLines, 1, note, {maxLines: 1, overflow: "ellipsis"}),
+    ]
+    if (this.liveLine) {
+      els.push(
+        this.slot("conversate-live", this.rows - 1, 1, this.liveText, {maxLines: 1, overflow: "ellipsis"}),
+      )
     }
 
     this.render(els)

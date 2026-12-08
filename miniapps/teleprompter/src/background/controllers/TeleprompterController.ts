@@ -879,6 +879,13 @@ export class TeleprompterController {
     const width = Math.round((d?.width ?? d?.resolution?.width ?? 576) * ([0.7, 0.85, 1][this.settings.lineWidth] ?? 1))
     const height = d?.height ?? d?.resolution?.height ?? 288
     // Footer placement is app composition; the host owns font size and fitting.
+    // Both elements are plain `text`, so the G2 draws script and timecode in
+    // its firmware font (this is the teleprompter's only glasses render path;
+    // stop/no-display paths skip rendering). Never use `rich_text` here: that
+    // rasterizes on the phone into bitmap tiles. Tibetan is the exception the
+    // host handles by itself: the G2 firmware has no Tibetan glyphs, so the
+    // driver reroutes a text element containing U+0F00–0FFF to its bitmap
+    // renderer.
     const footerHeight = this.settings.showTimecode ? Math.floor(height / 4) : 0
     const elements: RenderElement[] = [
       {
