@@ -129,7 +129,16 @@ internal class GeminiLiveSession(
         if (!owns(webSocket, gen)) return@dispatch
         log("GeminiLive: WS closing code=$code reason=${sanitize(reason)}")
         webSocket.close(code, null)
-        if (code in REJECTED_CLOSE) reject("close=$code") else failure(webSocket)
+        // 1007/1008 before setupComplete on a fresh active socket means the server refused the key,
+        // model, or setup payload. Once ready, 1008 is normal (e.g. 2-minute inactivity timeout);
+        // clear any stale resume handle and reconnect cleanly instead of stopping translation.
+        val isFreshActivePreSetup = webSocket === active && !ready && resumeHandle.isNullOrEmpty()
+        if (code in REJECTED_CLOSE && isFreshActivePreSetup) {
+          reject("close=$code")
+        } else {
+          if (code in REJECTED_CLOSE) resumeHandle = null
+          failure(webSocket)
+        }
       }
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = queue.dispatch {
         if (!owns(webSocket, gen)) return@dispatch
