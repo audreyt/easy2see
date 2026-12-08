@@ -126,7 +126,15 @@ internal class SherpaLocalSpeechInput(
       transcriber = next
       loadJob = scope.launch {
         log("AndroidLocalTranslate: loading Sherpa model ${modelDir.name} for ${direction.sourceTag} -> ${direction.targetTag}")
-        next.initialize()
+        try {
+          next.initialize()
+        } finally {
+          val stale = synchronized(lock) { generation != gen || transcriber !== next }
+          if (stale) {
+            log("AndroidLocalTranslate: releasing Sherpa model ${modelDir.name} stopped during load")
+            next.shutdown()
+          }
+        }
       }
     }
     return true
@@ -222,7 +230,6 @@ internal class AndroidLocalTranslationPipeline(
     val direction = LocalTranslationDirection.forTarget(targetWireTag) ?: return false
     if (!speech.hasModel(direction)) {
       log("AndroidLocalTranslate: missing Sherpa model ${direction.sttModelCode} for target=$targetWireTag secondary=$secondaryFallback")
-      if (!secondaryFallback) onUnavailable?.invoke("local-stt-model-missing")
       return false
     }
 
@@ -243,7 +250,6 @@ internal class AndroidLocalTranslationPipeline(
     })
     if (!speechStarted) {
       shutdown()
-      if (!secondaryFallback) onUnavailable?.invoke("local-stt-model-missing")
       return false
     }
 

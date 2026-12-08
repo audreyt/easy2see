@@ -128,7 +128,7 @@ internal class AndroidTranslationSession(
     val sessionGeneration = generation
     if (verdict.reason == "android-local" && target != null) {
       if (!startLocalPipeline(target, secondaryFallback = false, sessionGeneration = sessionGeneration)) {
-        onUnavailable("android-local-translation-unavailable")
+        onUnavailable(localFailureReason(target, "android-local-translation-unavailable"))
       }
       return
     }
@@ -160,7 +160,7 @@ internal class AndroidTranslationSession(
           if (localRunning) {
             log("LocalTranslation: Gemini rejected; continuing with Android local AI for target=$target")
           } else {
-            onUnavailable("gemini-unavailable")
+            onUnavailable(localFailureReason(target, "gemini-unavailable"))
           }
         }
       }
@@ -178,9 +178,15 @@ internal class AndroidTranslationSession(
     ) {
       log("LocalTranslation: Gemini configure failed; using Android local AI for target=$target")
     } else {
-      onUnavailable("gemini-unavailable")
+      onUnavailable(
+        if (supportsLocalFallback && target != null) localFailureReason(target, "gemini-unavailable")
+        else "gemini-unavailable",
+      )
     }
   }
+
+  private fun localFailureReason(target: String, fallbackReason: String): String =
+    localOrNull()?.probe(target)?.takeIf { !it.available }?.reason ?: fallbackReason
 
   private fun startLocalPipeline(
     target: String,

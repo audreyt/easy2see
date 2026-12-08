@@ -231,6 +231,34 @@ class AndroidTranslationSessionTest {
     hybrid.close()
   }
 
+  @Test fun `Gemini reject with missing local Sherpa model emits local-stt-model-missing exactly once`() {
+    val missingSpeech = object : LocalSpeechInput {
+      override fun hasModel(direction: LocalTranslationDirection) = false
+      override fun start(direction: LocalTranslationDirection, listener: LocalSpeechInput.Listener) = false
+      override fun acceptAudio(pcm: ByteArray) {}
+      override fun stop() {}
+      override fun close() {}
+    }
+    val noopTranslator = object : LocalTextTranslator {
+      override val name = "noop"
+      override suspend fun prepare(direction: LocalTranslationDirection) = true
+      override suspend fun translate(text: String, direction: LocalTranslationDirection) = null
+      override fun close() {}
+    }
+    val realLocal = AndroidLocalTranslationPipeline(missingSpeech, noopTranslator)
+    val hybrid = AndroidTranslationSession(store, { fake }, events::add, unavailable::add, { realLocal })
+
+    store.setKey("synthetic-key")
+    hybrid.setTranslation(true, listOf(mapOf("source" to "*", "target" to "en")), "auto")
+    // Permanent Gemini refusal when zh Sherpa model isn't downloaded yet must emit a single
+    // local-stt-model-missing reason (never doubled or overwritten by gemini-unavailable) so
+    // LocalMiniappRuntime downloads the model and recovers via onLocalModelReady().
+    fake.onUnavailable?.invoke()
+    assertThat(unavailable).containsExactly("local-stt-model-missing")
+    assertThat(hybrid.needsMicrophone).isFalse()
+    hybrid.close()
+  }
+
   private class FakeClient : TranslationSessionClient {
     override var onEvent: ((Map<String, Any>) -> Unit)? = null
     override var onUnavailable: (() -> Unit)? = null
