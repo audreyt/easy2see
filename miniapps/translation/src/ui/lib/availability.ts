@@ -1,0 +1,28 @@
+/**
+ * Plain-language text for the host's translation-unavailable reasons. Without
+ * it the app shows nothing at all: no microphone, no text, no hint why.
+ */
+export interface AvailabilityNotice {
+  message: string
+  /** True when the fix is in this app's Settings (engine or Gemini key). */
+  openSettings: boolean
+}
+
+export function availabilityNotice(reason: string | null | undefined): AvailabilityNotice | null {
+  if (!reason) return null
+  switch (reason) {
+    case "gemini-no-key":
+    case "cloud-speech-disabled":
+      return {message: "Translation needs your Gemini API key. Add it in Settings.", openSettings: true}
+    case "android-local-translation-unavailable":
+      return {message: "On-Device translation is available on iPhone only. Choose Gemini Live in Settings.", openSettings: true}
+    case "gemini-offline":
+      return {message: "Gemini Live needs an internet connection.", openSettings: false}
+    case "gemini-unavailable":
+      return {message: "Gemini Live could not start. Check your connection and API key.", openSettings: true}
+    case "translation-engine-in-use":
+      return {message: "Another app is using a different translation engine.", openSettings: false}
+    default:
+      return {message: `Translation is unavailable (${reason}).`, openSettings: false}
+  }
+}

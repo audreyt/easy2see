@@ -9,6 +9,7 @@ import {useDeveloperMode} from "./hooks/useDeveloperMode"
 import {useGeminiKeyStatus} from "./hooks/useGeminiKeyStatus"
 import {useSettings} from "./hooks/useSettings"
 import {useTranslations} from "./hooks/useTranslations"
+import {availabilityNotice} from "./lib/availability"
 
 /**
  * App — the WebView root for the local translation miniapp.
@@ -53,6 +54,7 @@ export function App() {
     reconnect,
     displayPreview,
     cloudStatus,
+    unavailableReason,
   } = useTranslations()
 
   const handleSaveTargetLanguage = async (targetLanguage: string) => {
@@ -72,6 +74,9 @@ export function App() {
     isTibetanMode &&
     geminiKeyStatus !== null &&
     !geminiKeyStatus.configured
+  // The host's own reason wins over the Tibetan hint; both point at Settings.
+  const availability = availabilityNotice(unavailableReason)
+  const showAvailabilityBanner = !showTargetLanguageSelector && activeTab === "translation" && availability !== null
 
   return (
     <div
@@ -100,7 +105,25 @@ export function App() {
         />
 
         {/* Calm inline banner when Tibetan requires a Gemini API key */}
-        {showTibetanKeyBanner && (
+        {showAvailabilityBanner && availability && (
+          <div
+            role="alert"
+            className="w-full px-3.5 py-2 bg-amber-50 dark:bg-amber-950/90 border-b border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-amber-900 dark:text-amber-100 font-['Red_Hat_Display'] leading-snug">
+              {availability.message}
+            </span>
+            {availability.openSettings && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("settings")}
+                className="px-2.5 py-1 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold font-['Red_Hat_Display'] flex-shrink-0 transition-colors">
+                Open Settings
+              </button>
+            )}
+          </div>
+        )}
+
+        {!showAvailabilityBanner && showTibetanKeyBanner && (
           <div className="w-full px-3.5 py-2 bg-amber-50 dark:bg-amber-950/90 border-b border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-amber-900 dark:text-amber-100 font-['Red_Hat_Display'] leading-snug">
               Tibetan requires Gemini cloud processing. Add your API key and select a cloud engine in Settings.

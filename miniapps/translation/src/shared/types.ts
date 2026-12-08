@@ -93,4 +93,10 @@ export interface TranslationsSnapshot {
   translations: TranslationEntry[]
   displayPreview: DisplayPreview | null
   cloudStatus: CloudClientStatus
+  availability?: TranslationAvailability
+}
+
+/** Host reason translation cannot run (e.g. no Gemini key), or null while it can. */
+export interface TranslationAvailability {
+  unavailableReason: string | null
 }

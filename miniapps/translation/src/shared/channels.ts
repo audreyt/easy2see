@@ -19,6 +19,7 @@ import type {
   DisplayPreview,
   LiveTranslation,
   RecordingNotice,
+  TranslationAvailability,
   TranslationEntry,
 } from "./types"
 
@@ -39,6 +40,8 @@ export interface Channels {
   "translation:cloud-status": CloudClientStatus
   /** Recording lifecycle notice (recording / saved / error). */
   "translation:recording": RecordingNotice
+  /** Why translation cannot run (no key, engine unavailable), or null once it can. */
+  "translation:availability": TranslationAvailability
 
   // ── UI → background ────────────────────────────────────────────────────
 

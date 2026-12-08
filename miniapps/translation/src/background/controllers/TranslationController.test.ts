@@ -645,3 +645,57 @@ describe("TranslationController session recording", () => {
     expect(exportRequests).toHaveLength(0)
   })
 })
+
+describe("TranslationController host unavailability", () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const availability = (uiSends: Array<{channel: string; payload: Record<string, unknown>}>) =>
+    uiSends.filter((s) => s.channel === "translation:availability").map((s) => s.payload.unavailableReason)
+
+  test("Android's missing on-device translator moves the default engine to Gemini Live", async () => {
+    const {controller, feed, subscribeOptions, session, uiSends} = makeDisplayController()
+    await controller.start()
+    expect(subscribeOptions.at(-1)).toEqual({processing: "localOnly", engine: "local"})
+
+    feed({text: "", isFinal: false, unavailable: true, unavailableReason: "android-local-translation-unavailable"})
+    await flush()
+
+    expect(subscribeOptions.at(-1)).toEqual({processing: "preferLocal", engine: "auto"})
+    expect(await session.storage.get("translationEngine")).toBe("auto")
+    expect(uiSends.some((s) => s.channel === "translation:settings-update" && s.payload.translationEngine === "auto")).toBe(true)
+    // The notice is not speech: no entry, no banner for a reason the app fixed itself.
+    expect(uiSends.some((s) => s.channel === "translation:live-translation")).toBe(false)
+    expect(availability(uiSends)).toEqual([])
+    controller.stop()
+  })
+
+  test("a missing Gemini key reaches the UI, survives a reopen, and clears on the first translation", async () => {
+    const {controller, feed, uiSends, session} = makeDisplayController({stored: {translationEngine: "auto"}})
+    await controller.start()
+
+    feed({text: "", isFinal: false, unavailable: true, unavailableReason: "cloud-speech-disabled"})
+    expect(availability(uiSends)).toEqual(["cloud-speech-disabled"])
+    expect(uiSends.some((s) => s.channel === "translation:live-translation")).toBe(false)
+
+    ;(controller as unknown as {sendSnapshot: () => void}).sendSnapshot()
+    const snapshot = uiSends.filter((s) => s.channel === "translation:snapshot").at(-1)
+    expect(snapshot?.payload.availability).toEqual({unavailableReason: "cloud-speech-disabled"})
+
+    feed({text: "Hello", originalText: "Hallo", sourceLanguage: "de", targetLanguage: "en", isFinal: true, utteranceId: "u1"})
+    expect(availability(uiSends)).toEqual(["cloud-speech-disabled", null])
+    expect(await session.storage.get("translationEngine")).toBe("auto")
+    controller.stop()
+  })
+
+  test("other on-device reasons keep the engine the person chose", async () => {
+    const {controller, feed, subscribeOptions, session, uiSends} = makeDisplayController()
+    await controller.start()
+
+    feed({text: "", isFinal: false, unavailable: true, unavailableReason: "unsupported-language-pair"})
+    await flush()
+
+    expect(subscribeOptions.at(-1)).toEqual({processing: "localOnly", engine: "local"})
+    expect(await session.storage.get("translationEngine")).toBeNull()
+    expect(availability(uiSends)).toEqual(["unsupported-language-pair"])
+    controller.stop()
+  })
+})
