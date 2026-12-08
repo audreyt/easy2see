@@ -47,8 +47,10 @@ class GeminiClientTest {
       client.injectServerMessageForTesting(JSONObject("""{"setupComplete":{}}"""))
       val pcm = ByteArray(3217) { (it % 251).toByte() }
       client.acceptAudio(pcm.copyOfRange(0, 3199))
+      client.isActive
       assertThat(socket.sent).isEmpty()
       client.acceptAudio(pcm.copyOfRange(3199, pcm.size))
+      client.isActive
       assertThat(socket.sent).hasSize(1)
       client.flushPendingAudio()
       assertThat(socket.sent).hasSize(3)
@@ -91,6 +93,7 @@ class GeminiClientTest {
       assertThat(client.isWebSocketReady).isTrue()
       assertThat(old.canceled).isTrue()
       client.acceptAudio(ByteArray(3200))
+      client.isActive
       assertThat(standby.sent).hasSize(2)
     }
   }
@@ -199,6 +202,40 @@ class GeminiClientTest {
     }
   }
 
+  @Test fun `acceptAudio never throws on an interrupted thread or after close and isolates caller buffer`() {
+    val transport = GeminiTestTransport()
+    val client = GeminiLiveTranslateClient(transport = transport.transport)
+    client.configure(TranslationEngineMode.AUTO, pairs, "key")
+    val socket = transport.sockets.single()
+    client.injectServerMessageForTesting(JSONObject("""{"setupComplete":{}}"""))
+
+    val original = ByteArray(3200) { (it % 251).toByte() }
+    val callerBuffer = original.copyOf()
+    val threadError = arrayOfNulls<Throwable>(1)
+    val audioThread = Thread {
+      try {
+        Thread.currentThread().interrupt()
+        client.acceptAudio(callerBuffer)
+        // Mutate immediately after acceptAudio returns to verify defensive copying.
+        callerBuffer.fill(0x7f)
+      } catch (t: Throwable) {
+        threadError[0] = t
+      }
+    }
+    audioThread.start()
+    audioThread.join(2000)
+
+    assertThat(threadError[0]).isNull()
+    client.isActive // Drain async dispatch on the serial queue.
+    assertThat(socket.sent).hasSize(1)
+    val sentAudio = JSONObject(socket.sent.single()).getJSONObject("realtimeInput").getJSONObject("audio")
+    assertThat(Base64.getDecoder().decode(sentAudio.getString("data"))).isEqualTo(original)
+
+    client.close()
+    // Late audio arriving after shutdown/close must be ignored without RejectedExecutionException.
+    client.acceptAudio(original)
+  }
+
   companion object {
     private fun jsonValue(value: Any): Any = when (value) {
       is JSONObject -> value.keys().asSequence().associateWith { jsonValue(value.get(it)) }
@@ -208,6 +245,7 @@ class GeminiClientTest {
     fun phrase(client: GeminiLiveTranslateClient) {
       repeat(5) { client.acceptAudio(GeminiSupportTest.frame(3000)) }
       repeat(5) { client.acceptAudio(GeminiSupportTest.frame(0)) }
+      client.isActive
     }
     fun restResponse(text: String) = envelope(JSONObject().put("bo", "བོད").put("translation", text).toString())
     private fun envelope(text: String) = JSONObject().put("candidates", JSONArray().put(JSONObject()

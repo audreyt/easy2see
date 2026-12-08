@@ -1,5 +1,6 @@
 package com.mentra.bluetoothsdk.translation
 
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -14,7 +15,9 @@ internal class GeminiSerialQueue : AutoCloseable {
     if (Thread.currentThread() === thread) action() else executor.submit<T> { action() }.get()
 
   @Synchronized fun dispatch(action: () -> Unit) {
-    if (!executor.isShutdown) executor.execute(action)
+    if (!executor.isShutdown) {
+      try { executor.execute(action) } catch (_: RejectedExecutionException) {}
+    }
   }
 
   fun after(milliseconds: Long, action: () -> Unit) =
