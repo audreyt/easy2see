@@ -1,0 +1,14 @@
+OpenCC Dictionary Tables (s2twp)
+
+Files in this directory (`st.tsv.gz`, `tw.tsv.gz`) are packed from the upstream
+OpenCC (Open Chinese Convert) project under the Apache License, Version 2.0
+(see `LICENSE.Apache-2.0` in this directory).
+
+Source repository: https://github.com/BYVoid/OpenCC
+Pinned commit:     3c518094b40d5fe2a2761b5845b911b7943d4252
+Copyright:         Carbo Kuo (BYVoid) and OpenCC contributors
+
+Packed files:
+  - st.tsv.gz: data/dictionary/STPhrases.txt + data/dictionary/STCharacters.txt
+  - tw.tsv.gz: data/dictionary/TWPhrases.txt + data/dictionary/TWVariantsPhrases.txt
+               + data/dictionary/TWVariants.txt

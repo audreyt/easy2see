@@ -95,7 +95,7 @@ import {
   translationDelivery,
   type TranslationListener,
 } from "./TranslationSubscriptions"
-import type {LocalTranslationState} from "./LocalTranslationCoordinator"
+import {isAndroidLocalTranslationTarget, type LocalTranslationState} from "./LocalTranslationCoordinator"
 import {prepareTtsSentences} from "./TtsTextSanitizer"
 import {handleWifiAdbRequest} from "./WifiAdbRequest"
 import {cloudClientService} from "./CloudClientService"
@@ -136,6 +136,7 @@ import type {
 } from "@mentra/cloud-protocol"
 import {buildMiniappManifestSnapshot, type MiniappRuntimeDiagnosticSnapshot} from "../utils/miniappDiagnostics"
 import sttModelManager from "./STTModelManager"
+import offlineSpeechModelService from "./OfflineSpeechModelService"
 import ttsModelManager from "./TTSModelManager"
 import {NavigationHandlers} from "./NavigationHandlers"
 import type {ClientApp} from "../types/applet"
@@ -779,6 +780,16 @@ class LocalMiniappRuntime {
     // The coordinator reports availability; each listener owns its fallback.
     localTranslationCoordinator.setStateHandler((state) => {
       this.localTranslationState = state
+      if (Platform.OS === "android" && state.reason === "local-stt-model-missing") {
+        const target = localTranslationCoordinator.getActiveTarget()
+        if (target && isAndroidLocalTranslationTarget(target)) {
+          const modelCode = target.trim().toLowerCase().startsWith("en") ? "zh" : "en-kroko"
+          void offlineSpeechModelService.downloadSttModel(modelCode).then(
+            () => localTranslationCoordinator.onLocalModelReady(),
+            (err) => console.warn(`[LocalTranslation] Failed to download local STT model ${modelCode}`, err),
+          )
+        }
+      }
       this.updateCloudSubscriptions()
     })
     // Contract A: the transcription coordinator publishes resolved engines
@@ -7022,7 +7033,7 @@ class LocalMiniappRuntime {
       const event = typeof data === "object" && data !== null ? data : {}
       const provider = "provider" in event ? event.provider : undefined
       const native = transcriptionSource === "local"
-      const source = native && provider === "apple-local" ? "local" : "cloud"
+      const source = native && (provider === "apple-local" || provider === "android-local") ? "local" : "cloud"
       for (const packageName of matchedSubs) {
         const app = this.connectedApps.get(packageName)
         if (!app) continue

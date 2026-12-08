@@ -15,7 +15,15 @@ export function availabilityNotice(reason: string | null | undefined): Availabil
     case "cloud-speech-disabled":
       return {message: "Translation needs your Gemini API key. Add it in Settings.", openSettings: true}
     case "android-local-translation-unavailable":
-      return {message: "On-Device translation is available on iPhone only. Choose Gemini Live in Settings.", openSettings: true}
+      return {
+        message: "On-Device translation on Android covers English and Traditional Chinese. Choose Gemini Live in Settings for other languages.",
+        openSettings: true,
+      }
+    case "local-stt-model-missing":
+      return {
+        message: "Downloading on-device speech model. You can also add a Gemini API key in Settings.",
+        openSettings: true,
+      }
     case "gemini-offline":
       return {message: "Gemini Live needs an internet connection.", openSettings: false}
     case "gemini-unavailable":

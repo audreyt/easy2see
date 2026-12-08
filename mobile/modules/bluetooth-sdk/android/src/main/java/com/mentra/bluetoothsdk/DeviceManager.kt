@@ -41,6 +41,7 @@ import com.mentra.bluetoothsdk.stt.STTTools
 import com.mentra.bluetoothsdk.stt.SherpaOnnxTranscriber
 import com.mentra.bluetoothsdk.stt.SpeechActivityDetector
 import com.mentra.bluetoothsdk.stt.WakeWordDetector
+import com.mentra.bluetoothsdk.translation.AndroidLocalTranslationPipeline
 import com.mentra.bluetoothsdk.translation.AndroidTranslationSession
 import com.mentra.bluetoothsdk.translation.GeminiApiKeyStore
 import com.mentra.bluetoothsdk.translation.GeminiLiveTranslateClient
@@ -93,6 +94,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             { GeminiSessionClient(GeminiLiveTranslateClient(Bridge.getContext(), log = Bridge::log)) },
             Bridge::sendLocalTranslation,
             Bridge::sendLocalTranslationUnavailable,
+            { AndroidLocalTranslationPipeline(Bridge.getContext(), log = Bridge::log) },
+            Bridge::log,
         )
     }
     private val translationNetwork = lazy {

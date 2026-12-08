@@ -150,9 +150,91 @@ class AndroidTranslationSessionTest {
     assertThat(session.needsMicrophone).isFalse()
   }
 
+  @Test fun `local EN and zh-TW run on-device and auto falls back seamlessly on Gemini outage or refusal`() {
+    val local = FakeLocalPipeline()
+    val hybrid = AndroidTranslationSession(store, { fake }, events::add, unavailable::add, { local })
+
+    // 1. Strict local mode supports EN <-> zh-TW, rejects unsupported targets.
+    assertThat(hybrid.probe(listOf(mapOf("source" to "*", "target" to "zh-TW")), "local", online = false))
+      .isEqualTo(mapOf("available" to true, "reason" to "android-local"))
+    assertThat(hybrid.probe(listOf(mapOf("source" to "*", "target" to "en")), "local", online = false))
+      .isEqualTo(mapOf("available" to true, "reason" to "android-local"))
+    assertThat(hybrid.probe(listOf(mapOf("source" to "*", "target" to "ja")), "local", online = true))
+      .isEqualTo(mapOf("available" to false, "reason" to "android-local-translation-unavailable"))
+    assertThat(hybrid.probe(listOf(mapOf("source" to "*", "target" to "bo-IN")), "local", online = true))
+      .isEqualTo(mapOf("available" to false, "reason" to "android-local-translation-unavailable"))
+
+    // 2. Unkeyed auto runs local AI for EN <-> zh-TW, keeps Tibetan / other targets Gemini-only.
+    assertThat(hybrid.probe(listOf(mapOf("source" to "*", "target" to "zh-TW")), "auto", online = false))
+      .isEqualTo(mapOf("available" to true, "reason" to "android-local"))
+    assertThat(hybrid.probe(listOf(mapOf("source" to "*", "target" to "bo-IN")), "auto", online = true))
+      .isEqualTo(mapOf("available" to false, "reason" to "gemini-no-key"))
+    assertThat(hybrid.probe(listOf(mapOf("source" to "*", "target" to "ja")), "auto", online = true))
+      .isEqualTo(mapOf("available" to false, "reason" to "gemini-no-key"))
+
+    hybrid.setTranslation(true, pairs, "auto")
+    assertThat(fake.configurations).isEmpty()
+    assertThat(local.starts).containsExactly("zh-TW" to false)
+    assertThat(hybrid.needsMicrophone).isTrue()
+    hybrid.acceptAudio(byteArrayOf(7, 8))
+    assertThat(local.audio.single()).containsExactly(7, 8)
+    local.onEvent?.invoke(mapOf("text" to "你好", "provider" to "android-local", "isFinal" to true))
+    assertThat(events.last()["text"]).isEqualTo("你好")
+
+    // 3. Saving a key promotes auto to Gemini Live, with local fallback armed on outage.
+    hybrid.setKey("synthetic-key")
+    assertThat(fake.configurations).containsExactly(TranslationEngineMode.AUTO to pairs)
+    assertThat(local.stops).isGreaterThanOrEqualTo(1)
+
+    // 4. Transient Gemini outage (fallback=true) starts local as secondary; recovery stops it.
+    fake.onFallbackStateChanged?.invoke(true)
+    assertThat(local.starts.last()).isEqualTo("zh-TW" to true)
+    // Secondary local pipeline failures must NEVER kill Gemini's reconnect loop.
+    assertThat(local.onUnavailable).isNull()
+    hybrid.acceptAudio(byteArrayOf(9, 10))
+    assertThat(fake.audio.last()).containsExactly(9, 10)
+    assertThat(local.audio.last()).containsExactly(9, 10)
+
+    val stopsBeforeRecovery = local.stops
+    fake.onFallbackStateChanged?.invoke(false)
+    assertThat(local.stops).isEqualTo(stopsBeforeRecovery + 1)
+
+    // 5. Permanent Gemini refusal (1007/1008/401/403) hands over seamlessly to local AI for zh-TW.
+    fake.onUnavailable?.invoke()
+    assertThat(unavailable).isEmpty()
+    assertThat(hybrid.needsMicrophone).isTrue()
+    assertThat(local.starts.last()).isEqualTo("zh-TW" to false)
+
+    // 6. Permanent Gemini refusal on Tibetan still reports gemini-unavailable.
+    hybrid.setTranslation(true, listOf(mapOf("source" to "*", "target" to "bo-IN")), "auto")
+    fake.onUnavailable?.invoke()
+    assertThat(unavailable).containsExactly("gemini-unavailable")
+    hybrid.close()
+  }
+
+  @Test fun `missing local Sherpa model reports reason in standalone mode but stays silent in secondary fallback`() {
+    val local = FakeLocalPipeline().apply { modelAvailable = false }
+    val hybrid = AndroidTranslationSession(store, { fake }, events::add, unavailable::add, { local })
+
+    assertThat(hybrid.probe(pairs, "local", online = false))
+      .isEqualTo(mapOf("available" to false, "reason" to "local-stt-model-missing"))
+    hybrid.setTranslation(true, pairs, "local")
+    assertThat(unavailable).containsExactly("local-stt-model-missing")
+    unavailable.clear()
+
+    // With a Gemini key, a missing local model during Gemini fallback must NOT emit unavailable.
+    store.setKey("synthetic-key")
+    hybrid.setTranslation(true, pairs, "auto")
+    fake.onFallbackStateChanged?.invoke(true)
+    assertThat(unavailable).isEmpty()
+    assertThat(hybrid.needsMicrophone).isTrue()
+    hybrid.close()
+  }
+
   private class FakeClient : TranslationSessionClient {
     override var onEvent: ((Map<String, Any>) -> Unit)? = null
     override var onUnavailable: (() -> Unit)? = null
+    override var onFallbackStateChanged: ((Boolean) -> Unit)? = null
     val configurations = mutableListOf<Pair<TranslationEngineMode, List<Map<String, String>>>>()
     val audio = mutableListOf<ByteArray>()
     var starts = true
@@ -161,6 +243,29 @@ class AndroidTranslationSessionTest {
     override fun configure(engine: TranslationEngineMode, pairs: List<Map<String, String>>): Boolean {
       configurations.add(engine to pairs)
       return starts
+    }
+    override fun acceptAudio(pcm: ByteArray) { audio.add(pcm.copyOf()) }
+    override fun shutdown() { stops++ }
+    override fun close() { closed = true }
+  }
+
+  private class FakeLocalPipeline : LocalTranslationPipelineClient {
+    override var onEvent: ((Map<String, Any>) -> Unit)? = null
+    override var onUnavailable: ((String) -> Unit)? = null
+    var modelAvailable = true
+    val starts = mutableListOf<Pair<String, Boolean>>()
+    val audio = mutableListOf<ByteArray>()
+    var stops = 0
+    var closed = false
+    override fun probe(targetWireTag: String): GeminiTranslationConfig.ProbeDecision? {
+      LocalTranslationDirection.forTarget(targetWireTag) ?: return null
+      return if (modelAvailable) GeminiTranslationConfig.ProbeDecision(true, "android-local")
+      else GeminiTranslationConfig.ProbeDecision(false, "local-stt-model-missing")
+    }
+    override fun start(targetWireTag: String, secondaryFallback: Boolean): Boolean {
+      if (LocalTranslationDirection.forTarget(targetWireTag) == null || !modelAvailable) return false
+      starts.add(targetWireTag to secondaryFallback)
+      return true
     }
     override fun acceptAudio(pcm: ByteArray) { audio.add(pcm.copyOf()) }
     override fun shutdown() { stops++ }
