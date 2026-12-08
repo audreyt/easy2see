@@ -627,6 +627,9 @@ public class Bridge private constructor() {
 
         @JvmStatic
         fun sendLocalTranslationUnavailable(reason: String) {
+            // The translation code logs nothing else; this is the on-device evidence of why
+            // the microphone stayed (or went) off.
+            log("LocalTranslation: unavailable reason=$reason")
             sendTypedMessage("local_translation_unavailable", mapOf("reason" to reason))
         }
 

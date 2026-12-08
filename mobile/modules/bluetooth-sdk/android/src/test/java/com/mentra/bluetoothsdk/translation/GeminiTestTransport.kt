@@ -34,6 +34,10 @@ internal class GeminiTestTransport : WebSocket.Factory, Call.Factory {
     fun open() { listener.onOpen(this, response(request, "")) }
     fun fail() { listener.onFailure(this, IOException("Synthetic connection failure"), null) }
     fun receive(text: String) { listener.onMessage(this, text) }
+    fun closing(code: Int, reason: String = "") { listener.onClosing(this, code, reason) }
+    fun refuse(status: Int) {
+      listener.onFailure(this, IOException("Synthetic handshake refusal"), response(request, "", status))
+    }
   }
 
   class RestCall(private val request: Request) : Call {

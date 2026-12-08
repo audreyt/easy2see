@@ -36,6 +36,8 @@ class GeminiLiveTranslateClient(
 ) : AutoCloseable {
   @Volatile var onEvent: ((Map<String, Any>) -> Unit)? = null
   @Volatile var onFallbackStateChanged: ((Boolean) -> Unit)? = null
+  /** The server refused the key or setup; the session has stopped and will not retry. */
+  @Volatile var onRejected: (() -> Unit)? = null
   @Volatile var onProactiveGoAwayReconnect: ((String?, String?) -> Unit)? = null
   @Volatile var onWebSocketReady: (() -> Unit)? = null
   private val queue = GeminiSerialQueue()
@@ -47,6 +49,7 @@ class GeminiLiveTranslateClient(
     }
     onRotation = { time, handle -> onProactiveGoAwayReconnect?.invoke(time, handle) }
     onReady = { onWebSocketReady?.invoke() }
+    onRejected = { this@GeminiLiveTranslateClient.onRejected?.invoke() }
   }
   private var active = false
   private var fallback = false

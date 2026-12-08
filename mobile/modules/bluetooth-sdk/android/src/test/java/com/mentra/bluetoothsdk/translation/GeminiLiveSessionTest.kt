@@ -65,4 +65,57 @@ class GeminiLiveSessionTest {
       }
     }
   }
+
+  @Test fun `a slow or dropped socket keeps reconnecting and never reports the session unavailable`() {
+    val transport = GeminiTestTransport()
+    keyedClient(transport).use { client ->
+      val session = GeminiSessionClient(client)
+      var unavailable = 0
+      session.onUnavailable = { unavailable++ }
+      session.configure(TranslationEngineMode.AUTO, listOf(mapOf("target" to "zh-TW")))
+      transport.sockets.single().fail()
+      client.waitForReconnect(transport, 2)
+      transport.sockets.last().fail()
+      client.waitForReconnect(transport, 3)
+      assertThat(client.isUsingFallback).isTrue()
+
+      transport.sockets.last().receive("""{"setupComplete":{}}""")
+      client.isActive // drain the serial queue
+      assertThat(client.isWebSocketReady).isTrue()
+      assertThat(unavailable).isZero()
+    }
+  }
+
+  @Test fun `a refused key stops the session and reports it unavailable once`() {
+    for (refuse in listOf<(GeminiTestTransport.Socket) -> Unit>({ it.closing(1007, "API key not valid") }, { it.refuse(403) })) {
+      val transport = GeminiTestTransport()
+      keyedClient(transport).use { client ->
+        val session = GeminiSessionClient(client)
+        var unavailable = 0
+        session.onUnavailable = { unavailable++ }
+        session.configure(TranslationEngineMode.AUTO, listOf(mapOf("target" to "zh-TW")))
+        refuse(transport.sockets.single())
+        client.isActive // drain the serial queue
+        Thread.sleep(700)
+        client.isActive
+        assertThat(unavailable).isEqualTo(1)
+        assertThat(transport.sockets).hasSize(1)
+        assertThat(client.isWebSocketReady).isFalse()
+      }
+    }
+  }
+
+  private fun keyedClient(transport: GeminiTestTransport) = GeminiLiveTranslateClient(
+    keyStore = GeminiApiKeyStore().apply { setKey("synthetic-key") },
+    transport = transport.transport,
+  )
+
+  private fun GeminiLiveTranslateClient.waitForReconnect(transport: GeminiTestTransport, sockets: Int) {
+    val deadline = System.currentTimeMillis() + 5000
+    while (transport.sockets.size < sockets && System.currentTimeMillis() < deadline) {
+      isActive // drain the serial queue
+      Thread.sleep(20)
+    }
+    assertThat(transport.sockets).hasSize(sockets)
+  }
 }
