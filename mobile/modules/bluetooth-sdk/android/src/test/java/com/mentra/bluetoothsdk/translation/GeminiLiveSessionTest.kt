@@ -132,6 +132,31 @@ class GeminiLiveSessionTest {
     assertThat(httpLogs.none { it.contains("synthetic-key") }).isTrue()
   }
 
+  @Test fun `modelTurn audio chunks are skipped cleanly while outputTranscription streams`() {
+    val transport = GeminiTestTransport()
+    keyedClient(transport).use { client ->
+      val events = mutableListOf<Map<String, Any>>()
+      client.onEvent = events::add
+      client.configure(TranslationEngineMode.AUTO, listOf(mapOf("target" to "zh-TW")))
+      client.injectServerMessageForTesting(org.json.JSONObject("""{"setupComplete":{}}"""))
+      client.injectServerMessageForTesting(org.json.JSONObject(
+        """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAAAAAAAAAAAAAA"}}]}}}"""
+      ))
+      assertThat(events).isEmpty()
+      client.injectServerMessageForTesting(org.json.JSONObject(
+        """{"serverContent":{"inputTranscription":{"text":"Hello","languageCode":"en"}}}"""
+      ))
+      client.injectServerMessageForTesting(org.json.JSONObject(
+        """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BBBBBBBBBBBBBBBB"}}]},"outputTranscription":{"text":"你好"}}}"""
+      ))
+      client.injectServerMessageForTesting(org.json.JSONObject("""{"serverContent":{"turnComplete":true}}"""))
+      assertThat(events).hasSize(3)
+      assertThat(events.map { it["isFinal"] }).containsExactly(false, false, true)
+      assertThat(events.last()["text"]).isEqualTo("你好")
+      assertThat(events.last()["originalText"]).isEqualTo("Hello")
+    }
+  }
+
   private fun keyedClient(transport: GeminiTestTransport, log: (String) -> Unit = {}) = GeminiLiveTranslateClient(
     keyStore = GeminiApiKeyStore().apply { setKey("synthetic-key") },
     transport = transport.transport,

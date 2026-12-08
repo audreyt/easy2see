@@ -149,7 +149,7 @@ internal class GeminiLiveSession(
   private fun sanitize(raw: String?): String {
     if (raw.isNullOrBlank()) return ""
     val redacted = if (key.isNotEmpty()) raw.replace(key, "[redacted]") else raw
-    return redacted.replace(Regex("\\s+"), " ").trim().take(200)
+    return redacted.replace(Regex("\\s+"), " ").trim().take(400)
   }
 
   private fun owns(socket: WebSocket, gen: Int) =

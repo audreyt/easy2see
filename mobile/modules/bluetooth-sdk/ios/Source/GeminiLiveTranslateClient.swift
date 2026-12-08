@@ -1110,17 +1110,19 @@ final class GeminiLiveTranslateClient {
         pendingWsReceiveTask = startReceiveLoop(on: standbyTask, generation: generation)
     }
 
-    private func sendSetupMessage(on task: URLSessionWebSocketTask, generation: Int) {
-        let apiTarget = GeminiTranslationConfig.normalizeApiTargetLanguage(subscribedTarget)
+    nonisolated static func setupMessage(targetWireTag: String, resumeHandle: String?) -> [String: Any] {
+        let apiTarget = GeminiTranslationConfig.normalizeApiTargetLanguage(targetWireTag)
         var resumption: [String: Any] = [:]
         if let resumeHandle, !resumeHandle.isEmpty {
             resumption["handle"] = resumeHandle
         }
-        let setup: [String: Any] = [
+        return [
             "setup": [
                 "model": GeminiTranslationConfig.liveModel,
+                // models/gemini-4-live-translate accepts AUDIO only; outputAudioTranscription
+                // delivers the text and raw modelTurn audio frames are ignored.
                 "generationConfig": [
-                    "responseModalities": ["TEXT"],
+                    "responseModalities": ["AUDIO"],
                     "translationConfig": [
                         "targetLanguageCode": apiTarget,
                         "echoTargetLanguage": true,
@@ -1131,6 +1133,10 @@ final class GeminiLiveTranslateClient {
                 "sessionResumption": resumption,
             ],
         ]
+    }
+
+    private func sendSetupMessage(on task: URLSessionWebSocketTask, generation: Int) {
+        let setup = Self.setupMessage(targetWireTag: subscribedTarget, resumeHandle: resumeHandle)
         guard let jsonData = try? JSONSerialization.data(withJSONObject: setup),
               let jsonText = String(data: jsonData, encoding: .utf8)
         else { return }
@@ -1201,12 +1207,26 @@ final class GeminiLiveTranslateClient {
                     else {
                         return
                     }
-                    Bridge.log("GeminiTranslate: WS receive closed/error: (details withheld)")
+                    let closeCode = task.closeCode.rawValue
+                    let closeReason = self.sanitizedCloseReason(task.closeReason)
+                    Bridge.log("GeminiTranslate: WS receive closed/error closeCode=\(closeCode) reason=\(closeReason)")
                     self.handleSocketFailure(task: task, generation: generation)
                     return
                 }
             }
         }
+    }
+
+    /// Keep server close diagnostics single-line, bounded, and guaranteed free of API key bytes.
+    private func sanitizedCloseReason(_ data: Data?) -> String {
+        guard let data, var text = String(data: data, encoding: .utf8) else { return "" }
+        if !apiKey.isEmpty {
+            text = text.replacingOccurrences(of: apiKey, with: "[redacted]")
+        }
+        let collapsed = text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return String(collapsed.prefix(400))
     }
 
     /// Exposed internally for unit testing server messages (`sessionResumptionUpdate`,

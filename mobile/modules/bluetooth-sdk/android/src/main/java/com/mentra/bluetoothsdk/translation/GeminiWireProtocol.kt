@@ -10,7 +10,9 @@ import org.json.JSONObject
 internal object GeminiWireProtocol {
   fun setup(target: String, handle: String?): String = JSONObject().put("setup", JSONObject()
     .put("model", GeminiTranslationConfig.liveModel)
-    .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT"))
+    // models/gemini-4-live-translate accepts AUDIO only; outputAudioTranscription delivers the text
+    // and raw modelTurn audio frames are ignored.
+    .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
       .put("translationConfig", JSONObject()
         .put("targetLanguageCode", GeminiTranslationConfig.normalizeApiTargetLanguage(target))
         .put("echoTargetLanguage", true)))
