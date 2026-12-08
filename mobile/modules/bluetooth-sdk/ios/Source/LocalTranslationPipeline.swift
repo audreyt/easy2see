@@ -151,10 +151,12 @@ final class LocalTranslationPipeline {
     private var audioWindowStart: TimeInterval = 0
     private var audioWindowBuffers = 0
     private var audioWindowBytes = 0
-    /// One-shot: emitted local_translation_unavailable with a
-    /// speech-specific reason once every lane gave up. Cleared when a lane
-    /// later produces a result so a transient outage can re-report.
-    private var emittedSpeechUnavailable = false
+    /// Per-episode dedup + secondary-fallback suppression gate for
+    /// `local_translation_unavailable` when every lane gives up. Cleared when
+    /// a lane later produces a result so a primary-mode transient outage can
+    /// re-report; always suppressed when running as secondary fallback behind
+    /// Gemini Live.
+    private var speechUnavailableGate = LocalTranslationLocales.UnavailableEmissionGate()
 
     private var lanes: [Lane] = []
     private var targetWireTag: String?
@@ -193,8 +195,14 @@ final class LocalTranslationPipeline {
      * translation host before installing new ones; the speech-authorization
      * grant is kept so a reconfigure does not re-prompt.
      */
-    func configure(pairs: [[String: String]], probeReason: String? = nil) {
-        Bridge.log("LocalTranslation: configure pairs=\(pairs) probeReason=\(probeReason ?? "nil")")
+    func configure(
+        pairs: [[String: String]],
+        probeReason: String? = nil,
+        isSecondaryFallback: Bool = false
+    ) {
+        Bridge.log(
+            "LocalTranslation: configure pairs=\(pairs) probeReason=\(probeReason ?? "nil") isSecondaryFallback=\(isSecondaryFallback)"
+        )
         mode = .translation
         guard #available(iOS 18.0, *) else {
             Bridge.log("LocalTranslation: Apple Translation requires iOS 18; pipeline disabled")
@@ -206,7 +214,9 @@ final class LocalTranslationPipeline {
         audioWindowStart = 0
         audioWindowBuffers = 0
         audioWindowBytes = 0
-        emittedSpeechUnavailable = false
+        speechUnavailableGate = LocalTranslationLocales.UnavailableEmissionGate(
+            isSecondaryFallback: isSecondaryFallback
+        )
 
         let parsed: [(source: String, target: String)] = pairs.compactMap { pair in
             guard let target = pair["target"], !target.isEmpty else { return nil }
@@ -221,21 +231,15 @@ final class LocalTranslationPipeline {
             Bridge.log("LocalTranslation: multiple targets requested; serving only \(first.target) in v1")
         }
 
-        // Resolve candidate source locales.
-        var speechLocales: [(wire: String, locale: Locale)] = []
-        var seen = Set<String>()
-        outer: for pair in parsed {
-            let sources = (pair.source == "auto" || pair.source == "*")
-                ? Locale.preferredLanguages
-                : [pair.source]
-            for source in sources {
-                let speechId = LocalTranslationLocales.speechLocaleIdentifier(for: source)
-                guard !seen.contains(speechId) else { continue }
-                seen.insert(speechId)
-                speechLocales.append((wire: source, locale: Locale(identifier: speechId)))
-                if speechLocales.count >= Self.maxLanes { break outer }
-            }
-        }
+        // Resolve candidate source locales (excludes target's own language and
+        // guarantees EN ↔ zh-TW opposite coverage for "*" / "auto").
+        let speechLocales: [(wire: String, locale: Locale)] = LocalTranslationLocales
+            .candidateSourceLocales(
+                pairs: parsed,
+                preferredLanguages: Locale.preferredLanguages,
+                maxLanes: Self.maxLanes
+            )
+            .map { (wire: $0.wire, locale: Locale(identifier: $0.speechId)) }
 
         // Keep only locales with an on-device recognizer — this hop is
         // on-device; there is no server-fallback lane.
@@ -256,7 +260,11 @@ final class LocalTranslationPipeline {
             return
         }
 
-        let translationEngine = LocalTranslationEngine(targetWireTag: first.target, probeReason: probeReason)
+        let translationEngine = LocalTranslationEngine(
+            targetWireTag: first.target,
+            probeReason: probeReason,
+            isSecondaryFallback: isSecondaryFallback
+        )
         translationEngine.onEvent = { event in
             Bridge.sendLocalTranslation(translation: event)
         }
@@ -315,20 +323,13 @@ final class LocalTranslationPipeline {
             return (source: pair["source"] ?? "auto", target: target)
         }
 
-        var speechLocales: [Locale] = []
-        var seen = Set<String>()
-        outer: for pair in parsed {
-            let sources = (pair.source == "auto" || pair.source == "*")
-                ? Locale.preferredLanguages
-                : [pair.source]
-            for source in sources {
-                let speechId = LocalTranslationLocales.speechLocaleIdentifier(for: source)
-                guard !seen.contains(speechId) else { continue }
-                seen.insert(speechId)
-                speechLocales.append(Locale(identifier: speechId))
-                if speechLocales.count >= maxLanes { break outer }
-            }
-        }
+        let speechLocales: [Locale] = LocalTranslationLocales
+            .candidateSourceLocales(
+                pairs: parsed,
+                preferredLanguages: Locale.preferredLanguages,
+                maxLanes: maxLanes
+            )
+            .map { Locale(identifier: $0.speechId) }
 
         let hasOnDeviceLane = speechLocales.contains { locale in
             SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition == true
@@ -390,7 +391,7 @@ final class LocalTranslationPipeline {
         audioWindowStart = 0
         audioWindowBuffers = 0
         audioWindowBytes = 0
-        emittedSpeechUnavailable = false
+        speechUnavailableGate = LocalTranslationLocales.UnavailableEmissionGate(isSecondaryFallback: false)
 
         // Resolve candidate speech locales — same expansion and cap as the
         // translation configure so the two modes arbitrate identically.
@@ -462,7 +463,7 @@ final class LocalTranslationPipeline {
         }
         let targets = matched.isEmpty ? lanes : matched
         lastEmittedPartial = ""
-        emittedSpeechUnavailable = false
+        speechUnavailableGate.markRecovered()
         stallWatchdog.markStarted(at: Date())
         for lane in targets {
             lane.retryAttempt = 0
@@ -863,7 +864,7 @@ final class LocalTranslationPipeline {
                         lane.retryTask?.cancel()
                         lane.retryTask = nil
                         lane.failed = false
-                        self.emittedSpeechUnavailable = false
+                        self.speechUnavailableGate.markRecovered()
                         self.handleLaneResult(lane: lane, result: result)
                     }
                     if let error {
@@ -978,8 +979,12 @@ final class LocalTranslationPipeline {
         lane.retryTask?.cancel()
         lane.retryTask = nil
         Bridge.log("LocalTranslation: lane \(lane.speechLocale.identifier) failed (\(reason))")
-        guard !emittedSpeechUnavailable, lanes.allSatisfy({ $0.failed }) else { return }
-        emittedSpeechUnavailable = true
+        guard lanes.allSatisfy({ $0.failed }) else { return }
+        if speechUnavailableGate.isSecondaryFallback {
+            Bridge.log("LocalTranslation: all fallback lanes failed; suppressing unavailable so primary engine keeps reconnecting")
+            return
+        }
+        guard speechUnavailableGate.shouldEmit() else { return }
         Bridge.log("LocalTranslation: all lanes failed; reporting speech-recognizer-failed")
         if mode == .transcription {
             Bridge.sendLocalTranscriptionUnavailable(reason: "speech-recognizer-failed")
@@ -1161,7 +1166,7 @@ final class LocalTranslationPipeline {
         let targetSpeechId = LocalTranslationLocales.speechLocaleIdentifier(for: targetWireTag)
         // Same-language pair: the miniapp's passthrough owns this path — do
         // not call Apple translate and do not emit.
-        guard lane.speechLocale.identifier != targetSpeechId else {
+        guard !LocalTranslationLocales.isSameLanguage(lane.speechLocale.identifier, targetSpeechId) else {
             if !loggedSameLanguage {
                 loggedSameLanguage = true
                 Bridge.log("LocalTranslation: source \(lane.speechLocale.identifier) equals target \(targetSpeechId); passthrough owns it")
@@ -1235,16 +1240,18 @@ private final class LocalTranslationEngine: ObservableObject {
     /// cannot report unavailable for a superseded session.
     private var sessionGeneration = 0
     private var sessionWaitTask: Task<Void, Never>?
-    /// Dedups local_translation_unavailable events: set when a late failure
-    /// reports, cleared by a later successful prepare/translate so a new
-    /// failure episode can report again. Does NOT gate translate attempts —
-    /// in local mode there is no cloud fallback, so a transient failure must
-    /// not silence the hop permanently.
-    private var emittedUnavailable = false
+    /// Dedups local_translation_unavailable events per episode and suppresses
+    /// emission completely when running as a secondary fallback behind Gemini Live.
+    /// Does NOT gate translate attempts — a transient failure must not silence
+    /// the hop permanently.
+    private var unavailableGate: LocalTranslationLocales.UnavailableEmissionGate
 
-    init(targetWireTag: String, probeReason: String? = nil) {
+    init(targetWireTag: String, probeReason: String? = nil, isSecondaryFallback: Bool = false) {
         self.targetWireTag = targetWireTag
         self.probeReason = probeReason
+        self.unavailableGate = LocalTranslationLocales.UnavailableEmissionGate(
+            isSecondaryFallback: isSecondaryFallback
+        )
         self.targetSpeechId = LocalTranslationLocales.speechLocaleIdentifier(for: targetWireTag)
         self.targetLanguage = Locale.Language(identifier: targetSpeechId)
     }
@@ -1299,7 +1306,7 @@ private final class LocalTranslationEngine: ObservableObject {
                 guard self.sessionGeneration == generation else { return }
                 // A successful prepare proves the hop recovered; allow a
                 // later failure episode to report unavailable again.
-                self.emittedUnavailable = false
+                self.unavailableGate.markRecovered()
             } catch {
                 guard self.sessionGeneration == generation else { return }
                 let nsError = error as NSError
@@ -1317,7 +1324,7 @@ private final class LocalTranslationEngine: ObservableObject {
         let sourceSpeechId = LocalTranslationLocales.speechLocaleIdentifier(for: sourceWireTag)
         // Same-language pair: the miniapp's passthrough owns this path — do
         // not call Apple translate and do not emit.
-        guard sourceSpeechId != targetSpeechId else { return }
+        guard !LocalTranslationLocales.isSameLanguage(sourceSpeechId, targetSpeechId) else { return }
 
         // The heard language follows the winning lane. Swap the session only
         // when the speech-locale id actually changes — no thrash.
@@ -1412,7 +1419,7 @@ private final class LocalTranslationEngine: ObservableObject {
             Bridge.log("LocalTranslation: translate outcome=ok chars=\(out.count)")
             // A successful translate proves the hop recovered; allow a
             // later failure episode to report unavailable again.
-            emittedUnavailable = false
+            unavailableGate.markRecovered()
             return out
         } catch {
             let nsError = error as NSError
@@ -1435,7 +1442,7 @@ private final class LocalTranslationEngine: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.sessionWaitTask = nil
             guard self.session == nil, self.sessionGeneration == generation else { return }
-            Bridge.log("LocalTranslation: TranslationSession never arrived; reporting unavailable")
+            Bridge.log("LocalTranslation: TranslationSession never arrived")
             self.emitUnavailable()
         }
     }
@@ -1443,12 +1450,17 @@ private final class LocalTranslationEngine: ObservableObject {
     /// Late-failure report, deduped per episode: JS marks the probe
     /// unavailable and reconciles — in local mode (cloudSpeech off) there
     /// is no cloud fallback, so the coordinator deactivates the hop and
-    /// the miniapp can surface the failure. The latch does not stop
+    /// the miniapp can surface the failure. When running as a secondary
+    /// fallback behind Gemini Live, unavailable emission is suppressed so
+    /// Gemini's reconnect loop stays alive. The latch does not stop
     /// translate attempts; a later successful prepare/translate clears it
     /// so a new episode can report again.
     private func emitUnavailable() {
-        guard !emittedUnavailable else { return }
-        emittedUnavailable = true
+        if unavailableGate.isSecondaryFallback {
+            Bridge.log("LocalTranslation: fallback translation unavailable (reason=\(probeReason ?? "unknown")); suppressing unavailable so primary engine keeps reconnecting")
+            return
+        }
+        guard unavailableGate.shouldEmit() else { return }
         Bridge.sendLocalTranslationUnavailable(reason: probeReason ?? "unknown")
     }
 

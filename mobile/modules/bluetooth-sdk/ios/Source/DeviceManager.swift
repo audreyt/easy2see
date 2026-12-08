@@ -1159,8 +1159,13 @@ struct ViewState {
         activeTranslationEngine = mode
         let hasGeminiKey = mode != .local && GeminiTranslationConfig.resolvedApiKey() != nil
         let targetIsTibetan = pairs.compactMap { $0["target"] }.first.map(GeminiTranslationConfig.isTibetanLanguage) ?? false
+        let route = LocalTranslationLocales.translationActivationRoute(
+            engine: engine,
+            hasGeminiApiKey: hasGeminiKey,
+            targetIsTibetan: targetIsTibetan
+        )
 
-        if (mode == .auto || mode == .tibetanIn) && hasGeminiKey {
+        if route == .geminiPrimary {
             #if !os(macOS)
             localTranslationPipeline?.shutdown()
             localTranslationPipeline = nil
@@ -1178,9 +1183,12 @@ struct ViewState {
                     if self.localTranslationPipeline == nil {
                         self.localTranslationPipeline = LocalTranslationPipeline()
                     }
+                    // Secondary fallback behind Gemini Live: never emit
+                    // local_translation_unavailable so Gemini keeps reconnecting.
                     self.localTranslationPipeline?.configure(
                         pairs: self.activeTranslationPairs,
-                        probeReason: self.activeTranslationProbeReason
+                        probeReason: self.activeTranslationProbeReason,
+                        isSecondaryFallback: true
                     )
                 } else {
                     self.localTranslationPipeline?.shutdown()
@@ -1207,7 +1215,7 @@ struct ViewState {
         geminiTranslationClient?.shutdown()
         geminiTranslationClient = nil
         #if !os(macOS)
-        if mode == .tibetanIn || (mode == .auto && targetIsTibetan) {
+        if route == .unavailableGeminiNoKey {
             // Apple Translation does not support Tibetan input or output.
             localTranslationPipeline?.shutdown()
             localTranslationPipeline = nil
@@ -1233,10 +1241,13 @@ struct ViewState {
         let status = GeminiApiKeyStore.shared.setKey(key)
         Bridge.log("MAN: Gemini API key updated configured=\(status.configured) source=\(status.source.rawValue)")
         if isTranslationSessionActive && activeTranslationEngine != .local && !activeTranslationPairs.isEmpty {
+            let nextProbeReason = status.configured
+                ? "gemini-live"
+                : (activeTranslationProbeReason == "gemini-live" ? nil : activeTranslationProbeReason)
             setLocalTranslation(
                 active: true,
                 pairs: activeTranslationPairs,
-                probeReason: status.configured ? "gemini-live" : activeTranslationProbeReason,
+                probeReason: nextProbeReason,
                 engine: activeTranslationEngine.rawValue
             )
         }

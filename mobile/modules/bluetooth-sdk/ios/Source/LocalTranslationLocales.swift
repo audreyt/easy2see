@@ -70,6 +70,163 @@ enum LocalTranslationLocales {
         return subtags.dropFirst().contains(where: { traditionalMarkers.contains($0) }) ? "hant" : "hans"
     }
 
+    /// True when two locale identifiers represent the same language for
+    /// translation purposes (Chinese scripts Hant vs Hans stay distinct).
+    static func isSameLanguage(_ lhs: String, _ rhs: String) -> Bool {
+        let a = speechLocaleIdentifier(for: lhs.replacingOccurrences(of: "_", with: "-")).lowercased()
+        let b = speechLocaleIdentifier(for: rhs.replacingOccurrences(of: "_", with: "-")).lowercased()
+        if a == b {
+            return true
+        }
+        if let aScript = chineseScript(a), let bScript = chineseScript(b) {
+            return aScript == bScript
+        }
+        let aPrimary = a.split(separator: "-").first
+        let bPrimary = b.split(separator: "-").first
+        return aPrimary != nil && aPrimary == bPrimary
+    }
+
+    struct CandidateSourceLocale: Equatable {
+        let wire: String
+        let speechId: String
+    }
+
+    /// Guaranteed opposite source speech locale for EN ↔ zh-TW so single-language
+    /// iPhones can translate both directions when `source` is `"*"` or `"auto"`.
+    static func oppositeSourceSpeechLocale(forTarget targetWireTag: String) -> String? {
+        let targetSpeechId = speechLocaleIdentifier(for: targetWireTag.replacingOccurrences(of: "_", with: "-"))
+        if targetSpeechId == "zh-TW" {
+            return "en-US"
+        }
+        if targetSpeechId.lowercased().split(separator: "-").first == "en" {
+            return "zh-TW"
+        }
+        return nil
+    }
+
+    /**
+     * Resolve candidate source speech locales for translation `pairs`. Shared by
+     * `LocalTranslationPipeline.configure` and `LocalTranslationPipeline.probe`
+     * so probe verdicts match what configure builds.
+     *
+     * When `source` is `"auto"` or `"*"`:
+     * - Excludes the target's own language from the lane budget (same-language
+     *   speech is owned by passthrough and cannot be translated).
+     * - Always includes the opposite language for EN ↔ zh-TW (`zh-TW` target
+     *   includes `"en-US"`; `en` target includes `"zh-TW"`), reserving a slot
+     *   within `maxLanes` so single-language iPhones translate both directions.
+     */
+    static func candidateSourceLocales(
+        pairs: [(source: String, target: String)],
+        preferredLanguages: [String],
+        maxLanes: Int = 3
+    ) -> [CandidateSourceLocale] {
+        guard maxLanes > 0 else { return [] }
+        var result: [CandidateSourceLocale] = []
+        var seen = Set<String>()
+
+        func appendCandidate(wire: String, speechId: String) {
+            guard !seen.contains(speechId), result.count < maxLanes else { return }
+            seen.insert(speechId)
+            result.append(CandidateSourceLocale(wire: wire, speechId: speechId))
+        }
+
+        for pair in pairs {
+            guard result.count < maxLanes else { break }
+            if pair.source == "auto" || pair.source == "*" {
+                let targetSpeechId = speechLocaleIdentifier(for: pair.target.replacingOccurrences(of: "_", with: "-"))
+                let requiredOpposite = oppositeSourceSpeechLocale(forTarget: pair.target)
+                let preferredCandidates: [CandidateSourceLocale] = preferredLanguages.compactMap { raw in
+                    let normalized = raw.replacingOccurrences(of: "_", with: "-")
+                    let speechId = speechLocaleIdentifier(for: normalized)
+                    guard !isSameLanguage(speechId, targetSpeechId) else { return nil }
+                    return CandidateSourceLocale(wire: raw, speechId: speechId)
+                }
+
+                let preferredCap = max(0, maxLanes - 1)
+                for candidate in preferredCandidates {
+                    if let opp = requiredOpposite, candidate.speechId == opp {
+                        appendCandidate(wire: candidate.wire, speechId: candidate.speechId)
+                        continue
+                    }
+                    let needsOppositeSlot = requiredOpposite.map { !seen.contains($0) } ?? false
+                    let cap = needsOppositeSlot ? preferredCap : maxLanes
+                    guard result.count < cap else { continue }
+                    appendCandidate(wire: candidate.wire, speechId: candidate.speechId)
+                }
+
+                if let opp = requiredOpposite {
+                    appendCandidate(wire: opp, speechId: opp)
+                } else if result.isEmpty, !isSameLanguage("en-US", targetSpeechId) {
+                    appendCandidate(wire: "en-US", speechId: "en-US")
+                }
+            } else {
+                let normalized = pair.source.replacingOccurrences(of: "_", with: "-")
+                let speechId = speechLocaleIdentifier(for: normalized)
+                appendCandidate(wire: pair.source, speechId: speechId)
+            }
+        }
+
+        return result
+    }
+
+    /// Native activation route for `DeviceManager.setLocalTranslation`.
+    /// Pure and Foundation-only so `swift test` locks the policy on macOS.
+    enum TranslationActivationRoute: Equatable {
+        /// Run `GeminiLiveTranslateClient` as primary; any Apple fallback runs
+        /// with `isSecondaryFallback: true` so fallback errors never kill Gemini.
+        case geminiPrimary
+        /// Run Apple `LocalTranslationPipeline` as primary (`isSecondaryFallback: false`).
+        case appleLocalPrimary
+        /// Tibetan input/output without a Gemini key: Apple cannot serve it.
+        case unavailableGeminiNoKey
+    }
+
+    static func translationActivationRoute(
+        engine: String?,
+        hasGeminiApiKey: Bool,
+        targetIsTibetan: Bool
+    ) -> TranslationActivationRoute {
+        let mode = TranslationEngineMode(wireValue: engine)
+        if (mode == .auto || mode == .tibetanIn) && hasGeminiApiKey {
+            return .geminiPrimary
+        }
+        if mode == .tibetanIn || (mode == .auto && targetIsTibetan) {
+            return .unavailableGeminiNoKey
+        }
+        return .appleLocalPrimary
+    }
+
+    /// Dedup + secondary-fallback suppression gate for `local_translation_unavailable`.
+    ///
+    /// When Apple `LocalTranslationPipeline` runs as the primary engine (`local` mode
+    /// or `auto` without a Gemini key), failures report `local_translation_unavailable`
+    /// once per episode (clearing on recovery so a later episode can report again).
+    ///
+    /// When it runs as a secondary fallback behind `GeminiLiveTranslateClient`, it must
+    /// NEVER emit `local_translation_unavailable` — doing so makes JS deactivate the
+    /// native session and kill Gemini's reconnect loop.
+    struct UnavailableEmissionGate: Equatable {
+        let isSecondaryFallback: Bool
+        private(set) var hasEmitted = false
+
+        init(isSecondaryFallback: Bool = false) {
+            self.isSecondaryFallback = isSecondaryFallback
+        }
+
+        /// Returns `true` iff the caller should emit `local_translation_unavailable`.
+        mutating func shouldEmit() -> Bool {
+            guard !isSecondaryFallback, !hasEmitted else { return false }
+            hasEmitted = true
+            return true
+        }
+
+        /// Clears the per-episode dedup latch after a successful prepare/translate/result.
+        mutating func markRecovered() {
+            hasEmitted = false
+        }
+    }
+
     /**
      * Availability verdict for the on-device translation hop, evaluated by
      * `LocalTranslationPipeline.probe(pairs:)`. Pure and Foundation-only so
