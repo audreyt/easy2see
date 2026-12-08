@@ -14,6 +14,7 @@ import org.json.JSONObject
 internal class GeminiLiveSession(
   private val queue: GeminiSerialQueue,
   private val sockets: WebSocket.Factory,
+  private val log: (String) -> Unit = {},
   private val onEvent: (Map<String, Any>) -> Unit,
 ) {
   var onFallback: (Boolean) -> Unit = {}
@@ -103,30 +104,52 @@ internal class GeminiLiveSession(
       .header("x-goog-api-key", key).build()
     return sockets.newWebSocket(request, object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) = queue.dispatch {
-        if (owns(webSocket, gen) && !webSocket.send(GeminiWireProtocol.setup(target, resumeHandle))) failure(webSocket)
+        if (!owns(webSocket, gen)) return@dispatch
+        log("GeminiLive: WS open target=$target standby=${webSocket === standby} resuming=${!resumeHandle.isNullOrEmpty()}")
+        if (!webSocket.send(GeminiWireProtocol.setup(target, resumeHandle))) failure(webSocket)
       }
       override fun onMessage(webSocket: WebSocket, text: String) = queue.dispatch {
         if (owns(webSocket, gen)) message(text, webSocket === standby)
       }
       override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
-      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = queue.dispatch {
-        if (!owns(webSocket, gen)) return@dispatch
-        if (response?.code in REJECTED_HTTP) reject() else failure(webSocket)
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        val code = response?.code
+        val statusMsg = response?.message
+        val bodySnippet = if (code != null) {
+          try { response.peekBody(512).string() } catch (_: Throwable) { null }
+        } else null
+        queue.dispatch {
+          if (!owns(webSocket, gen)) return@dispatch
+          val detail = sanitize(bodySnippet?.takeIf(String::isNotBlank) ?: statusMsg)
+          log("GeminiLive: WS failure http=${code ?: "none"} err=${t.javaClass.simpleName} detail=$detail")
+          if (code in REJECTED_HTTP) reject("http=$code") else failure(webSocket)
+        }
       }
       override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = queue.dispatch {
         if (!owns(webSocket, gen)) return@dispatch
+        log("GeminiLive: WS closing code=$code reason=${sanitize(reason)}")
         webSocket.close(code, null)
-        if (code in REJECTED_CLOSE) reject() else failure(webSocket)
+        if (code in REJECTED_CLOSE) reject("close=$code") else failure(webSocket)
       }
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = queue.dispatch {
-        if (owns(webSocket, gen)) failure(webSocket)
+        if (!owns(webSocket, gen)) return@dispatch
+        log("GeminiLive: WS closed code=$code reason=${sanitize(reason)}")
+        failure(webSocket)
       }
     })
   }
 
-  private fun reject() {
+  private fun reject(why: String) {
+    log("GeminiLive: WS rejected ($why) — stopping retries")
     stop()
     onRejected()
+  }
+
+  /** Keep server error diagnostics single-line, bounded, and guaranteed free of API key bytes. */
+  private fun sanitize(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    val redacted = if (key.isNotEmpty()) raw.replace(key, "[redacted]") else raw
+    return redacted.replace(Regex("\\s+"), " ").trim().take(200)
   }
 
   private fun owns(socket: WebSocket, gen: Int) =
@@ -169,6 +192,7 @@ internal class GeminiLiveSession(
       attempt = 0
       fallbackDelay?.cancel(false); fallbackDelay = null
       setFallback(false)
+      log("GeminiLive: WS setupComplete target=$target standby=$fromStandby")
       onReady()
       return
     }

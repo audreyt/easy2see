@@ -105,9 +105,37 @@ class GeminiLiveSessionTest {
     }
   }
 
-  private fun keyedClient(transport: GeminiTestTransport) = GeminiLiveTranslateClient(
+  @Test fun `rejection and lifecycle logs carry server codes without leaking key bytes`() {
+    val closeLogs = mutableListOf<String>()
+    val closeTransport = GeminiTestTransport()
+    keyedClient(closeTransport, closeLogs::add).use { client ->
+      client.configure(TranslationEngineMode.AUTO, listOf(mapOf("target" to "zh-TW")))
+      closeTransport.sockets.single().open()
+      closeTransport.sockets.single().closing(1008, "API key not valid: synthetic-key\nextra")
+      client.isActive
+    }
+    assertThat(closeLogs).anyMatch { it.contains("configure engine=auto target=zh-TW keyLen=13") }
+    assertThat(closeLogs).anyMatch { it.contains("WS open target=zh-TW") }
+    assertThat(closeLogs).anyMatch { it.contains("WS closing code=1008 reason=API key not valid: [redacted] extra") }
+    assertThat(closeLogs).anyMatch { it.contains("WS rejected (close=1008)") }
+    assertThat(closeLogs.none { it.contains("synthetic-key") }).isTrue()
+
+    val httpLogs = mutableListOf<String>()
+    val httpTransport = GeminiTestTransport()
+    keyedClient(httpTransport, httpLogs::add).use { client ->
+      client.configure(TranslationEngineMode.AUTO, listOf(mapOf("target" to "zh-TW")))
+      httpTransport.sockets.single().refuse(403, """{"error":{"message":"Forbidden for synthetic-key"}}""")
+      client.isActive
+    }
+    assertThat(httpLogs).anyMatch { it.contains("WS failure http=403") && it.contains("[redacted]") }
+    assertThat(httpLogs).anyMatch { it.contains("WS rejected (http=403)") }
+    assertThat(httpLogs.none { it.contains("synthetic-key") }).isTrue()
+  }
+
+  private fun keyedClient(transport: GeminiTestTransport, log: (String) -> Unit = {}) = GeminiLiveTranslateClient(
     keyStore = GeminiApiKeyStore().apply { setKey("synthetic-key") },
     transport = transport.transport,
+    log = log,
   )
 
   private fun GeminiLiveTranslateClient.waitForReconnect(transport: GeminiTestTransport, sockets: Int) {
