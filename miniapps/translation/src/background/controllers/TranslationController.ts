@@ -129,7 +129,17 @@ interface RichTranslationData extends TranslationData {
   provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local"
   startTime?: number
   endTime?: number
+  /** Host notice that this listener cannot run; carries no speech. */
+  unavailable?: boolean
+  unavailableReason?: string
 }
+
+/**
+ * The Android host has no on-device translator: it reports this reason for
+ * `engine: "local"`, and a `localOnly` listener then never turns the
+ * microphone on. iOS never sends it, so only Android moves to Gemini.
+ */
+const ANDROID_LOCAL_UNAVAILABLE = "android-local-translation-unavailable"
 
 interface InternalTranslationEntry {
   id: string
@@ -200,6 +210,8 @@ export class TranslationController {
   private currentTranslationDisplayText = ""
   private lastDisplayPreview: DisplayPreview | null = null
   private cloudStatus: CloudClientStatus = {status: "disconnected", audioTransport: "none"}
+  /** Why translation cannot run right now (host reason), or null while it can. */
+  private unavailableReason: string | null = null
 
   // ── Session recording (opt-in; audio + transcript to Files on session end) ──
   private readonly recorder: SessionRecorder
@@ -401,6 +413,7 @@ export class TranslationController {
       translations: this.publicTranslations(),
       displayPreview: this.lastDisplayPreview,
       cloudStatus: {...this.cloudStatus},
+      availability: {unavailableReason: this.unavailableReason},
     }
     this.ui.send("translation:snapshot", snapshot)
   }
@@ -746,6 +759,8 @@ export class TranslationController {
       this.translationCleanup = nextCleanup
       this.translationTarget = targetLanguage
       this.translationEngine = engine
+      // A new listener gets its own unavailable notice if it still cannot run.
+      this.setUnavailableReason(null)
       this.syncRecording()
       if (previousCleanup) {
         try {
@@ -776,8 +791,38 @@ export class TranslationController {
   // Translation handling
   // ───────────────────────────────────────────────────────────────────────
 
+  private setUnavailableReason(reason: string | null): void {
+    if (reason === this.unavailableReason) return
+    this.unavailableReason = reason
+    try {
+      this.ui?.send("translation:availability", {unavailableReason: reason})
+    } catch {
+      /* UI bus unavailable — the snapshot carries it on next open */
+    }
+  }
+
+  /**
+   * The host could not start this listener. Without handling, nothing
+   * happens at all: no microphone, no text, no message.
+   */
+  private handleUnavailable(reason: string): void {
+    console.log(`LocalTranslation: unavailable (${reason}) engine=${this.settings.translationEngine}`)
+    if (reason === ANDROID_LOCAL_UNAVAILABLE && this.settings.translationEngine === "local") {
+      // On-device translation does not exist on Android: use Gemini Live, which
+      // either runs or reports its own reason (no key) for the banner.
+      void this.setTranslationEngine("auto")
+      return
+    }
+    this.setUnavailableReason(reason)
+  }
+
   private async handleTranslation(data: TranslationData): Promise<void> {
     const rich = data as RichTranslationData
+    if (rich.unavailable) {
+      this.handleUnavailable(rich.unavailableReason ?? "unknown")
+      return
+    }
+    this.setUnavailableReason(null)
     const utteranceId: string | null = rich.utteranceId ?? null
     const speakerId: string | undefined = rich.speakerId
 

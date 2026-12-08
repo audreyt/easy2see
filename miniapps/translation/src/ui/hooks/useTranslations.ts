@@ -13,6 +13,7 @@ export function useTranslations() {
     audioTransport: "none",
   })
   const [isRecording, setIsRecording] = useState(false)
+  const [unavailableReason, setUnavailableReason] = useState<string | null>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -26,8 +27,10 @@ export function useTranslations() {
           translations: TranslationEntry[]
           displayPreview: DisplayPreview | null
           cloudStatus?: CloudClientStatus
+          availability?: {unavailableReason: string | null}
         }
         if (!mountedRef.current) return
+        setUnavailableReason(snap.availability?.unavailableReason ?? null)
         setTranslations(snap.translations || [])
         setDisplayPreview(snap.displayPreview ?? null)
         if (snap.cloudStatus) setCloudStatus(snap.cloudStatus)
@@ -53,6 +56,13 @@ export function useTranslations() {
       on("translation:cloud-status", (payload) => {
         if (!mountedRef.current) return
         setCloudStatus(payload as CloudClientStatus)
+      }),
+    )
+
+    offs.push(
+      on("translation:availability", (payload) => {
+        if (!mountedRef.current) return
+        setUnavailableReason((payload as {unavailableReason: string | null}).unavailableReason ?? null)
       }),
     )
 
@@ -92,6 +102,7 @@ export function useTranslations() {
     reconnect,
     displayPreview,
     cloudStatus,
+    unavailableReason,
   }
 }
 
