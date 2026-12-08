@@ -51,6 +51,32 @@ const TIBETAN_SCRIPT_RE = /[\u0F00-\u0FFF]/
 /** Glasses scene element ids. Keep them stable: a changed id rebuilds the G2 page. */
 const TRANSLATION_ELEMENT_ID = "translation"
 const ORIGINAL_BAND_ID = "original"
+const BILINGUAL_DIVIDER_ID = "bilingual-divider"
+
+/**
+ * Even G2 firmware text container minimum height (hardware-calibrated 40px:
+ * shorter containers trigger the firmware's overflow-indicator tick).
+ */
+const BILINGUAL_DIVIDER_HEIGHT = 40
+
+/**
+ * U+2500 BOX DRAWINGS LIGHT HORIZONTAL draws as a seamless 1px hairline in the
+ * Even G2 firmware font at 20px advance (measured via @evenrealities/pretext
+ * and evenhub-simulator 0.9.5). Both G2 drivers currently route `rect` through
+ * text containers with borderColor=0 (invisible) and minTextContainerHeight=40,
+ * so a 40px `text` container of U+2500 glyphs gives a crisp separator on both
+ * iOS and Android without driver changes.
+ */
+const BILINGUAL_DIVIDER_CHAR = "\u2500"
+const BILINGUAL_DIVIDER_ADVANCE_PX = 20
+const G2_TEXT_HORIZONTAL_PADDING_PX = 8 // 4px padding per side in both G2 drivers
+
+/**
+ * Single tile-row height for mixed Tibetan+firmware bilingual mode (400x100 =
+ * 2 image tiles, 3 unclipped Tibetan lines — matches the original split_bilingual
+ * band height and avoids clipping a 4th line into a 24px second tile row).
+ */
+const MIXED_BILINGUAL_BITMAP_MAX_H = 100
 
 /**
  * Box for a phone-rasterized (rich_text) element, centred in `area`. The native
@@ -60,9 +86,10 @@ function centeredBitmapBox(
   area: {x: number; y: number; w: number; h: number},
   canvasW: number,
   canvasH: number,
+  maxH = 200,
 ): {x: number; y: number; w: number; h: number} {
   const w = Math.min(400, area.w, canvasW)
-  const h = Math.min(200, area.h, canvasH)
+  const h = Math.min(maxH, area.h, canvasH)
   return {
     x: Math.max(0, area.x + Math.floor((area.w - w) / 2)),
     y: Math.max(0, area.y + Math.floor((area.h - h) / 2)),
@@ -1087,7 +1114,8 @@ export class TranslationController {
   }
 
   /**
-   * "both" mode: two stacked bands, source on top and translation below.
+   * "both" mode: two stacked bands, source on top and translation below,
+   * separated by a thin horizontal firmware-font rule (`bilingual-divider`).
    *
    * Each band is its own firmware `text` element (Even G2 TextContainer, drawn
    * in the glasses' own font) so CJK/Latin/Cyrillic captions stay crisp and cost
@@ -1096,7 +1124,8 @@ export class TranslationController {
    * G2 firmware font has no Tibetan glyphs (they render as `?`/boxes). The other
    * band stays firmware text, so e.g. Tibetan-In -> zh-TW keeps Chinese on the
    * firmware font. Firmware text has a single brightness level, so the two bands
-   * are separated by position rather than the old dim/bright two-tone render.
+   * are separated by position and the horizontal rule rather than the old
+   * dim/bright two-tone render.
    */
   private showSplitBilingualWall(originalText: string, translationText: string): void {
     this.currentOriginalDisplayText = originalText
@@ -1107,7 +1136,9 @@ export class TranslationController {
     const d = this.session.capabilities?.display
     const canvasW = d?.width ?? d?.resolution?.width ?? 576
     const canvasH = d?.height ?? d?.resolution?.height ?? 288
-    const topH = Math.floor(canvasH / 2)
+    const showDivider = d?.canPosition !== false && canvasH >= BILINGUAL_DIVIDER_HEIGHT * 3
+    const topH = showDivider ? Math.floor((canvasH - BILINGUAL_DIVIDER_HEIGHT) / 2) : Math.floor(canvasH / 2)
+    const bottomY = showDivider ? topH + BILINGUAL_DIVIDER_HEIGHT : topH
     const bands = [
       {
         id: ORIGINAL_BAND_ID,
@@ -1120,29 +1151,44 @@ export class TranslationController {
         id: TRANSLATION_ELEMENT_ID,
         text: translationText,
         tibetan: isTibetanLanguage(this.settings.targetLanguage) || TIBETAN_SCRIPT_RE.test(translationText),
-        y: topH,
-        h: canvasH - topH,
+        y: bottomY,
+        h: canvasH - bottomY,
       },
     ]
-    // Each bitmap band needs all 4 of G2's image tiles, so two Tibetan bands cannot
-    // coexist; that (rare) case keeps the single two-tone split_bilingual bitmap.
-    const elements: RenderElement[] = bands.every((band) => band.tibetan)
-      ? [
-          {
-            type: "rich_text",
-            id: TRANSLATION_ELEMENT_ID,
-            box: centeredBitmapBox({x: 0, y: 0, w: canvasW, h: canvasH}, canvasW, canvasH),
-            text: translationText,
-            spokenChars: translationText.length,
-            secondary: originalText,
-            style: {layout: "split_bilingual", dimLevel: 7, fontSize: 24},
-          },
-        ]
-      : bands.map((band) =>
-          band.tibetan
-            ? this.tibetanBitmapElement(band.id, band.text, {x: 0, y: band.y, w: canvasW, h: band.h}, canvasW, canvasH)
-            : this.firmwareTextElement(band.id, band.text, {y: band.y, h: band.h}, canvasW),
-        )
+    // Each bitmap band needs image tiles, so two Tibetan bands cannot coexist
+    // as separate inline bitmaps; that (rare) case keeps the single two-tone
+    // split_bilingual bitmap (which already draws its own hairline at y=98).
+    let elements: RenderElement[]
+    if (bands.every((band) => band.tibetan)) {
+      elements = [
+        {
+          type: "rich_text",
+          id: TRANSLATION_ELEMENT_ID,
+          box: centeredBitmapBox({x: 0, y: 0, w: canvasW, h: canvasH}, canvasW, canvasH),
+          text: translationText,
+          spokenChars: translationText.length,
+          secondary: originalText,
+          style: {layout: "split_bilingual", dimLevel: 7, fontSize: 24},
+        },
+      ]
+    } else {
+      const bitmapMaxH = showDivider ? MIXED_BILINGUAL_BITMAP_MAX_H : 200
+      const renderedBands = bands.map((band) =>
+        band.tibetan
+          ? this.tibetanBitmapElement(
+              band.id,
+              band.text,
+              {x: 0, y: band.y, w: canvasW, h: band.h},
+              canvasW,
+              canvasH,
+              bitmapMaxH,
+            )
+          : this.firmwareTextElement(band.id, band.text, {y: band.y, h: band.h}, canvasW),
+      )
+      elements = showDivider
+        ? [renderedBands[0], this.bilingualDividerElement(topH, canvasW), renderedBands[1]]
+        : renderedBands
+    }
     void this.session.display.render(elements, {includeTextLayout: true}).then((result) => {
       if (revision !== this.renderRevision) return
       const lines = bands.flatMap((band) => {
@@ -1153,13 +1199,34 @@ export class TranslationController {
     })
   }
 
+  private textBandWidth(canvasW: number): number {
+    const widthFraction = [0.7, 0.85, 1][this.settings.displayWidth] ?? 1
+    return Math.round(canvasW * widthFraction)
+  }
+
+  /** Thin 1px horizontal rule separating top/bottom bilingual bands in firmware text. */
+  private bilingualDividerElement(y: number, canvasW: number): RenderElement {
+    const w = this.textBandWidth(canvasW)
+    const usableW = Math.max(BILINGUAL_DIVIDER_ADVANCE_PX, w - G2_TEXT_HORIZONTAL_PADDING_PX)
+    const count = Math.max(1, Math.floor(usableW / BILINGUAL_DIVIDER_ADVANCE_PX))
+    return {
+      type: "text",
+      id: BILINGUAL_DIVIDER_ID,
+      box: {x: 0, y, w, h: BILINGUAL_DIVIDER_HEIGHT},
+      text: BILINGUAL_DIVIDER_CHAR.repeat(count),
+      style: {
+        maxLines: 1,
+        breakMode: "character-no-hyphen",
+      },
+    }
+  }
+
   /** A firmware-font text element: the default for every caption the G2 font can draw. */
   private firmwareTextElement(id: string, text: string, band: {y: number; h: number}, canvasW: number): RenderElement {
-    const widthFraction = [0.7, 0.85, 1][this.settings.displayWidth] ?? 1
     return {
       type: "text",
       id,
-      box: {x: 0, y: band.y, w: Math.round(canvasW * widthFraction), h: band.h},
+      box: {x: 0, y: band.y, w: this.textBandWidth(canvasW), h: band.h},
       text,
       style: {
         maxLines: this.settings.displayLines,
@@ -1182,11 +1249,12 @@ export class TranslationController {
     area: {x: number; y: number; w: number; h: number},
     canvasW: number,
     canvasH: number,
+    maxH = 200,
   ): RenderElement {
     return {
       type: "rich_text",
       id,
-      box: centeredBitmapBox(area, canvasW, canvasH),
+      box: centeredBitmapBox(area, canvasW, canvasH, maxH),
       text,
       spokenChars: text.length,
       upcoming: "",

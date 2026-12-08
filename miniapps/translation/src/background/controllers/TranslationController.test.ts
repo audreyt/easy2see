@@ -345,7 +345,7 @@ describe("TranslationController glasses display mode", () => {
     expect(renders.at(-1)).not.toContain("\n")
   })
 
-  test("switching to 'both' re-renders as two stacked firmware text bands (source top, translation bottom)", async () => {
+  test("switching to 'both' re-renders as two stacked firmware text bands with a thin horizontal divider", async () => {
     const {controller, renders, renderedElements, frames, feed} = makeDisplayController()
     await controller.start()
 
@@ -359,17 +359,23 @@ describe("TranslationController glasses display mode", () => {
     await controller.setGlassesDisplayMode("both")
 
     // The toggle itself must produce a fresh render: two firmware-font text
-    // containers with fixed boxes, never the phone-rasterized rich_text.
+    // bands separated by a 40px U+2500 hairline rule, never rich_text.
     expect(renders.length).toBeGreaterThan(renderCountBefore)
     const frame = frames.at(-1) ?? []
-    expect(frame.map((el) => el.type)).toEqual(["text", "text"])
+    expect(frame.map((el) => el.type)).toEqual(["text", "text", "text"])
     const style = {maxLines: 3, textWindow: "end"}
-    expect(frame[0]).toMatchObject({id: "original", box: {x: 0, y: 0, w: 490, h: 144}, style})
-    expect(frame[1]).toMatchObject({id: "translation", box: {x: 0, y: 144, w: 490, h: 144}, style})
+    expect(frame[0]).toMatchObject({id: "original", box: {x: 0, y: 0, w: 490, h: 124}, style})
+    expect(frame[1]).toMatchObject({
+      id: "bilingual-divider",
+      box: {x: 0, y: 124, w: 490, h: 40},
+      text: "\u2500".repeat(24),
+      style: {maxLines: 1, breakMode: "character-no-hyphen"},
+    })
+    expect(frame[2]).toMatchObject({id: "translation", box: {x: 0, y: 164, w: 490, h: 124}, style})
     expect(frame[0].text).toContain("Hello world")
     expect(frame[0].text).not.toContain("Hola mundo")
-    expect(frame[1].text).toContain("Hola mundo")
-    expect(frame[1].text).not.toContain("Hello world")
+    expect(frame[2].text).toContain("Hola mundo")
+    expect(frame[2].text).not.toContain("Hello world")
   })
 
   test("switching back to 'translation' drops the original band and keeps one firmware text element", async () => {
@@ -438,7 +444,7 @@ describe("TranslationController glasses display mode", () => {
     expect(transOnlyEl?.text).toContain("བཀྲ་ཤིས་བདེ་ལེགས།")
     expect(transOnlyEl?.spokenChars).toBe(transOnlyEl?.text?.length)
 
-    // 'both' mode: English source band is firmware text, the Tibetan band a bitmap in the bottom half.
+    // 'both' mode: English source band is firmware text, divider sits between, Tibetan bitmap centered below.
     await controller.setGlassesDisplayMode("both")
     feed({
       text: "ཐུགས་རྗེ་ཆེ་ཞུ།",
@@ -449,17 +455,107 @@ describe("TranslationController glasses display mode", () => {
       isFinal: true,
       utteranceId: "bo-both-1",
     })
-    expect(bandOf(frames.at(-1), "original")).toMatchObject({type: "text", box: {x: 0, y: 0, w: 490, h: 144}})
+    expect(bandOf(frames.at(-1), "original")).toMatchObject({type: "text", box: {x: 0, y: 0, w: 490, h: 124}})
     expect(bandOf(frames.at(-1), "original")?.text).toContain("Thank you very much.")
+    expect(bandOf(frames.at(-1), "bilingual-divider")).toMatchObject({
+      type: "text",
+      box: {x: 0, y: 124, w: 490, h: 40},
+      text: "\u2500".repeat(24),
+    })
     const tibetanBand = bandOf(frames.at(-1), "translation")
     expect(tibetanBand).toMatchObject({
       type: "rich_text",
-      box: {x: 88, y: 144, w: 400, h: 144},
+      box: {x: 88, y: 176, w: 400, h: 100},
       upcoming: "",
       style: {layout: "inline", dimLevel: 7, fontSize: 22},
     })
     expect(tibetanBand?.text).toContain("ཐུགས་རྗེ་ཆེ་ཞུ།")
     expect(tibetanBand?.spokenChars).toBe(tibetanBand?.text?.length)
+    controller.stop()
+  })
+
+  test("Tibetan-In (bo -> zh-TW) in 'both' mode places Tibetan bitmap above the firmware divider and Chinese below", async () => {
+    const {controller, frames, feed} = makeDisplayController({
+      stored: {targetLanguage: "zh-TW", glassesDisplayMode: "both", translationEngine: "tibetan_in"},
+    })
+    await controller.start()
+    feed({
+      text: "謝謝大家。",
+      originalText: "ཐུགས་རྗེ་ཆེ་ཞུ།",
+      sourceLanguage: "bo",
+      targetLanguage: "zh-TW",
+      provider: "gemini-tibetan-in",
+      isFinal: true,
+      utteranceId: "bo-in-1",
+    })
+    expect(bandOf(frames.at(-1), "original")).toMatchObject({
+      type: "rich_text",
+      box: {x: 88, y: 12, w: 400, h: 100},
+      text: "ཐུགས་རྗེ་ཆེ་ཞུ།",
+    })
+    expect(bandOf(frames.at(-1), "bilingual-divider")).toMatchObject({
+      type: "text",
+      box: {x: 0, y: 124, w: 490, h: 40},
+      text: "\u2500".repeat(24),
+    })
+    expect(bandOf(frames.at(-1), "translation")).toMatchObject({
+      type: "text",
+      box: {x: 0, y: 164, w: 490, h: 124},
+      text: "謝謝大家。",
+    })
+    controller.stop()
+  })
+
+  test("bilingual divider scales to Narrow/Medium/Wide widths, stays stable across frames, and never leaks into display preview", async () => {
+    for (const [displayWidth, expectedW, expectedCount] of [
+      ["0", 403, 19],
+      ["1", 490, 24],
+      ["2", 576, 28],
+    ] as const) {
+      const {controller, frames, uiSends, feed} = makeDisplayController({
+        stored: {targetLanguage: "zh-TW", glassesDisplayMode: "both", displayWidth},
+      })
+      await controller.start()
+      feed({text: "你好", originalText: "Hello", isFinal: false, sourceLanguage: "en", targetLanguage: "zh-TW", utteranceId: "w1"})
+      feed({text: "你好嗎", originalText: "Hello there", isFinal: true, sourceLanguage: "en", targetLanguage: "zh-TW", utteranceId: "w1"})
+      await Promise.resolve()
+
+      const div1 = bandOf(frames.at(-2), "bilingual-divider")
+      const div2 = bandOf(frames.at(-1), "bilingual-divider")
+      expect(div1).toEqual({
+        type: "text",
+        id: "bilingual-divider",
+        box: {x: 0, y: 124, w: expectedW, h: 40},
+        text: "\u2500".repeat(expectedCount),
+        style: {maxLines: 1, breakMode: "character-no-hyphen"},
+      })
+      expect(div2).toEqual(div1)
+
+      const previews = uiSends.filter((s) => s.channel === "translation:display-preview")
+      expect(previews.length).toBeGreaterThan(0)
+      for (const p of previews) {
+        expect(String(p.payload.text ?? "")).not.toContain("\u2500")
+      }
+      controller.stop()
+    }
+  })
+
+  test("non-positioning displays (canPosition: false) omit the bilingual divider", async () => {
+    const {controller, frames, session, feed} = makeDisplayController({
+      stored: {targetLanguage: "zh-TW", glassesDisplayMode: "both"},
+    })
+    ;(session.capabilities as {display: {width: number; height: number; canPosition?: boolean}}).display = {
+      width: 576,
+      height: 288,
+      canPosition: false,
+    }
+    await controller.start()
+    feed({text: "你好", originalText: "Hello", isFinal: true, sourceLanguage: "en", targetLanguage: "zh-TW", utteranceId: "g1-1"})
+
+    const frame = frames.at(-1) ?? []
+    expect(frame.map((el) => el.id)).toEqual(["original", "translation"])
+    expect(frame[0]?.box).toEqual({x: 0, y: 0, w: 490, h: 144})
+    expect(frame[1]?.box).toEqual({x: 0, y: 144, w: 490, h: 144})
     controller.stop()
   })
 
