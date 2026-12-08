@@ -650,7 +650,14 @@ class PhoneMic private constructor(private val context: Context) {
                             }
 
                             // Send PCM data to DeviceManager
-                            DeviceManager.getInstance().handlePcm(pcmData)
+                            try {
+                                DeviceManager.getInstance().handlePcm(pcmData)
+                            } catch (_: InterruptedException) {
+                                // cleanUpRecording() interrupts this thread while stopping; exit
+                                // cleanly rather than crashing the process with an uncaught interrupt.
+                                Thread.currentThread().interrupt()
+                                break
+                            }
                         } else if (readResult < 0) {
                             // AudioRecord error (ERROR, ERROR_INVALID_OPERATION, ERROR_BAD_VALUE, ERROR_DEAD_OBJECT)
                             Bridge.log("MIC: AudioRecord.read() returned error: $readResult")

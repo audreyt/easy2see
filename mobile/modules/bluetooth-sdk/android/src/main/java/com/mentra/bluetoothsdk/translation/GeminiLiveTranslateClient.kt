@@ -106,12 +106,17 @@ class GeminiLiveTranslateClient(
     true
   }
 
-  fun acceptAudio(pcm16le: ByteArray) = queue.sync {
-    if (!active || pcm16le.isEmpty()) return@sync
-    when (engine) {
-      TranslationEngineMode.AUTO -> live.acceptAudio(pcm16le)
-      TranslationEngineMode.TIBETAN_IN -> vad.append(pcm16le).forEach(::enqueueRest)
-      TranslationEngineMode.LOCAL -> Unit
+  /** Non-blocking copy-and-enqueue so audio capture threads are never blocked or interrupted here. */
+  fun acceptAudio(pcm16le: ByteArray) {
+    if (pcm16le.isEmpty()) return
+    val copy = pcm16le.copyOf()
+    queue.dispatch {
+      if (!active) return@dispatch
+      when (engine) {
+        TranslationEngineMode.AUTO -> live.acceptAudio(copy)
+        TranslationEngineMode.TIBETAN_IN -> vad.append(copy).forEach(::enqueueRest)
+        TranslationEngineMode.LOCAL -> Unit
+      }
     }
   }
 
