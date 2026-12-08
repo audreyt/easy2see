@@ -116,8 +116,9 @@ export const G2_PROFILE: DisplayProfile = {
     // Measured with @evenrealities/evenhub-simulator 0.9.5 (one glyph 8 and 16 times, difference / 8):
     // Chinese characters and full-width punctuation advance 20px, not the G1's 18. With 18, a full line
     // of spaced characters held one more than the firmware fits, and that one wrapped onto its own line.
-    // Kana and Hangul are not measured and keep the G1 values.
-    uniformScripts: {...G1_PROFILE.fontMetrics.uniformScripts, cjk: 20},
+    // Kana (あんっアンッー) advance the same 20px; Hangul syllables and jamo (가한국어를ㅋ) advance
+    // 18px. G1's 18px kana let a full line run over; its 24px Hangul wasted a quarter of each line.
+    uniformScripts: {...G1_PROFILE.fontMetrics.uniformScripts, cjk: 20, hiragana: 20, katakana: 20, korean: 18},
     // Glyph map takes priority over uniformScripts in TextMeasurer, so the
     // Cyrillic table overrides the uniform width for G2 only —
     // G1 keeps its verified uniform 18px untouched.
