@@ -1178,7 +1178,7 @@ private enum DashboardProto {
 // MARK: - EvenBLE Transport Layer
 
 /// Builds and splits payloads into BLE packets with the EvenHub transport framing
-private struct EvenBLETransport {
+struct EvenBLETransport {
     var syncId: UInt8
 
     /// Build one or more framed packets for a payload
@@ -1199,8 +1199,9 @@ private struct EvenBLETransport {
             chunks.append(Data())
         }
 
-        // If last chunk is exactly max size, we need an extra packet for CRC
-        let needExtraCrcPacket = (chunks.last!.count == maxPayload)
+        // 8-byte header + chunk + 2-byte CRC must fit within 244 bytes (ATT MTU 247 - 3),
+        // so a trailing chunk of 235 or 236 bytes needs a separate packet for the CRC.
+        let needExtraCrcPacket = (chunks.last!.count >= maxPayload - 1)
         if needExtraCrcPacket {
             chunks.append(Data())
         }
@@ -1820,6 +1821,12 @@ class G2: NSObject, SGCManager {
             }
             let packet = right ? rightWriteQueue.removeFirst() : leftWriteQueue.removeFirst()
             if let epoch = packet.notificationEpoch, epoch != notificationEpoch { continue }
+            let maxWrite = peripheral.maximumWriteValueLength(for: .withoutResponse)
+            if packet.data.count > maxWrite {
+                Bridge.log(
+                    "G2: WARN: BLE write (\(packet.data.count)B) exceeds maxWriteValueLength (\(maxWrite)B) side=\(right ? "R" : "L")"
+                )
+            }
             peripheral.writeValue(packet.data, for: char, type: .withoutResponse)
             try? await Task.sleep(nanoseconds: writePaceNanos)
         }
@@ -3946,9 +3953,9 @@ class G2: NSObject, SGCManager {
             )
         }
 
+        let isCreate = !pageCreated
         let msg: Data
-        if !pageCreated {
-            Bridge.log("G2: createPageWithContainers() - using createPageMessage (first time)")
+        if isCreate {
             msg = EvenHubProto.createPageMessage(
                 textContainers: textContainerProps,
                 imageContainers: imageContainerProps,
@@ -3956,7 +3963,6 @@ class G2: NSObject, SGCManager {
                 appId: activeMenuAppId
             )
         } else {
-            Bridge.log("G2: createPageWithContainers() - using rebuildPageMessage")
             msg = EvenHubProto.rebuildPageMessage(
                 textContainers: textContainerProps,
                 imageContainers: imageContainerProps,
@@ -3964,10 +3970,20 @@ class G2: NSObject, SGCManager {
                 appId: activeMenuAppId
             )
         }
+        let packets = sendManager.buildPackets(
+            serviceId: ServiceID.evenHub.rawValue,
+            payload: msg,
+            reserveFlag: true
+        )
+        let maxPkt = packets.map(\.count).max() ?? 0
+        let maxWriteR = rightPeripheral?.maximumWriteValueLength(for: .withoutResponse) ?? -1
+        Bridge.log(
+            "G2: createPageWithContainers() - \(isCreate ? "create" : "rebuild") total=\(textContainerProps.count + imageContainerProps.count) (text=\(textContainerProps.count) img=\(imageContainerProps.count)) bytes=\(msg.count) pkts=\(packets.count) maxPkt=\(maxPkt) maxWriteR=\(maxWriteR)"
+        )
         pageGeneration &+= 1
         lastImuReportTimestamp = nil
         uploadedTileBmpCache.removeAll()
-        sendEvenHubCommand(msg)
+        sendToGlasses(packets)
         pageCreated = true
     }
 
@@ -5039,7 +5055,56 @@ class G2: NSObject, SGCManager {
             // correlateImageAck() (called from didUpdateValueFor before this is dispatched to the
             // main actor) so it is never delayed behind a saturated main actor. Nothing to do here.
 
-            // response codes:
+            // Always log page-lifecycle responses (StartupRes field 4, RebuildRes field 8) and
+            // non-success TextRes (field 10) BEFORE the 100ms debounce so firmware rejections
+            // (1=invalid, 2=oversize, 3=outOfMemory, 7=rebuild_failed, 9=text_failed) are never
+            // swallowed.
+            for (resField, label) in [(4, "StartupRes"), (8, "RebuildRes")] {
+                if let resData = fields[resField] as? Data {
+                    var resReader = ProtobufReader(resData)
+                    let resFields = resReader.parseFields()
+                    let errorCode = resFields[1] as? Int32
+                    let summary = resFields.keys.sorted().map { k -> String in
+                        if let v = resFields[k] as? Int32 { return "\(k)=\(v)" }
+                        if let d = resFields[k] as? Data { return "\(k)=\(d.count)B" }
+                        return "\(k)=?"
+                    }.joined(separator: ",")
+                    Bridge.log(
+                        "G2: EvenHub \(label) cmd=\(cmdValue) errorCode=\(errorCode.map(String.init) ?? "nil") fields=[\(summary)]"
+                    )
+                }
+            }
+            if let textResData = fields[10] as? Data {
+                var resReader = ProtobufReader(textResData)
+                let resFields = resReader.parseFields()
+                if let errorCode = resFields[1] as? Int32, errorCode != 8 {
+                    Bridge.log("G2: EvenHub TextRes cmd=\(cmdValue) errorCode=\(errorCode)")
+                }
+            }
+
+            // If glasses sent a shutdown (cmd=9/10) or text_failed (errorCode=9), our page is gone.
+            var resetPage = (cmdValue == 9 || cmdValue == 10)
+            if resetPage {
+                Bridge.log("G2: ERROR: Glasses shutdown our EvenHub page — resetting page state")
+            }
+            for resField in [4, 6, 8, 10] {
+                if let resData = fields[resField] as? Data {
+                    var resReader = ProtobufReader(resData)
+                    let resFields = resReader.parseFields()
+                    if let errorCode = resFields[1] as? Int32, errorCode == 9 {
+                        Bridge.log(
+                            "G2: WARN: Glasses shutdown our EvenHub page — resetting page state"
+                        )
+                        resetPage = true
+                    }
+                }
+            }
+            if resetPage {
+                pageCreated = false
+                evenHubMicActive = false // mic dies with the page
+            }
+
+            // response codes debounce (non-lifecycle responses):
             let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
             if lastEvenHubResponseTimestamp != nil
                 && timestamp - lastEvenHubResponseTimestamp! < 100
@@ -5047,46 +5112,6 @@ class G2: NSObject, SGCManager {
                 return
             }
             lastEvenHubResponseTimestamp = timestamp
-
-            // Log unhandled EvenHub commands (helps debug menu selection and stock dashboard interactions)
-            // Bridge.log(
-            //     "G2: EvenHub response cmd=\(cmdValue), \(payload.count) bytes, fields=\(Array(fields.keys).sorted())"
-            // )
-
-            // Parse error codes from responses
-            // field 4 = StartupResCmd, field 6 = ImgResCmd, field 8 = RebuildResCmd, field 10 = TextResCmd
-            for resField in [4, 6, 8, 10] {
-                if let resData = fields[resField] as? Data {
-                    var resReader = ProtobufReader(resData)
-                    let resFields = resReader.parseFields()
-                    if let errorCode = resFields[1] as? Int32 {
-                        // 0=page_success, 4=img_success, 5=img_failed, 6=rebuild_success, 7=rebuild_failed, 8=text_success, 9=text_failed
-                        // Bridge.log("G2: EvenHub response field\(resField) errorCode=\(errorCode)")
-                        if errorCode == 9 {
-                            Bridge.log(
-                                "G2: WARN: Glasses shutdown our EvenHub page — resetting page state"
-                            )
-                            pageCreated = false
-                            evenHubMicActive = false // mic dies with the page
-                        }
-                    }
-                    // if let errorCode = resFields[8] as? Int32 {
-                    //     // ImgResCmd has ErrorCode in field 8
-                    //     if errorCode == 4 {
-                    //         Bridge.log("G2: img_success")
-                    //     } else {
-                    //         Bridge.log("G2: EvenHub ImgRes errorCode=\(errorCode)")
-                    //     }
-                    // }
-                }
-            }
-
-            // If glasses sent a shutdown (cmd=9/10), our page is gone — reset state
-            if cmdValue == 9 || cmdValue == 10 {
-                Bridge.log("G2: ERROR: Glasses shutdown our EvenHub page — resetting page state")
-                pageCreated = false
-                evenHubMicActive = false // mic dies with the page
-            }
         }
     }
 

@@ -1136,7 +1136,7 @@ private object CalendarProto {
 
 // ---------- EvenBLE Transport Layer ----------
 
-private object EvenBLETransport {
+internal object EvenBLETransport {
     fun buildPackets(
         syncId: Byte,
         serviceId: Byte,
@@ -1157,8 +1157,9 @@ private object EvenBLETransport {
             chunks.add(ByteArray(0))
         }
 
-        // If last chunk is exactly max size, need extra packet for CRC
-        if (chunks.last().size == maxPayload) {
+        // 8-byte header + chunk + 2-byte CRC must fit within 244 bytes (ATT MTU 247 - 3),
+        // so a trailing chunk of 235 or 236 bytes needs a separate packet for the CRC.
+        if (chunks.last().size >= maxPayload - 1) {
             chunks.add(ByteArray(0))
         }
 
@@ -1578,6 +1579,7 @@ class G2 : SGCManager() {
      * may hold at most 4 image containers (IDs from the pool below).
      */
     private val imageContainers: MutableList<ImgContainer> = mutableListOf()
+    @Volatile private var rightNegotiatedMtu: Int = 23
     private val textContainers: MutableList<TextContainer> = mutableListOf()
 
     /** Fixed pool of container IDs the page protocol expects. */
@@ -3546,27 +3548,34 @@ class G2 : SGCManager() {
                 )
             }
 
-        val msg: ByteArray
-        if (!pageCreated) {
-            Bridge.log("G2: using createPageMessage (first time)")
-            msg =
+        val isCreate = !pageCreated
+        val msg: ByteArray =
+            if (isCreate) {
                 EvenHubProto.createPageMessage(
                     textContainers = textContainerProps,
                     imageContainers = imageContainerProps,
                     magicRandom = sendManager.nextMagicRandom(),
                     appId = activeMenuAppId
                 )
-        } else {
-            Bridge.log("G2: using rebuildPageMessage")
-            msg =
+            } else {
                 EvenHubProto.rebuildPageMessage(
                     textContainers = textContainerProps,
                     imageContainers = imageContainerProps,
                     magicRandom = sendManager.nextMagicRandom(),
                     appId = activeMenuAppId
                 )
-        }
-        sendEvenHubCommand(msg)
+            }
+        val packets =
+            sendManager.buildPackets(
+                serviceId = ServiceID.EVEN_HUB.value,
+                payload = msg,
+                reserveFlag = true
+            )
+        val maxPkt = packets.maxOfOrNull { it.size } ?: 0
+        Bridge.log(
+            "G2: createPageWithContainers() - ${if (isCreate) "create" else "rebuild"} total=${textContainerProps.size + imageContainerProps.size} (text=${textContainerProps.size} img=${imageContainerProps.size}) bytes=${msg.size} pkts=${packets.size} maxPkt=$maxPkt maxWriteR=${rightNegotiatedMtu - 3}"
+        )
+        sendToGlasses(packets)
         pageCreated = true
     }
 
@@ -4634,6 +4643,9 @@ class G2 : SGCManager() {
 
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                 Bridge.log("G2: onMtuChanged $side mtu=$mtu status=$status")
+                if (side == "RIGHT" && status == BluetoothGatt.GATT_SUCCESS && mtu > 0) {
+                    rightNegotiatedMtu = mtu
+                }
                 mainHandler.post {
                     // discoverServices was deferred until MTU negotiation finishes (success or
                     // not).
@@ -5061,39 +5073,59 @@ class G2 : SGCManager() {
             // correlateImageAck() (called before this runs is posted to the main looper) so it is
             // never delayed behind a saturated main queue. Nothing to do here for ImgResCmd.
 
+            // Always log page-lifecycle responses (StartupRes field 4, RebuildRes field 8) and
+            // non-success TextRes (field 10) BEFORE the 100ms debounce so firmware rejections
+            // (1=invalid, 2=oversize, 3=outOfMemory, 7=rebuild_failed, 9=text_failed) are never
+            // swallowed.
+            for ((resField, label) in listOf(4 to "StartupRes", 8 to "RebuildRes")) {
+                val resData = fields[resField] as? ByteArray ?: continue
+                val resFields = ProtobufReader(resData).parseFields()
+                val errorCode = resFields[1] as? Int
+                val summary =
+                    resFields.keys.sorted().joinToString(",") { k ->
+                        when (val v = resFields[k]) {
+                            is Int -> "$k=$v"
+                            is ByteArray -> "$k=${v.size}B"
+                            else -> "$k=?"
+                        }
+                    }
+                Bridge.log(
+                    "G2: EvenHub $label cmd=$cmdValue errorCode=${errorCode ?: "null"} fields=[$summary]"
+                )
+            }
+            (fields[10] as? ByteArray)?.let { textResData ->
+                val errorCode = ProtobufReader(textResData).parseFields()[1] as? Int
+                if (errorCode != null && errorCode != 8) {
+                    Bridge.log("G2: EvenHub TextRes cmd=$cmdValue errorCode=$errorCode")
+                }
+            }
+
+            // If glasses sent a shutdown (cmd=9/10) or text_failed (errorCode=9), our page is gone.
+            var resetPage = (cmdValue == 9 || cmdValue == 10)
+            if (resetPage) {
+                Bridge.log("G2: ERROR: Glasses shutdown our EvenHub page — resetting page state")
+            }
+            for (resField in listOf(4, 6, 8, 10)) {
+                val resData = fields[resField] as? ByteArray ?: continue
+                val errorCode = ProtobufReader(resData).parseFields()[1] as? Int
+                if (errorCode == 9) {
+                    Bridge.log(
+                        "G2: WARN: Glasses shutdown our EvenHub page — resetting page state"
+                    )
+                    resetPage = true
+                }
+            }
+            if (resetPage) {
+                pageCreated = false
+                evenHubMicActive = false // mic dies with the page
+            }
+
             val timestamp = System.currentTimeMillis()
             val lastResponse = lastEvenHubResponseTimestamp
             if (lastResponse != null && timestamp - lastResponse < 100) {
                 return
             }
             lastEvenHubResponseTimestamp = timestamp
-
-            // If glasses sent a shutdown (cmd=9/10), our page is gone — reset state.
-            if (cmdValue == 9 || cmdValue == 10) {
-                Bridge.log("G2: ERROR: Glasses shutdown our EvenHub page — resetting page state")
-                pageCreated = false
-                evenHubMicActive = false // mic dies with the page
-            }
-
-            // Scan response fields for a shutdown/error code regardless of the debounce window.
-            // field 4 = StartupResCmd, field 6 = ImgResCmd, field 8 = RebuildResCmd, field 10 =
-            // TextResCmd
-            for (resField in listOf(4, 6, 8, 10)) {
-                val resData = fields[resField] as? ByteArray ?: continue
-                val resReader = ProtobufReader(resData)
-                val resFields = resReader.parseFields()
-                (resFields[1] as? Int)?.let { errorCode ->
-                    // 0=page_success, 4=img_success, 5=img_failed, 6=rebuild_success,
-                    // 7=rebuild_failed, 8=text_success, 9=text_failed
-                    if (errorCode == 9) {
-                        Bridge.log(
-                            "G2: WARN: Glasses shutdown our EvenHub page — resetting page state"
-                        )
-                        pageCreated = false
-                        evenHubMicActive = false // mic dies with the page
-                    }
-                }
-            }
 
             // for (resField in listOf(4, 6, 8, 10)) {
             //     val resData = fields[resField] as? ByteArray ?: continue
