@@ -14,6 +14,10 @@ type CapturedRenderEl = {
   style?: Record<string, unknown>
 }
 
+function bandOf(frame: CapturedRenderEl[] | undefined, id: string): CapturedRenderEl | undefined {
+  return frame?.find((el) => el.id === id)
+}
+
 /** Mock session that captures translation handlers and glasses render elements. */
 function makeDisplayController(arg?: string | {stored?: Record<string, string>}) {
   let translationHandler: ((data: unknown) => void) | undefined
@@ -21,6 +25,7 @@ function makeDisplayController(arg?: string | {stored?: Record<string, string>})
   let audioHandler: ((d: {data: string; sampleRate?: number; format?: string}) => void) | null = null
   const renders: string[] = []
   const renderedElements: CapturedRenderEl[] = []
+  const frames: CapturedRenderEl[][] = []
   const uiSends: Array<{channel: string; payload: Record<string, unknown>}> = []
   const storage = new Map<string, string>(
     Object.entries(typeof arg === "string" ? {targetLanguage: arg} : (arg?.stored ?? {})),
@@ -54,8 +59,14 @@ function makeDisplayController(arg?: string | {stored?: Record<string, string>})
     display: {
       render: (els: CapturedRenderEl[]) => {
         if (els.length > 0) {
-          renderedElements.push(els[0])
-          const combined = [els[0].secondary, els[0].text].filter((s): s is string => typeof s === "string" && s.length > 0).join("\n")
+          frames.push(els)
+          // The translation band is always the last element (and the only one
+          // in translation-only mode); "both" mode puts the source band first.
+          renderedElements.push(els[els.length - 1])
+          const combined = els
+            .flatMap((el) => [el.secondary, el.text])
+            .filter((s): s is string => typeof s === "string" && s.length > 0)
+            .join("\n")
           renders.push(combined)
         }
         return Promise.resolve({status: "displayed"})
@@ -125,6 +136,7 @@ function makeDisplayController(arg?: string | {stored?: Record<string, string>})
     controller,
     renders,
     renderedElements,
+    frames,
     uiSends,
     session,
     targets,
@@ -256,7 +268,7 @@ describe("TranslationController target defaults", () => {
   })
 
   test("switching into/out of tibetan_in resets active split-bilingual display partials so old text does not linger", async () => {
-    const {controller, renderedElements, feed} = makeDisplayController({
+    const {controller, frames, feed} = makeDisplayController({
       stored: {targetLanguage: "bo", glassesDisplayMode: "both"},
     })
     await controller.start()
@@ -271,8 +283,9 @@ describe("TranslationController target defaults", () => {
       isFinal: false,
       utteranceId: "u-zh-bo",
     })
-    expect(renderedElements.at(-1)?.secondary).toContain("您好，我是測試讀者")
-    expect(renderedElements.at(-1)?.text).toContain("སྐུ་ཁམས་བཟང་།")
+    // Chinese source stays on the firmware font; only the Tibetan band is a bitmap.
+    expect(bandOf(frames.at(-1), "original")).toMatchObject({type: "text", text: "您好，我是測試讀者"})
+    expect(bandOf(frames.at(-1), "translation")).toMatchObject({type: "rich_text", text: "སྐུ་ཁམས་བཟང་།"})
 
     // Flip to Tibetan-In (auto-switches target to zh-TW) -> old partials cleared!
     await controller.setTranslationEngine("tibetan_in")
@@ -287,11 +300,9 @@ describe("TranslationController target defaults", () => {
       isFinal: true,
       utteranceId: "u-bo-zh",
     })
-    const latest = renderedElements.at(-1)
-    expect(latest?.secondary).toBe("ཐུགས་རྗེ་ཆེ་ཞུ།")
-    expect(latest?.text).toBe("謝謝大家。")
-    expect(latest?.secondary).not.toContain("您好")
-    expect(latest?.text).not.toContain("སྐུ་ཁམས་བཟང་")
+    // Tibetan-In: Tibetan source band is a bitmap, the Chinese translation is firmware text.
+    expect(bandOf(frames.at(-1), "original")).toMatchObject({type: "rich_text", text: "ཐུགས་རྗེ་ཆེ་ཞུ།"})
+    expect(bandOf(frames.at(-1), "translation")).toMatchObject({type: "text", text: "謝謝大家。"})
     controller.stop()
   })
 
@@ -334,8 +345,8 @@ describe("TranslationController glasses display mode", () => {
     expect(renders.at(-1)).not.toContain("\n")
   })
 
-  test("switching to 'both' re-renders as split_bilingual rich_text with separate secondary & text bands", async () => {
-    const {controller, renders, renderedElements, feed} = makeDisplayController()
+  test("switching to 'both' re-renders as two stacked firmware text bands (source top, translation bottom)", async () => {
+    const {controller, renders, renderedElements, frames, feed} = makeDisplayController()
     await controller.start()
 
     feed({text: "Hola mundo", originalText: "Hello world", isFinal: true, utteranceId: "u1", speakerId: "1"})
@@ -347,71 +358,66 @@ describe("TranslationController glasses display mode", () => {
     const renderCountBefore = renders.length
     await controller.setGlassesDisplayMode("both")
 
-    // The toggle itself must produce a fresh split_bilingual rich_text render
-    // keeping original text in `secondary` (dim top band) and translation in
-    // `text` (bright bottom band).
+    // The toggle itself must produce a fresh render: two firmware-font text
+    // containers with fixed boxes, never the phone-rasterized rich_text.
     expect(renders.length).toBeGreaterThan(renderCountBefore)
-    const splitEl = renderedElements.at(-1)
-    expect(splitEl).toMatchObject({
-      type: "rich_text",
-      id: "translation",
-      box: {x: 88, y: 44, w: 400, h: 200},
-      style: {layout: "split_bilingual", dimLevel: 7, fontSize: 24},
-    })
-    expect(splitEl?.secondary).toContain("Hello world")
-    expect(splitEl?.secondary).not.toContain("Hola mundo")
-    expect(splitEl?.text).toContain("Hola mundo")
-    expect(splitEl?.text).not.toContain("Hello world")
-    expect(splitEl?.spokenChars).toBe(splitEl?.text?.length)
+    const frame = frames.at(-1) ?? []
+    expect(frame.map((el) => el.type)).toEqual(["text", "text"])
+    const style = {maxLines: 3, textWindow: "end"}
+    expect(frame[0]).toMatchObject({id: "original", box: {x: 0, y: 0, w: 490, h: 144}, style})
+    expect(frame[1]).toMatchObject({id: "translation", box: {x: 0, y: 144, w: 490, h: 144}, style})
+    expect(frame[0].text).toContain("Hello world")
+    expect(frame[0].text).not.toContain("Hola mundo")
+    expect(frame[1].text).toContain("Hola mundo")
+    expect(frame[1].text).not.toContain("Hello world")
   })
 
-  test("switching back to 'translation' drops the original text and restores plain text mode", async () => {
-    const {controller, renders, renderedElements, feed} = makeDisplayController()
+  test("switching back to 'translation' drops the original band and keeps one firmware text element", async () => {
+    const {controller, renders, frames, feed} = makeDisplayController()
     await controller.start()
     await controller.setGlassesDisplayMode("both")
     feed({text: "Bonjour", originalText: "Hello", isFinal: true, utteranceId: "u1", speakerId: "1"})
-    expect(renderedElements.at(-1)?.type).toBe("rich_text")
-    expect(renderedElements.at(-1)?.secondary).toContain("Hello")
+    expect(bandOf(frames.at(-1), "original")?.type).toBe("text")
+    expect(bandOf(frames.at(-1), "original")?.text).toContain("Hello")
 
     await controller.setGlassesDisplayMode("translation")
-    expect(renderedElements.at(-1)?.type).toBe("text")
+    expect(frames.at(-1)).toHaveLength(1)
+    expect(frames.at(-1)?.[0]).toMatchObject({type: "text", id: "translation", box: {x: 0, y: 0, w: 490, h: 288}})
     expect(renders.at(-1)).toContain("Bonjour")
     expect(renders.at(-1)).not.toContain("Hello")
   })
 
   test("multi-utterance 'both' mode keeps rolling heard originals and translations in separate bands", async () => {
-    const {controller, renderedElements, feed} = makeDisplayController("zh-TW")
+    const {controller, frames, feed} = makeDisplayController("zh-TW")
     await controller.start()
     await controller.setGlassesDisplayMode("both")
 
     feed({text: "各位午安。", originalText: "Good afternoon.", isFinal: true, sourceLanguage: "en", targetLanguage: "zh-TW", utteranceId: "b1"})
     feed({text: "謝謝大家。", originalText: "Thank you all.", isFinal: true, sourceLanguage: "en", targetLanguage: "zh-TW", utteranceId: "b2"})
 
-    const latest = renderedElements.at(-1)
-    expect(latest?.type).toBe("rich_text")
-    expect(latest?.secondary).toBe("Good afternoon. Thank you all.")
-    expect(latest?.text).toBe("各位午安。 謝謝大家。")
+    // Chinese stays on the firmware font.
+    expect(frames.at(-1)?.every((el) => el.type === "text")).toBe(true)
+    expect(bandOf(frames.at(-1), "original")?.text).toBe("Good afternoon. Thank you all.")
+    expect(bandOf(frames.at(-1), "translation")?.text).toBe("各位午安。 謝謝大家。")
 
     // Early interim where English arrives before lagging translation updates top band without wiping bottom band.
     feed({text: "", originalText: "Let us begin", isFinal: false, sourceLanguage: "en", targetLanguage: "zh-TW", utteranceId: "b3"})
-    const interim = renderedElements.at(-1)
-    expect(interim?.secondary).toContain("Let us begin")
-    expect(interim?.text).toBe("各位午安。 謝謝大家。")
+    expect(bandOf(frames.at(-1), "original")?.text).toContain("Let us begin")
+    expect(bandOf(frames.at(-1), "translation")?.text).toBe("各位午安。 謝謝大家。")
 
-    // Same-language passthrough in 'both' mode goes to bright bottom band without duplicating into top band.
+    // Same-language passthrough in 'both' mode goes to the bottom band without duplicating into the top band.
     feed({text: "繼續開始", isFinal: true, sourceLanguage: "zh-TW", targetLanguage: "zh-TW", utteranceId: "b4"})
-    const afterSame = renderedElements.at(-1)
-    expect(afterSame?.text).toContain("繼續開始")
-    expect(afterSame?.secondary).not.toContain("繼續開始")
+    expect(bandOf(frames.at(-1), "translation")?.text).toContain("繼續開始")
+    expect(bandOf(frames.at(-1), "original")?.text).not.toContain("繼續開始")
   })
 
-  test("Tibetan target (en -> bo-IN) ALWAYS renders via bitmap rich_text in both 'translation' and 'both' modes (never plain text)", async () => {
-    const {controller, renderedElements, feed} = makeDisplayController({
+  test("Tibetan target (en -> bo-IN) renders Tibetan via bitmap rich_text in both modes; the English band stays firmware text", async () => {
+    const {controller, renderedElements, frames, feed} = makeDisplayController({
       stored: {targetLanguage: "bo-IN", glassesDisplayMode: "translation"},
     })
     await controller.start()
 
-    // Translation-only mode: MUST emit inline full-bright rich_text (never firmware plain text!)
+    // Translation-only mode: MUST emit inline full-bright rich_text (firmware has no Tibetan glyphs)
     feed({
       text: "བཀྲ་ཤིས་བདེ་ལེགས། ང་ཚོ་མཉམ་དུ་ལས་ཀ་བྱེད།",
       originalText: "Tashi delek. Let us work together.",
@@ -432,7 +438,7 @@ describe("TranslationController glasses display mode", () => {
     expect(transOnlyEl?.text).toContain("བཀྲ་ཤིས་བདེ་ལེགས།")
     expect(transOnlyEl?.spokenChars).toBe(transOnlyEl?.text?.length)
 
-    // Switch to 'both' mode: emits split_bilingual rich_text (top dim EN, bottom bright Tibetan)
+    // 'both' mode: English source band is firmware text, the Tibetan band a bitmap in the bottom half.
     await controller.setGlassesDisplayMode("both")
     feed({
       text: "ཐུགས་རྗེ་ཆེ་ཞུ།",
@@ -443,16 +449,52 @@ describe("TranslationController glasses display mode", () => {
       isFinal: true,
       utteranceId: "bo-both-1",
     })
-    const bothEl = renderedElements.at(-1)
-    expect(bothEl).toMatchObject({
+    expect(bandOf(frames.at(-1), "original")).toMatchObject({type: "text", box: {x: 0, y: 0, w: 490, h: 144}})
+    expect(bandOf(frames.at(-1), "original")?.text).toContain("Thank you very much.")
+    const tibetanBand = bandOf(frames.at(-1), "translation")
+    expect(tibetanBand).toMatchObject({
+      type: "rich_text",
+      box: {x: 88, y: 144, w: 400, h: 144},
+      upcoming: "",
+      style: {layout: "inline", dimLevel: 7, fontSize: 22},
+    })
+    expect(tibetanBand?.text).toContain("ཐུགས་རྗེ་ཆེ་ཞུ།")
+    expect(tibetanBand?.spokenChars).toBe(tibetanBand?.text?.length)
+    controller.stop()
+  })
+
+  test("two Tibetan bands fall back to a single split_bilingual bitmap (the image-tile pool fits one band)", async () => {
+    const {controller, frames, feed} = makeDisplayController({
+      stored: {targetLanguage: "bo-IN", glassesDisplayMode: "both"},
+    })
+    await controller.start()
+    feed({
+      text: "ཐུགས་རྗེ་ཆེ་ཞུ།",
+      originalText: "བཀྲ་ཤིས་བདེ་ལེགས།",
+      sourceLanguage: "dz",
+      targetLanguage: "bo-IN",
+      provider: "gemini-live",
+      isFinal: true,
+      utteranceId: "bo-bo-1",
+    })
+    expect(frames.at(-1)).toHaveLength(1)
+    expect(frames.at(-1)?.[0]).toMatchObject({
       type: "rich_text",
       id: "translation",
       box: {x: 88, y: 44, w: 400, h: 200},
+      text: "ཐུགས་རྗེ་ཆེ་ཞུ།",
+      secondary: "བཀྲ་ཤིས་བདེ་ལེགས།",
       style: {layout: "split_bilingual", dimLevel: 7, fontSize: 24},
     })
-    expect(bothEl?.secondary).toContain("Thank you very much.")
-    expect(bothEl?.text).toContain("ཐུགས་རྗེ་ཆེ་ཞུ།")
-    expect(bothEl?.spokenChars).toBe(bothEl?.text?.length)
+    controller.stop()
+  })
+
+  test("non-Tibetan scripts (Cyrillic, Japanese, Korean, Arabic) never use the bitmap renderer", async () => {
+    const {controller, frames, feed} = makeDisplayController({stored: {targetLanguage: "ja", glassesDisplayMode: "both"}})
+    await controller.start()
+    feed({text: "こんにちは、한국어", originalText: "Привет, مرحبا", isFinal: true, sourceLanguage: "ru", targetLanguage: "ja", utteranceId: "s1"})
+    expect(frames.length).toBeGreaterThan(0)
+    expect(frames.flat().some((el) => el.type === "rich_text")).toBe(false)
     controller.stop()
   })
 

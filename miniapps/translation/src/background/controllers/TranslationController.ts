@@ -22,6 +22,7 @@
 import type {
   CloudClientStatus,
   MiniappSession,
+  RenderElement,
   TranslationData,
   TranscriptionLanguage,
   UnsubscribeFn,
@@ -46,6 +47,29 @@ function primarySubtag(code: string | undefined): string {
 }
 
 const TIBETAN_SCRIPT_RE = /[\u0F00-\u0FFF]/
+
+/** Glasses scene element ids. Keep them stable: a changed id rebuilds the G2 page. */
+const TRANSLATION_ELEMENT_ID = "translation"
+const ORIGINAL_BAND_ID = "original"
+
+/**
+ * Box for a phone-rasterized (rich_text) element, centred in `area`. The native
+ * G2 bitmap renderer caps rich_text at 400x200 (four 200x100 image tiles).
+ */
+function centeredBitmapBox(
+  area: {x: number; y: number; w: number; h: number},
+  canvasW: number,
+  canvasH: number,
+): {x: number; y: number; w: number; h: number} {
+  const w = Math.min(400, area.w, canvasW)
+  const h = Math.min(200, area.h, canvasH)
+  return {
+    x: Math.max(0, area.x + Math.floor((area.w - w) / 2)),
+    y: Math.max(0, area.y + Math.floor((area.h - h) / 2)),
+    w,
+    h,
+  }
+}
 
 function isTibetanLanguage(code: string | undefined): boolean {
   return primarySubtag(code) === "bo"
@@ -1017,6 +1041,18 @@ export class TranslationController {
     this.showTextWall(cleaned)
   }
 
+  /**
+   * "both" mode: two stacked bands, source on top and translation below.
+   *
+   * Each band is its own firmware `text` element (Even G2 TextContainer, drawn
+   * in the glasses' own font) so CJK/Latin/Cyrillic captions stay crisp and cost
+   * no phone-side rasterization or image-tile uploads. Only a band whose text is
+   * Tibetan (or whose language is Tibetan) falls back to `rich_text`, because the
+   * G2 firmware font has no Tibetan glyphs (they render as `?`/boxes). The other
+   * band stays firmware text, so e.g. Tibetan-In -> zh-TW keeps Chinese on the
+   * firmware font. Firmware text has a single brightness level, so the two bands
+   * are separated by position rather than the old dim/bright two-tone render.
+   */
   private showSplitBilingualWall(originalText: string, translationText: string): void {
     this.currentOriginalDisplayText = originalText
     this.currentTranslationDisplayText = translationText
@@ -1026,38 +1062,95 @@ export class TranslationController {
     const d = this.session.capabilities?.display
     const canvasW = d?.width ?? d?.resolution?.width ?? 576
     const canvasH = d?.height ?? d?.resolution?.height ?? 288
-    const boxW = Math.min(400, canvasW)
-    const boxH = Math.min(200, canvasH)
-    const box = {
-      x: Math.max(0, Math.floor((canvasW - boxW) / 2)),
-      y: Math.max(0, Math.floor((canvasH - boxH) / 2)),
-      w: boxW,
-      h: boxH,
-    }
-    void this.session.display
-      .render([
-        {
-          type: "rich_text",
-          id: "translation",
-          box,
-          text: translationText,
-          spokenChars: translationText.length,
-          secondary: originalText,
-          style: {
-            layout: "split_bilingual",
-            dimLevel: 7,
-            fontSize: 24,
+    const topH = Math.floor(canvasH / 2)
+    const bands = [
+      {
+        id: ORIGINAL_BAND_ID,
+        text: originalText,
+        tibetan: TIBETAN_SCRIPT_RE.test(originalText),
+        y: 0,
+        h: topH,
+      },
+      {
+        id: TRANSLATION_ELEMENT_ID,
+        text: translationText,
+        tibetan: isTibetanLanguage(this.settings.targetLanguage) || TIBETAN_SCRIPT_RE.test(translationText),
+        y: topH,
+        h: canvasH - topH,
+      },
+    ]
+    // Each bitmap band needs all 4 of G2's image tiles, so two Tibetan bands cannot
+    // coexist; that (rare) case keeps the single two-tone split_bilingual bitmap.
+    const elements: RenderElement[] = bands.every((band) => band.tibetan)
+      ? [
+          {
+            type: "rich_text",
+            id: TRANSLATION_ELEMENT_ID,
+            box: centeredBitmapBox({x: 0, y: 0, w: canvasW, h: canvasH}, canvasW, canvasH),
+            text: translationText,
+            spokenChars: translationText.length,
+            secondary: originalText,
+            style: {layout: "split_bilingual", dimLevel: 7, fontSize: 24},
           },
-        },
-      ])
-      .then(() => {
-        if (revision !== this.renderRevision) return
-        const lines = [
-          ...originalText.split("\n").filter(Boolean),
-          ...translationText.split("\n").filter(Boolean),
         ]
-        this.broadcastDisplayPreview(lines.join("\n"), lines.length > 0 ? lines : [""], isFinal)
+      : bands.map((band) =>
+          band.tibetan
+            ? this.tibetanBitmapElement(band.id, band.text, {x: 0, y: band.y, w: canvasW, h: band.h}, canvasW, canvasH)
+            : this.firmwareTextElement(band.id, band.text, {y: band.y, h: band.h}, canvasW),
+        )
+    void this.session.display.render(elements, {includeTextLayout: true}).then((result) => {
+      if (revision !== this.renderRevision) return
+      const lines = bands.flatMap((band) => {
+        const laidOut = band.tibetan ? undefined : result?.textLayout?.[band.id]?.lines.map((line) => line.text)
+        return (laidOut ?? band.text.split("\n")).filter(Boolean)
       })
+      this.broadcastDisplayPreview(lines.join("\n"), lines.length > 0 ? lines : [""], isFinal)
+    })
+  }
+
+  /** A firmware-font text element: the default for every caption the G2 font can draw. */
+  private firmwareTextElement(id: string, text: string, band: {y: number; h: number}, canvasW: number): RenderElement {
+    const widthFraction = [0.7, 0.85, 1][this.settings.displayWidth] ?? 1
+    return {
+      type: "text",
+      id,
+      box: {x: 0, y: band.y, w: Math.round(canvasW * widthFraction), h: band.h},
+      text,
+      style: {
+        maxLines: this.settings.displayLines,
+        textWindow: "end",
+        breakMode: this.settings.wordBreaking ? "character" : "word",
+      },
+    }
+  }
+
+  /**
+   * Bitmap (`rich_text`) fallback, ONLY for Tibetan: the Even G2 firmware
+   * TextContainer has no Tibetan glyphs, so Tibetan must be rasterized on the
+   * phone. Full-bright inline mode (tail-anchored rolling captions). The native
+   * renderer caps a rich_text box at 400x200, so the box is centred inside the
+   * requested area.
+   */
+  private tibetanBitmapElement(
+    id: string,
+    text: string,
+    area: {x: number; y: number; w: number; h: number},
+    canvasW: number,
+    canvasH: number,
+  ): RenderElement {
+    return {
+      type: "rich_text",
+      id,
+      box: centeredBitmapBox(area, canvasW, canvasH),
+      text,
+      spokenChars: text.length,
+      upcoming: "",
+      style: {
+        layout: "inline",
+        dimLevel: 7,
+        fontSize: 22,
+      },
+    }
   }
 
   private showTextWall(text: string): void {
@@ -1066,35 +1159,23 @@ export class TranslationController {
     const d = this.session.capabilities?.display
     const isFinal = this.currentIsFinal
 
+    const canvasW = d?.width ?? d?.resolution?.width ?? 576
+    const canvasH = d?.height ?? d?.resolution?.height ?? 288
+
     // Even G2 firmware TextContainer has no Tibetan glyphs (renders `?`/box mojibake).
     // Route any Tibetan target or Tibetan-script output through the 4-bit grayscale
     // BMP rich_text renderer (full-bright inline mode, 6 lines) instead of plain text.
+    // Everything else (Latin, CJK, Cyrillic, ...) goes to the firmware font below.
     if (isTibetanLanguage(this.settings.targetLanguage) || TIBETAN_SCRIPT_RE.test(text)) {
-      const canvasW = d?.width ?? d?.resolution?.width ?? 576
-      const canvasH = d?.height ?? d?.resolution?.height ?? 288
-      const boxW = Math.min(400, canvasW)
-      const boxH = Math.min(200, canvasH)
-      const box = {
-        x: Math.max(0, Math.floor((canvasW - boxW) / 2)),
-        y: Math.max(0, Math.floor((canvasH - boxH) / 2)),
-        w: boxW,
-        h: boxH,
-      }
       void this.session.display
         .render([
-          {
-            type: "rich_text",
-            id: "translation",
-            box,
+          this.tibetanBitmapElement(
+            TRANSLATION_ELEMENT_ID,
             text,
-            spokenChars: text.length,
-            upcoming: "",
-            style: {
-              layout: "inline",
-              dimLevel: 7,
-              fontSize: 22,
-            },
-          },
+            {x: 0, y: 0, w: canvasW, h: canvasH},
+            canvasW,
+            canvasH,
+          ),
         ])
         .then(() => {
           if (revision !== this.renderRevision) return
@@ -1104,32 +1185,13 @@ export class TranslationController {
       return
     }
 
-    const widthFraction = [0.7, 0.85, 1][this.settings.displayWidth] ?? 1
     void this.session.display
-      .render(
-        [
-          {
-            type: "text",
-            id: "translation",
-            box: {
-              x: 0,
-              y: 0,
-              w: Math.round((d?.width ?? d?.resolution?.width ?? 576) * widthFraction),
-              h: d?.height ?? d?.resolution?.height ?? 288,
-            },
-            text,
-            style: {
-              maxLines: this.settings.displayLines,
-              textWindow: "end",
-              breakMode: this.settings.wordBreaking ? "character" : "word",
-            },
-          },
-        ],
-        {includeTextLayout: true},
-      )
+      .render([this.firmwareTextElement(TRANSLATION_ELEMENT_ID, text, {y: 0, h: canvasH}, canvasW)], {
+        includeTextLayout: true,
+      })
       .then((result) => {
         if (revision !== this.renderRevision) return
-        const lines = result.textLayout?.translation?.lines.map((line) => line.text)
+        const lines = result.textLayout?.[TRANSLATION_ELEMENT_ID]?.lines.map((line) => line.text)
         if (lines) this.broadcastDisplayPreview(lines.join("\n"), lines, isFinal)
       })
   }
