@@ -14,10 +14,17 @@ internal class GeminiSessionClient(private val client: GeminiLiveTranslateClient
   override var onEvent: ((Map<String, Any>) -> Unit)?
     get() = client.onEvent
     set(value) { client.onEvent = value }
+  /**
+   * Only a refusal is terminal. A slow handshake (over 3 s), a dropped socket or a network
+   * change only puts the live session in "fallback" while it keeps reconnecting by itself.
+   * iOS covers that window with Apple on-device translation; Android has none, and
+   * reporting it as unavailable made the host stop the session and the microphone for
+   * good (the coordinator remembers the failure), so translation never came back.
+   */
   override var onUnavailable: (() -> Unit)? = null
     set(value) {
       field = value
-      client.onFallbackStateChanged = { unavailable -> if (unavailable) value?.invoke() }
+      client.onRejected = value
     }
   override fun configure(engine: TranslationEngineMode, pairs: List<Map<String, String>>) =
     client.configure(engine, pairs)

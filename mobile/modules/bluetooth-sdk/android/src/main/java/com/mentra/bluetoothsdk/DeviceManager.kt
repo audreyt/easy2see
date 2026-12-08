@@ -102,6 +102,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     @Synchronized
     fun setLocalTranslation(active: Boolean, pairs: List<Map<String, String>>, engine: String?) {
         translationSession.value.setTranslation(active, pairs, engine)
+        Bridge.log(
+            "MAN: setLocalTranslation active=$active engine=$engine " +
+                "targets=${pairs.mapNotNull { it["target"] }} needsMic=${translationSession.value.needsMicrophone}"
+        )
         setMicState()
     }
 

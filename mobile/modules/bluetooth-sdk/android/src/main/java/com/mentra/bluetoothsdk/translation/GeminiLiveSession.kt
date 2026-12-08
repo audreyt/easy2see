@@ -17,6 +17,8 @@ internal class GeminiLiveSession(
   private val onEvent: (Map<String, Any>) -> Unit,
 ) {
   var onFallback: (Boolean) -> Unit = {}
+  /** The server refused this key or setup; reconnecting cannot help, so the session stops. */
+  var onRejected: () -> Unit = {}
   var onRotation: (String?, String?) -> Unit = { _, _ -> }
   var onReady: () -> Unit = {}
   var ready = false
@@ -108,15 +110,23 @@ internal class GeminiLiveSession(
       }
       override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = queue.dispatch {
-        if (owns(webSocket, gen)) failure(webSocket)
+        if (!owns(webSocket, gen)) return@dispatch
+        if (response?.code in REJECTED_HTTP) reject() else failure(webSocket)
       }
       override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = queue.dispatch {
-        if (owns(webSocket, gen)) { webSocket.close(code, null); failure(webSocket) }
+        if (!owns(webSocket, gen)) return@dispatch
+        webSocket.close(code, null)
+        if (code in REJECTED_CLOSE) reject() else failure(webSocket)
       }
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = queue.dispatch {
         if (owns(webSocket, gen)) failure(webSocket)
       }
     })
+  }
+
+  private fun reject() {
+    stop()
+    onRejected()
   }
 
   private fun owns(socket: WebSocket, gen: Int) =
@@ -220,5 +230,12 @@ internal class GeminiLiveSession(
         if (online) connect()
       }
     }
+  }
+
+  private companion object {
+    /** Handshake refused: bad request, bad key, or no access to the model. */
+    val REJECTED_HTTP = setOf(400, 401, 403)
+    /** 1007 invalid payload (e.g. "API key not valid"), 1008 policy violation. */
+    val REJECTED_CLOSE = setOf(1007, 1008)
   }
 }
