@@ -170,7 +170,7 @@ export type LocalTranslationEvent = {
   targetLanguage?: string
   originalText?: string
   utteranceId?: string
-  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local"
+  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local" | "android-local"
 }
 
 /**

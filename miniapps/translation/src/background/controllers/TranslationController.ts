@@ -153,7 +153,7 @@ interface RichTranslationData extends TranslationData {
   originalText?: string
   transcribeLanguage?: string
   translateLanguage?: string
-  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local"
+  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local" | "android-local"
   startTime?: number
   endTime?: number
   /** Host notice that this listener cannot run; carries no speech. */
@@ -162,9 +162,9 @@ interface RichTranslationData extends TranslationData {
 }
 
 /**
- * The Android host has no on-device translator: it reports this reason for
- * `engine: "local"`, and a `localOnly` listener then never turns the
- * microphone on. iOS never sends it, so only Android moves to Gemini.
+ * Android on-device translation covers English <-> Traditional Chinese only;
+ * for other targets it reports this reason for `engine: "local"` so the
+ * controller can switch to Gemini Live instead of leaving the mic off.
  */
 const ANDROID_LOCAL_UNAVAILABLE = "android-local-translation-unavailable"
 
@@ -176,7 +176,7 @@ interface InternalTranslationEntry {
   originalText?: string
   sourceLanguage?: string
   targetLanguage: string
-  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local"
+  provider?: "gemini-live" | "gemini-tibetan-in" | "apple-local" | "android-local"
   timestamp: number | null
   isFinal: boolean
   receivedAt: number

@@ -202,15 +202,11 @@ export function Settings({
               <button
                 key={engine}
                 type="button"
-                // Android has no on-device translator; choosing it would leave the mic off.
-                disabled={engine === "local" && isAndroid}
                 onClick={() => void handleTranslationEngineChange(engine)}
                 className={`py-2.5 px-2 rounded-xl text-sm font-medium font-['Red_Hat_Display'] transition-colors ${
                   translationEngine === engine
                     ? "shadow-sm"
-                    : engine === "local" && isAndroid
-                      ? "bg-gray-50 text-gray-400 cursor-not-allowed dark:bg-zinc-800 dark:text-zinc-500"
-                      : "bg-gray-50 text-gray-900 hover:bg-gray-100 dark:bg-zinc-800 dark:text-zinc-50 dark:hover:bg-zinc-700"
+                    : "bg-gray-50 text-gray-900 hover:bg-gray-100 dark:bg-zinc-800 dark:text-zinc-50 dark:hover:bg-zinc-700"
                 }`}
                 style={translationEngine === engine ? {backgroundColor: accentColor, color: accentForeground} : {}}>
                 {label}
@@ -220,12 +216,12 @@ export function Settings({
           <p className="text-xs text-gray-600 dark:text-zinc-400 font-['Red_Hat_Display'] leading-relaxed">
             {translationEngine === "auto"
               ? isAndroid
-                ? "Audio is sent to Gemini cloud processing. On-Device translation is available on iPhone only."
+                ? "Audio is sent to Gemini cloud processing, with on-device fallback for English ↔ Traditional Chinese."
                 : "Audio is sent to Gemini cloud processing, with Apple on-device fallback for supported languages."
               : translationEngine === "tibetan_in"
                 ? "Audio is sent to Gemini cloud processing for spoken Tibetan (བོད་སྐད) translation."
                 : isAndroid
-                  ? "On-Device translation is available on iPhone only. Choose Gemini Live and add your API key."
+                  ? "Runs on this device for English ↔ Traditional Chinese. Other languages and Tibetan require Gemini Live."
                   : "Apple speech and translation run on this device. Language models may need downloading."}
           </p>
 

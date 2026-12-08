@@ -75,12 +75,13 @@ test("an activation failure is unavailable rather than active", async () => {
   expect(states.at(-1)?.reason).toBe("activation-failed")
 })
 
-test("network modes are explicit and denied when cloud speech is disabled", async () => {
+test("network modes are explicit and denied when cloud speech is disabled without local fallback", async () => {
   await coordinator.onSubscriptionChange(pairs(), "tibetan_in")
   expect(calls.at(-1)?.engine).toBe("tibetan_in")
   expect(coordinator.isActive()).toBe(true)
   features.cloudSpeech = false
-  await coordinator.onSubscriptionChange(pairs(), "auto")
+  // Tibetan output has no on-device fallback on any platform.
+  await coordinator.onSubscriptionChange([{source: "*", target: "bo-IN"}], "auto")
   expect(calls.at(-1)?.active).toBe(false)
   expect(probes).toEqual(["tibetan_in"])
 })
@@ -207,7 +208,8 @@ for (const os of ["ios", "android"]) {
       platform.OS = os
       features[feature] = false
 
-      await coordinator.onSubscriptionChange(pairs(), "auto")
+      // Tibetan output has no on-device fallback so cloudSpeech:false still gates it.
+      await coordinator.onSubscriptionChange([{source: "*", target: "bo-IN"}], "auto")
 
       expect(probes).toEqual([])
       expect(calls.at(-1)?.active).toBe(false)
@@ -216,6 +218,48 @@ for (const os of ["ios", "android"]) {
     })
   }
 }
+
+test("cloudSpeech disabled without a Gemini key still allows auto on-device translation for supported targets", async () => {
+  features.cloudSpeech = false
+
+  // iOS allows non-Tibetan targets via Apple on-device even without a key.
+  platform.OS = "ios"
+  await coordinator.onSubscriptionChange([{source: "*", target: "zh-TW"}], "auto")
+  expect(probes).toEqual(["auto"])
+  expect(coordinator.isActive()).toBe(true)
+
+  // Android allows EN and zh-TW via local AI, while refusing unsupported targets like Japanese.
+  probes = []
+  platform.OS = "android"
+  await coordinator.onSubscriptionChange([{source: "*", target: "en"}], "auto")
+  expect(probes).toEqual(["auto"])
+  expect(coordinator.isActive()).toBe(true)
+
+  probes = []
+  await coordinator.onSubscriptionChange([{source: "*", target: "ja-JP"}], "auto")
+  expect(probes).toEqual([])
+  expect(coordinator.isActive()).toBe(false)
+  expect(states.at(-1)?.reason).toBe("cloud-speech-disabled")
+})
+
+test("onLocalModelReady re-probes after a missing local Sherpa model finishes downloading", async () => {
+  platform.OS = "android"
+  const requested = [{source: "*", target: "en"}]
+  let ready = false
+  bluetoothSdk.probeLocalTranslation = async () => ({
+    available: ready,
+    reason: ready ? "android-local" : "local-stt-model-missing",
+  })
+
+  await coordinator.onSubscriptionChange(requested, "local")
+  expect(coordinator.isActive()).toBe(false)
+  expect(states.at(-1)?.reason).toBe("local-stt-model-missing")
+
+  ready = true
+  await coordinator.onLocalModelReady()
+  expect(coordinator.isActive()).toBe(true)
+  expect(calls.at(-1)).toEqual({active: true, engine: "local", pairs: requested})
+})
 
 for (const os of ["ios", "android"]) {
   for (const engine of ["auto", "tibetan_in"] as const) {
@@ -235,7 +279,7 @@ for (const os of ["ios", "android"]) {
 
 test("saving a key re-probes a network engine that cloud speech had refused", async () => {
   features.cloudSpeech = false
-  await coordinator.onSubscriptionChange(pairs(), "auto")
+  await coordinator.onSubscriptionChange([{source: "*", target: "bo-IN"}], "auto")
   expect(states.at(-1)?.reason).toBe("cloud-speech-disabled")
 
   bluetoothSdk.getGeminiApiKeyStatus = async () => ({configured: true, source: "keychain"})
@@ -269,7 +313,7 @@ test("native that cannot report a key keeps cloud speech off", async () => {
     throw new Error("old native")
   }
 
-  await coordinator.onSubscriptionChange(pairs(), "auto")
+  await coordinator.onSubscriptionChange([{source: "*", target: "bo-IN"}], "auto")
 
   expect(probes).toEqual([])
   expect(states.at(-1)?.reason).toBe("cloud-speech-disabled")

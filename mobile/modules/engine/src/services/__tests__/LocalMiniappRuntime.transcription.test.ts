@@ -204,6 +204,7 @@ test("runtime translation fanout preserves local privacy and labels native Gemin
   ]
   runtime.streamSubscribers.set("translation:*:zh-TW", new Set(["captions"]))
   runtime.forwardEvent("translation:en-US:zh-TW", {text: "private", provider: "apple-local"}, "local")
+  runtime.forwardEvent("translation:en-US:zh-TW", {text: "android", provider: "android-local"}, "local")
   runtime.forwardEvent("translation:en-US:zh-TW", {text: "cloud"}, "cloud")
   // A late Gemini event after strict local takes the pipeline cannot escape.
   runtime.forwardEvent("translation:en-US:zh-TW", {text: "stale network", provider: "gemini-tibetan-in"}, "local")
@@ -211,6 +212,7 @@ test("runtime translation fanout preserves local privacy and labels native Gemin
   runtime.forwardEvent("translation:bo:zh-TW", {text: "network", provider: "gemini-tibetan-in"}, "local")
   expect(texts(sent)).toEqual([
     ["captions", "private", "private", "local"],
+    ["captions", "private", "android", "local"],
     ["captions", "cloud", "cloud", "cloud"],
     ["captions", "network", "network", "cloud"],
   ])

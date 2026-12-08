@@ -15,8 +15,15 @@ describe("availabilityNotice", () => {
     })
   })
 
-  test("Android's missing on-device engine points to Gemini Live", () => {
-    expect(availabilityNotice("android-local-translation-unavailable")?.message).toContain("iPhone only")
+  test("Android's unsupported on-device language points to Gemini Live", () => {
+    expect(availabilityNotice("android-local-translation-unavailable")?.message).toContain("English and Traditional Chinese")
+  })
+
+  test("missing on-device speech model surfaces download notice", () => {
+    expect(availabilityNotice("local-stt-model-missing")).toEqual({
+      message: "Downloading on-device speech model. You can also add a Gemini API key in Settings.",
+      openSettings: true,
+    })
   })
 
   test("unknown reasons still say something", () => {

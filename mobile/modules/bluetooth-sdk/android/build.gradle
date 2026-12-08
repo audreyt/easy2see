@@ -371,6 +371,12 @@ dependencies {
   // raw files() .aar deps in library modules.
   dependencies.add(optionalMentraOsIntegrationDependency, "${sherpaOnnxGroup}:${sherpaOnnxArtifact}:${sherpaOnnxVersion}@aar")
 
+  // On-device EN <-> zh-TW translation fallback when Gemini is unavailable:
+  // Tier 1 Gemini Nano via AICore (ML Kit GenAI Prompt API), Tier 2 ML Kit Translate
+  // (+ bundled Apache-2.0 OpenCC s2twp tables in src/main/resources/opencc/).
+  dependencies.add(optionalMentraOsIntegrationDependency, 'com.google.mlkit:genai-prompt:1.0.0')
+  dependencies.add(optionalMentraOsIntegrationDependency, 'com.google.mlkit:translate:17.0.3')
+
   if (!publicMavenSdk) {
     // Vuzix Z100
     implementation 'com.vuzix:ultralite-sdk-android:1.8'

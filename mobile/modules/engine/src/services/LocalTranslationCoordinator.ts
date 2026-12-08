@@ -1,4 +1,5 @@
 import BluetoothSdk from "@mentra/bluetooth-sdk/internal"
+import {Platform} from "react-native"
 import {isFeatureEnabled} from "../runtime/bootstrap"
 import type {TranslationPair} from "./TranscriptionRouting"
 import type {TranslationEngine} from "./TranslationSubscriptions"
@@ -7,6 +8,33 @@ export interface LocalTranslationState {
   readonly active: boolean
   readonly engine: TranslationEngine
   readonly reason: string | null
+}
+
+function primarySubtag(tag: string | undefined): string {
+  return (tag ?? "").trim().replace(/_/g, "-").split("-")[0].toLowerCase()
+}
+
+const TRADITIONAL_CHINESE_MARKERS = new Set(["hant", "tw", "hk", "mo"])
+
+/** Android's on-device EN <-> zh-TW pipeline supports English and Traditional Chinese targets. */
+export function isAndroidLocalTranslationTarget(target: string | undefined): boolean {
+  const clean = (target ?? "").trim().replace(/_/g, "-").toLowerCase()
+  if (!clean) return false
+  const parts = clean.split("-")
+  if (parts[0] === "en") return true
+  return parts[0] === "zh" && parts.slice(1).some((part) => TRADITIONAL_CHINESE_MARKERS.has(part))
+}
+
+/**
+ * True when `engine: "auto"` can run strictly on-device without a Gemini key or cloud speech:
+ * iOS Apple Translation handles non-Tibetan targets; Android local AI handles EN <-> zh-TW.
+ */
+export function supportsLocalAutoFallback(pairs: readonly TranslationPair[], os: string): boolean {
+  if (pairs.length === 0) return false
+  if (pairs.some(({target}) => primarySubtag(target) === "bo")) return false
+  if (os === "ios") return true
+  if (os === "android") return pairs.some(({target}) => isAndroidLocalTranslationTarget(target))
+  return false
 }
 
 /**
@@ -77,6 +105,16 @@ class LocalTranslationCoordinator {
     return this.run()
   }
 
+  /** Re-probe after a required on-device Sherpa speech model finishes downloading on Android. */
+  onLocalModelReady(): Promise<void> {
+    if (this.desired.pairs.length === 0 || this.state.active) return Promise.resolve()
+    if (this.state.reason !== "local-stt-model-missing") return Promise.resolve()
+    this.failed = null
+    this.applied = null
+    this.revision++
+    return this.run()
+  }
+
   private publish(state: LocalTranslationState): void {
     if (JSON.stringify(state) === JSON.stringify(this.state)) return
     this.state = state
@@ -102,7 +140,12 @@ class LocalTranslationCoordinator {
       let reason: string | null = null
       if (pairs.length > 0) {
         if (!isFeatureEnabled("onDeviceSpeech")) reason = "on-device-speech-disabled"
-        else if (engine !== "local" && !isFeatureEnabled("cloudSpeech") && !(await ownGeminiKeyStored())) {
+        else if (
+          engine !== "local" &&
+          !isFeatureEnabled("cloudSpeech") &&
+          !(await ownGeminiKeyStored()) &&
+          !(engine === "auto" && supportsLocalAutoFallback(pairs, Platform.OS))
+        ) {
           reason = "cloud-speech-disabled"
         }
         else if (this.failed?.key === key) reason = this.failed.reason

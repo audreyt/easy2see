@@ -34,6 +34,8 @@ describe("translation privacy at the bridge", () => {
     for (const provider of ["gemini-live", "gemini-tibetan-in", undefined]) {
       expect(translationDelivery(strict, {...event, provider}, {ready: true, engine: "local"})).toBe(false)
     }
+    expect(translationDelivery(strict, {...event, provider: "android-local"}, {ready: true, engine: "local"})).toBe(true)
+    expect(translationDelivery({...preferred, engine: "auto"}, {...event, provider: "android-local"}, {ready: true, engine: "auto"})).toBe(true)
     expect(translationDelivery(strict, {...event, native: false}, {ready: false, engine: "local"})).toBe(false)
   })
   test("strict local takes the single pipeline and incompatible network listeners cannot fallback", () => {

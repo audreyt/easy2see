@@ -1,7 +1,11 @@
 import {readSpeechProcessing, translationRoutePatterns, type SpeechProcessing} from "./TranscriptionRouting"
 
 export type TranslationEngine = "local" | "auto" | "tibetan_in"
-export type TranslationProvider = "apple-local" | "gemini-live" | "gemini-tibetan-in"
+export type TranslationProvider = "apple-local" | "android-local" | "gemini-live" | "gemini-tibetan-in"
+
+export function isLocalTranslationProvider(provider: unknown): boolean {
+  return provider === "apple-local" || provider === "android-local"
+}
 
 export interface TranslationListener {
   readonly id: string
@@ -77,8 +81,8 @@ export function translationDelivery(
   if (!event.native) return translationNeedsCloud(listener, state.ready, state.engine)
   if (!state.ready || !translationUsesNative(listener, state.engine)) return false
   switch (listener.engine) {
-    case "local": return event.provider === "apple-local"
-    case "auto": return event.provider === "apple-local" || event.provider === "gemini-live"
+    case "local": return isLocalTranslationProvider(event.provider)
+    case "auto": return isLocalTranslationProvider(event.provider) || event.provider === "gemini-live"
     case "tibetan_in": return event.provider === "gemini-tibetan-in"
   }
 }
