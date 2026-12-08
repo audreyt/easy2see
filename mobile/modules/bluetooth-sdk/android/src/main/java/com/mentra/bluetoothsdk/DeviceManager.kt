@@ -90,7 +90,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     private val translationSession = lazy {
         AndroidTranslationSession(
             GeminiApiKeyStore.shared(Bridge.getContext()),
-            { GeminiSessionClient(GeminiLiveTranslateClient(Bridge.getContext())) },
+            { GeminiSessionClient(GeminiLiveTranslateClient(Bridge.getContext(), log = Bridge::log)) },
             Bridge::sendLocalTranslation,
             Bridge::sendLocalTranslationUnavailable,
         )

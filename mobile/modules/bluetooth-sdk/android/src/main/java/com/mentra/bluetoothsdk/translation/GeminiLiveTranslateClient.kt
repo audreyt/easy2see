@@ -33,6 +33,7 @@ class GeminiLiveTranslateClient(
   context: Context? = null,
   private val keyStore: GeminiApiKeyStore = context?.let(GeminiApiKeyStore::shared) ?: GeminiApiKeyStore(),
   private val transport: GeminiTranslationTransport = GeminiTranslationTransport.default,
+  private val log: (String) -> Unit = {},
 ) : AutoCloseable {
   @Volatile var onEvent: ((Map<String, Any>) -> Unit)? = null
   @Volatile var onFallbackStateChanged: ((Boolean) -> Unit)? = null
@@ -42,7 +43,7 @@ class GeminiLiveTranslateClient(
   @Volatile var onWebSocketReady: (() -> Unit)? = null
   private val queue = GeminiSerialQueue()
   private val reachability = context?.let { GeminiNetworkReachability(it.applicationContext) }
-  private val live = GeminiLiveSession(queue, transport.sockets) { onEvent?.invoke(it) }.apply {
+  private val live = GeminiLiveSession(queue, transport.sockets, log) { onEvent?.invoke(it) }.apply {
     onFallback = { enabled ->
       fallback = enabled
       onFallbackStateChanged?.invoke(enabled)
@@ -85,6 +86,7 @@ class GeminiLiveTranslateClient(
     apiKey = key
     active = true
     restSeq = 0
+    log("GeminiLive: configure engine=${engine.wireValue} target=$firstTarget keyLen=${key.length}")
     val gen = generation
     reachability?.let { network ->
       network.onChanged = { online ->
@@ -165,13 +167,19 @@ class GeminiLiveTranslateClient(
     call.timeout().timeout(18, TimeUnit.SECONDS)
     restCalls[seq] = call
     call.enqueue(object : Callback {
-      override fun onFailure(call: Call, e: IOException) { complete(null) }
+      override fun onFailure(call: Call, e: IOException) {
+        log("GeminiLive: REST tibetan_in failure err=${e.javaClass.simpleName}")
+        complete(null)
+      }
       override fun onResponse(call: Call, response: Response) {
         val result = try {
           response.use {
             if (it.isSuccessful) it.body?.string()?.let(GeminiWireProtocol::parseRest)
               ?.let { parsed -> GeminiWireProtocol.restEvent(parsed, requestTarget, seq) }
-            else null
+            else {
+              log("GeminiLive: REST tibetan_in http=${it.code}")
+              null
+            }
           }
         } catch (_: IOException) { null }
         complete(result)
