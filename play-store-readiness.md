@@ -167,16 +167,16 @@ Graphics Play requires:
 3. **Decided: foreground service types.** Three remain: connected device, microphone and
    media playback. The location type was dropped in `9fc965c26c`: no bundled miniapp uses
    location, and the engine now refuses location streams in Easy2See on Android. Each
-   remaining type needs a declaration with a description and a video; demonstration clips
-   are recorded and kept outside the repo.
+   remaining type is declared in Play with a task and a demonstration video; the clips are
+   kept outside the repo.
 4. **Kept: phone state and calendar permissions.** Pairing refuses to scan without phone
    state (`mobile/src/utils/pairing/preparePairingScan.ts`), and calendar events are sent
    to the glasses. The overlay permission was removed in `5acdac8998`.
 5. **Decision: ABIs.** The bundle is `arm64-v8a` only, which covers current phones and
    excludes 32-bit ARM phones and x86 Chromebooks.
 6. **Decided: app signing key.** Google generates it; see "Signing".
-7. **Listing graphics are candidates.** The icon export, a feature graphic made from the
-   icon, and six emulator screenshots in phone mode. Captures with glasses connected
+7. **Listing graphics.** The icon export, a feature graphic made from the icon, and
+   emulator screenshots in phone mode went out with the listing. Captures with glasses connected
    would show the product better.
 8. **Optional: size.** Android still ships the Teams-calling SDK that iOS now leaves out
    (`libACSCallingShared.so`, 15.7 MB). Easy2See does not use it; excluding it would
@@ -184,55 +184,46 @@ Graphics Play requires:
 
 ## Play Console state
 
-As of 2026-12-07:
+As of 2026-12-08:
 
 - The app record exists: Easy2See, `org.audreyt.easy2see`, English (United States), app,
   free, on a personal developer account. Play Console asks for the package name when the
   app is created.
-- Internal testing is active since 2026-12-07, with one tester. The live release is 306004209
-  (3.6.0), the third one, published 2026-12-08. No release needed a review. The opt-in link is on
-  the track's Testers tab. Until the app is reviewed, testers see the temporary name
-  "org.audreyt.easy2see (unreviewed)".
+- Production: release 306004209 (3.6.0), full rollout to 178 countries and regions (177 plus
+  "rest of world"), no release notes. It was sent for review on 2026-12-08 together with the
+  store listing, App content and store settings; Play shows the submission "In review".
+  Managed publishing is off, so the release goes live once Google approves it.
+- Internal testing is active since 2026-12-07 with one tester, on the same release. Internal
+  releases are not reviewed. The opt-in link is on the track's Testers tab. Until the app is
+  reviewed, testers see the temporary name "org.audreyt.easy2see (unreviewed)".
+- A new app is reviewed only with a release on closed testing, open testing or production;
+  until one exists Publishing overview keeps "Send app for review" disabled. Play showed no
+  closed-testing requirement (tester count or testing period) for this account.
 - Play signs releases with a key it generated; no choice or terms dialog appeared. The app
   signing certificate's SHA-256 is
   `FF:E2:F9:0E:C2:DA:90:E8:98:F2:10:C0:E8:9D:A8:73:2C:F7:FF:B3:F3:8B:55:D9:1C:62:BD:57:11:FC:2F:58`.
   The upload certificate is the keystore under "Signing".
-- At this first release Play flagged the version code as "significantly higher than your
-  previous version code" and asked for an acknowledgement that version codes cannot be
-  reduced later. Play's maximum is 2,100,000,000; the scheme under "Version codes"
-  reaches it at major version 21.
-- Play asked for no privacy policy and no permission or foreground service declaration
-  before the internal release.
-- The store listing is saved as a draft and not sent for review: descriptions, icon,
-  feature graphic, six phone screenshots, six 7-inch and six 10-inch tablet screenshots,
-  the Productivity category and the privacy
-  policy link. The contact details (email and website) are saved and published.
-- The App content forms are saved with the answers under "Data safety" and "Other forms",
-  and not sent for review. Content rating is complete: ESRB Everyone, PEGI 3, USK all
-  ages, IARC 3+. The questionnaire required accepting the IARC Terms of Use.
-- "Set up your app" shows 10 of 11 complete; "Set up your store listing" is the one left. It
-  waits for the owner's answer to the listing's AI asset declaration. Until setup is
-  complete, Play keeps "Send app for review" disabled; eight changes are listed as not sent.
-- Demonstration clips for the three foreground service types are in the owner's Google
-  Drive. Two open by link; the microphone clip still needs link sharing turned on. The
-  three declarations are approved but not entered.
-- App content lists three declarations under "Need attention", none started: Advertising
-  ID, Location permissions and Foreground service permissions. Play detects
-  `ACCESS_FINE_LOCATION`. The foreground service form wants one task chosen per type before
-  it shows its text and video fields.
+- Play flags the version code as "significantly higher than your previous version code":
+  a warning on the first internal release, an error on the first production release that
+  "Proceed anyway" acknowledges. Version codes cannot be reduced later. Play's maximum is
+  2,100,000,000; the scheme under "Version codes" reaches it at major version 21.
+- Store listing: descriptions, icon, feature graphic, six phone screenshots, six 7-inch and
+  six 10-inch tablet screenshots, the Productivity category and the privacy policy link. The
+  AI asset declaration is "Don't label assets". The contact details are published.
+- App content: every declaration is answered; none needs attention. Content rating: ESRB
+  Everyone, PEGI 3, USK all ages, IARC 3+ (the questionnaire required accepting the IARC
+  Terms of Use). Advertising ID: not used. Location permissions: fine location for "Nearby
+  devices", because Android's Bluetooth scan requires it. Foreground service permissions:
+  "Continuous data transfer to an external device", "Media playback" and "Background audio
+  input", each with a demonstration video link; with these tasks Play asks for no
+  description.
+- Play warns that the bundle has no deobfuscation file; it does not block review.
 
 ## Only you can do, in Play Console
 
-1. Done on 2026-12-07: the app record, Play App Signing with a Google-generated key, and
-   the first internal testing release.
-2. Fill in the app-content forms: privacy policy, app access, ads, content rating, target
-   audience, data safety, government apps, financial features and health.
-3. Complete the three declarations Play lists under "Need attention": Advertising ID
-   (whether the app uses it), Location permissions (which feature needs fine location, and
-   why coarse location is not enough), and the foreground service declarations for the
-   three types, each with a task chosen from Play's list, a description and a demonstration
-   video.
-4. Review the listing text and graphics before the listing goes public.
-5. Decide countries, then send the app for review. Play showed no closed-testing
-   requirement for this account, but it shows production's conditions only once the setup
-   tasks are complete.
+1. Done on 2026-12-07 and 2026-12-08: the app record, Play App Signing with a
+   Google-generated key, internal testing, the app-content forms and declarations, the store
+   listing, and the production release sent for review.
+2. Answer anything the review raises, in Play Console.
+3. After approval, check the live listing and install from Play. A copy signed with the
+   upload key must be uninstalled first.
