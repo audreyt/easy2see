@@ -772,6 +772,16 @@ export class CaptionsController {
     this.showTextWall(cleaned)
   }
 
+  /**
+   * The only glasses render path besides the clear in resetInactivityTimer.
+   * It sends a single `text` element, so the G2 draws captions in its
+   * firmware font; the host wraps with the calibrated G2 metrics and reports
+   * the lines back for the phone preview. Do not switch this to `rich_text`:
+   * that rasterizes on the phone into bitmap tiles. The one exception is
+   * Tibetan, which the G2 firmware has no glyphs for: the host driver
+   * reroutes any text element containing U+0F00–0FFF to its bitmap renderer
+   * by itself, so captions keep sending `text` for every language.
+   */
   private showTextWall(text: string): void {
     this.currentDisplayText = text
     const revision = ++this.renderRevision
