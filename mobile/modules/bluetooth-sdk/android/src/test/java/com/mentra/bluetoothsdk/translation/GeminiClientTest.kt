@@ -33,7 +33,7 @@ class GeminiClientTest {
         "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
       assertThat(socket.request().url.query).isNull()
       assertThat(socket.request().header("x-goog-api-key")).isEqualTo("synthetic-key")
-      val expected = JSONObject("""{"setup":{"model":"models/gemini-4-live-translate","generationConfig":{"responseModalities":["TEXT"],"translationConfig":{"targetLanguageCode":"bo","echoTargetLanguage":true}},"inputAudioTranscription":{},"outputAudioTranscription":{},"sessionResumption":{}}}""")
+      val expected = JSONObject("""{"setup":{"model":"models/gemini-4-live-translate","generationConfig":{"responseModalities":["AUDIO"],"translationConfig":{"targetLanguageCode":"bo","echoTargetLanguage":true}},"inputAudioTranscription":{},"outputAudioTranscription":{},"sessionResumption":{}}}""")
       assertThat(jsonValue(JSONObject(socket.sent.single()))).isEqualTo(jsonValue(expected))
     }
   }

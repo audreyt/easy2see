@@ -341,6 +341,61 @@ final class GeminiLiveTranslateTests: XCTestCase {
         XCTAssertEqual(r2?.translation, "謝謝。")
     }
 
+    @MainActor
+    func testLiveSetupRequestsAudioModalityAndSkipsModelTurnAudioFrames() {
+        let setup = GeminiLiveTranslateClient.setupMessage(targetWireTag: "zh-TW", resumeHandle: nil)
+        let inner = setup["setup"] as? [String: Any]
+        let gen = inner?["generationConfig"] as? [String: Any]
+        let modalities = gen?["responseModalities"] as? [String]
+        let tx = gen?["translationConfig"] as? [String: Any]
+        XCTAssertEqual(inner?["model"] as? String, GeminiTranslationConfig.liveModel)
+        XCTAssertEqual(modalities, ["AUDIO"])
+        XCTAssertEqual(tx?["targetLanguageCode"] as? String, "zh-TW")
+        XCTAssertEqual(tx?["echoTargetLanguage"] as? Bool, true)
+        XCTAssertNotNil(inner?["inputAudioTranscription"] as? [String: Any])
+        XCTAssertNotNil(inner?["outputAudioTranscription"] as? [String: Any])
+
+        let client = GeminiLiveTranslateClient()
+        var emitted: [[String: Any]] = []
+        client.onEvent = { emitted.append($0) }
+        XCTAssertTrue(client.configure(engine: .auto, pairs: [["source": "*", "target": "zh-TW"]], apiKeyOverride: "fake-key-for-unit-test"))
+        defer { client.shutdown() }
+
+        client.injectServerMessageForTesting(["setupComplete": [:]])
+        client.injectServerMessageForTesting([
+            "serverContent": [
+                "modelTurn": [
+                    "parts": [
+                        ["inlineData": ["mimeType": "audio/pcm;rate=24000", "data": "AAAAAAAAAAAAAAAA"]],
+                    ],
+                ],
+            ],
+        ])
+        XCTAssertTrue(emitted.isEmpty)
+
+        client.injectServerMessageForTesting([
+            "serverContent": [
+                "inputTranscription": ["text": "Hello", "languageCode": "en"],
+            ],
+        ])
+        client.injectServerMessageForTesting([
+            "serverContent": [
+                "modelTurn": [
+                    "parts": [
+                        ["inlineData": ["mimeType": "audio/pcm;rate=24000", "data": "BBBBBBBBBBBBBBBB"]],
+                    ],
+                ],
+                "outputTranscription": ["text": "你好"],
+            ],
+        ])
+        client.injectServerMessageForTesting(["serverContent": ["turnComplete": true]])
+
+        XCTAssertEqual(emitted.count, 3)
+        XCTAssertEqual(emitted.map { $0["isFinal"] as? Bool }, [false, false, true])
+        XCTAssertEqual(emitted.last?["text"] as? String, "你好")
+        XCTAssertEqual(emitted.last?["originalText"] as? String, "Hello")
+    }
+
     /// Live-fire end-to-end verification against Google's real endpoints using the production
     /// `GeminiLiveTranslateClient` (skipped unless `GEMINI_LIVE_TEST_KEY` and
     /// `GEMINI_LIVE_FIXTURE_DIR` are set in memory by the test runner).
