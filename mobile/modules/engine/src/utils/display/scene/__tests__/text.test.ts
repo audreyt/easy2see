@@ -99,6 +99,18 @@ describe("render text selection", () => {
     expect(new TextMeasurer(G2_PROFILE).measureText("字。，、")).toBe(80)
     expect(new TextMeasurer(G1_PROFILE).measureText("字")).toBe(18)
   })
+  test("G2 kana and Hangul are measured at the widths the firmware draws them", () => {
+    // evenhub-simulator 0.9.5: kana and ー advance 20px like Chinese; Hangul syllables and jamo 18px.
+    const g2 = new TextMeasurer(G2_PROFILE)
+    expect(g2.measureText("あんっアンッー")).toBe(140)
+    expect(g2.measureText("가한국어를ㅋ")).toBe(108)
+    // A padded 490px container holds 24 kana and 26 Hangul syllables per line.
+    const lines = (text: string) => processText(text, {x: 0, y: 0, w: 490, h: 288}, {}, G2_PROFILE).text.split("\n")
+    expect(lines("あ".repeat(30))[0]).toBe("あ".repeat(24))
+    expect(lines("한".repeat(30))[0]).toBe("한".repeat(26))
+    // G1 keeps its own calibration.
+    expect(new TextMeasurer(G1_PROFILE).measureText("あ한")).toBe(42)
+  })
   test("word wrapping never inserts a space the source did not have", () => {
     const box490 = {x: 0, y: 0, w: 490, h: 288}
     for (const breakMode of ["word", "strict-word"] as const) {
