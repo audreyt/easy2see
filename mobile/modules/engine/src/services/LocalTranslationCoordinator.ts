@@ -50,6 +50,9 @@ class LocalTranslationCoordinator {
     const next = {pairs, engine}
     if (JSON.stringify(next) !== JSON.stringify(this.desired)) {
       this.desired = next
+      // Stopping all listeners (e.g. closing the miniapp) ends the failed
+      // session so reopening gets a fresh probe and activation attempt.
+      if (pairs.length === 0) this.failed = null
       this.revision++
       this.publish({active: false, engine, reason: null})
     }

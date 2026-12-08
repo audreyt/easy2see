@@ -1210,6 +1210,11 @@ final class GeminiLiveTranslateClient {
                     let closeCode = task.closeCode.rawValue
                     let closeReason = self.sanitizedCloseReason(task.closeReason)
                     Bridge.log("GeminiTranslate: WS receive closed/error closeCode=\(closeCode) reason=\(closeReason)")
+                    // Drop any stored resumption handle after a server policy/inactivity close (1007/1008)
+                    // so the reconnect starts a fresh session cleanly.
+                    if closeCode == 1007 || closeCode == 1008 {
+                        self.resumeHandle = nil
+                    }
                     self.handleSocketFailure(task: task, generation: generation)
                     return
                 }

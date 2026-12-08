@@ -245,6 +245,24 @@ test("saving a key re-probes a network engine that cloud speech had refused", as
   expect(coordinator.isActive()).toBe(true)
 })
 
+test("clearing all subscriptions forgets a previous native failure so reopening retries cleanly", async () => {
+  const requested = pairs()
+  await coordinator.onSubscriptionChange(requested, "auto")
+  coordinator.onNativeUnavailable("gemini-unavailable")
+  await coordinator.onSubscriptionChange(requested, "auto")
+  expect(coordinator.isActive()).toBe(false)
+  probes = []
+  calls = []
+
+  // Closing the miniapp removes all listeners; reopening should probe and activate again.
+  await coordinator.onSubscriptionChange([])
+  await coordinator.onSubscriptionChange(requested, "auto")
+
+  expect(probes).toEqual(["auto"])
+  expect(calls.at(-1)).toEqual({active: true, engine: "auto", pairs: requested})
+  expect(coordinator.isActive()).toBe(true)
+})
+
 test("native that cannot report a key keeps cloud speech off", async () => {
   features.cloudSpeech = false
   bluetoothSdk.getGeminiApiKeyStatus = async () => {

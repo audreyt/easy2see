@@ -132,6 +132,37 @@ class GeminiLiveSessionTest {
     assertThat(httpLogs.none { it.contains("synthetic-key") }).isTrue()
   }
 
+  @Test fun `inactivity close 1008 after setupComplete reconnects cleanly without reporting unavailable`() {
+    val transport = GeminiTestTransport()
+    keyedClient(transport).use { client ->
+      val session = GeminiSessionClient(client)
+      var unavailable = 0
+      session.onUnavailable = { unavailable++ }
+      session.configure(TranslationEngineMode.AUTO, listOf(mapOf("target" to "zh-TW")))
+      val first = transport.sockets.single()
+      first.open()
+      first.receive("""{"setupComplete":{}}""")
+      first.receive("""{"sessionResumptionUpdate":{"resumable":true,"newHandle":"stale-handle"}}""")
+      client.isActive
+      assertThat(client.isWebSocketReady).isTrue()
+      assertThat(client.storedResumeHandle).isEqualTo("stale-handle")
+
+      first.closing(1008, "Session closed due to client inactivity.")
+      client.waitForReconnect(transport, 2)
+      val second = transport.sockets.last()
+      second.open()
+      second.receive("""{"setupComplete":{}}""")
+      client.isActive
+
+      assertThat(unavailable).isZero()
+      assertThat(client.isWebSocketReady).isTrue()
+      assertThat(client.storedResumeHandle).isNull()
+      // Fresh reconnect must not re-send the inactivity-closed session's handle.
+      val setup = org.json.JSONObject(second.sent.single()).getJSONObject("setup")
+      assertThat(setup.getJSONObject("sessionResumption").has("handle")).isFalse()
+    }
+  }
+
   @Test fun `modelTurn audio chunks are skipped cleanly while outputTranscription streams`() {
     val transport = GeminiTestTransport()
     keyedClient(transport).use { client ->
