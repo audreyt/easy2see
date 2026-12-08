@@ -1,5 +1,5 @@
 import { TextMeasurer } from "../measurer/TextMeasurer";
-import { isCJKCharacter, needsHyphenForBreak } from "../measurer/script-detection";
+import { isCJKCharacter, isKinsokuNoEnd, isKinsokuNoStart, needsHyphenForBreak } from "../measurer/script-detection";
 import type { WrapOptions, WrapResult, LineMetrics, BreakMode } from "./types";
 import { DEFAULT_WRAP_OPTIONS } from "./types";
 
@@ -232,8 +232,66 @@ export class TextWrapper {
       } else {
         // Character doesn't fit - need to break
 
+        // Minimal kinsoku (oidashi): keep line-start-prohibited punctuation off
+        // the start of the next line and opening brackets off the end of this
+        // line by pulling the preceding char(s) down, without exceeding maxWidthPx.
+        const lineChars = Array.from(currentLine);
+        if (char !== " " && lineChars.length > 0) {
+          const lastInLine = lineChars[lineChars.length - 1];
+          const needStartAnchor = isKinsokuNoStart(char) && !/\s/.test(lastInLine);
+          const needEndPull = isKinsokuNoEnd(lastInLine);
+
+          if (needStartAnchor || needEndPull) {
+            const carryChars: string[] = [];
+            let cut = lineChars.length;
+
+            if (needStartAnchor) {
+              while (cut > 0) {
+                const c = lineChars[cut - 1];
+                if (/\s/.test(c)) break;
+                cut--;
+                carryChars.unshift(c);
+                if (!isKinsokuNoStart(c)) break;
+              }
+            }
+            while (cut > 0 && isKinsokuNoEnd(lineChars[cut - 1])) {
+              cut--;
+              carryChars.unshift(lineChars[cut]);
+            }
+
+            const before = lineChars.slice(0, cut).join("");
+            const beforeTrimmed = opts.trimLines ? before.trimEnd() : before;
+            const nextLine = carryChars.join("") + char;
+
+            if (before.trimEnd().length > 0 && carryChars.length > 0 && this.measurer.measureText(nextLine) <= maxWidthPx) {
+              const prevBeforeBreak = lineChars[cut - 1];
+              const needsCarryHyphen =
+                useHyphen &&
+                beforeTrimmed.length >= opts.minCharsBeforeHyphen &&
+                needsHyphenForBreak(prevBeforeBreak, carryChars[0]);
+
+              if (needsCarryHyphen) {
+                const beforeWidth = this.measurer.measureText(beforeTrimmed);
+                const result = this.backoffForHyphen(beforeTrimmed, beforeWidth, maxWidthPx, hyphenWidth, opts);
+                const combinedNext = result.remainder + nextLine;
+                if (this.measurer.measureText(combinedNext) <= maxWidthPx) {
+                  lines.push(result.skipHyphen ? result.line : result.line + opts.hyphenChar);
+                  currentLine = combinedNext;
+                  currentWidth = this.measurer.measureText(currentLine);
+                  continue;
+                }
+              } else {
+                lines.push(beforeTrimmed);
+                currentLine = nextLine;
+                currentWidth = this.measurer.measureText(currentLine);
+                continue;
+              }
+            }
+          }
+        }
+
         // Determine if we need a hyphen
-        const prevChar = currentLine.length > 0 ? currentLine[currentLine.length - 1] : "";
+        const prevChar = lineChars.length > 0 ? lineChars[lineChars.length - 1] : "";
         const needsHyphen =
           useHyphen && currentLine.length >= opts.minCharsBeforeHyphen && needsHyphenForBreak(prevChar, char);
 
@@ -393,8 +451,10 @@ export class TextWrapper {
   }
 
   /**
-   * Split text into words, handling CJK characters specially.
-   * CJK characters are treated as individual "words" since they can break anywhere.
+   * Split text into words, handling CJK characters and kinsoku punctuation.
+   * CJK characters are treated as individual breakable units, except that
+   * line-start-prohibited punctuation sticks to the preceding unit and opening
+   * brackets stick to the following unit.
    * `spaced` records whether whitespace preceded the word in the source, so a
    * line rejoins CJK characters (and CJK next to Latin) without inventing a
    * space the text never had.
@@ -402,30 +462,78 @@ export class TextWrapper {
   private splitIntoWords(text: string): { word: string; spaced: boolean }[] {
     const words: { word: string; spaced: boolean }[] = [];
     let currentWord = "";
+    let pendingOpen = "";
     let spaced = false;
-    const flush = () => {
+    let openSpaced = false;
+    const flushWord = () => {
       if (currentWord) {
         words.push({ word: currentWord, spaced });
         currentWord = "";
         spaced = false;
       }
     };
+    const flushOpen = () => {
+      if (pendingOpen) {
+        words.push({ word: pendingOpen, spaced: openSpaced });
+        pendingOpen = "";
+        openSpaced = false;
+      }
+    };
 
     for (const char of text) {
       if (char === " " || char === "\t") {
-        flush();
+        flushWord();
+        flushOpen();
         spaced = true;
+      } else if (isKinsokuNoEnd(char)) {
+        // Opening bracket cannot end a line: attach to the start of what follows.
+        flushWord();
+        if (!pendingOpen) {
+          openSpaced = spaced;
+          spaced = false;
+        }
+        pendingOpen += char;
+      } else if (isKinsokuNoStart(char)) {
+        // Line-start-prohibited punctuation sticks to the preceding unit when adjacent.
+        if (currentWord) {
+          currentWord += char;
+        } else if (pendingOpen) {
+          words.push({ word: pendingOpen + char, spaced: openSpaced });
+          pendingOpen = "";
+          openSpaced = false;
+        } else if (!spaced && words.length > 0) {
+          words[words.length - 1].word += char;
+        } else if (char === "’") {
+          currentWord = char;
+        } else {
+          words.push({ word: char, spaced });
+          spaced = false;
+        }
       } else if (isCJKCharacter(char)) {
-        // CJK characters are individual words
-        flush();
-        words.push({ word: char, spaced });
-        spaced = false;
+        // CJK characters are individual breakable units
+        flushWord();
+        if (pendingOpen) {
+          words.push({ word: pendingOpen + char, spaced: openSpaced });
+          pendingOpen = "";
+          openSpaced = false;
+        } else {
+          words.push({ word: char, spaced });
+          spaced = false;
+        }
       } else {
-        currentWord += char;
+        if (pendingOpen) {
+          currentWord = pendingOpen + char;
+          spaced = openSpaced;
+          pendingOpen = "";
+          openSpaced = false;
+        } else {
+          currentWord += char;
+        }
       }
     }
 
-    flush();
+    flushWord();
+    flushOpen();
 
     return words;
   }
@@ -445,16 +553,19 @@ export class TextWrapper {
       const char = chars[i];
       const charWidth = this.measurer.measureChar(char);
       const isLastChar = i === chars.length - 1;
+      const prevChar = currentLine.length > 0 ? Array.from(currentLine).pop()! : "";
+      const kinsokuBoundary =
+        isKinsokuNoStart(char) || isKinsokuNoEnd(char) || isKinsokuNoStart(prevChar) || isKinsokuNoEnd(prevChar);
 
       // Check if we need to break (leaving room for hyphen if not last char)
-      const widthNeeded = isLastChar ? charWidth : charWidth + hyphenWidth;
+      const widthNeeded = isLastChar || kinsokuBoundary ? charWidth : charWidth + hyphenWidth;
 
       if (currentWidth + widthNeeded <= maxWidthPx) {
         currentLine += char;
         currentWidth += charWidth;
       } else {
         // Need to break - back off if needed to fit hyphen
-        if (currentLine.length >= opts.minCharsBeforeHyphen) {
+        if (!kinsokuBoundary && currentLine.length >= opts.minCharsBeforeHyphen) {
           const result = this.backoffForHyphen(currentLine, currentWidth, maxWidthPx, hyphenWidth, opts);
           if (result.skipHyphen) {
             lines.push(result.line);
@@ -464,7 +575,7 @@ export class TextWrapper {
           currentLine = result.remainder + char;
           currentWidth = this.measurer.measureText(currentLine);
         } else {
-          // Not enough chars for hyphen, just break
+          // Not enough chars for hyphen (or CJK punctuation run), just break
           if (currentLine) {
             lines.push(currentLine);
           }
@@ -511,6 +622,19 @@ export class TextWrapper {
       if (adjustedLine.length > 0 && adjustedLine[adjustedLine.length - 1] === " ") {
         // Trim trailing space from the line
         adjustedLine = adjustedLine.trimEnd();
+        return { line: adjustedLine, remainder, skipHyphen: true };
+      }
+
+      if (adjustedLine.length > 0 && isKinsokuNoEnd(adjustedLine[adjustedLine.length - 1])) {
+        const prefix = Array.from(adjustedLine);
+        let popped = "";
+        while (prefix.length > 0 && isKinsokuNoEnd(prefix[prefix.length - 1])) {
+          popped = prefix.pop()! + popped;
+        }
+        const trimmed = prefix.join("").trimEnd();
+        if (trimmed.length > 0) {
+          return { line: trimmed, remainder: popped + remainder, skipHyphen: true };
+        }
         return { line: adjustedLine, remainder, skipHyphen: true };
       }
     }
