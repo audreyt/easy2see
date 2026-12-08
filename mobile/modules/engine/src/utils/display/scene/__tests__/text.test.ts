@@ -127,6 +127,84 @@ describe("render text selection", () => {
       ])
     }
   })
+  test("kinsoku keeps closing punctuation off line starts and opening brackets off line ends", () => {
+    const box490 = {x: 0, y: 0, w: 490, h: 288}
+    const g2 = new TextMeasurer(G2_PROFILE)
+    const maxInnerPx = 490 - 2 * G2_PROFILE.textPaddingPx!
+
+    for (const breakMode of ["word", "strict-word", "character", "character-no-hyphen"] as const) {
+      // Exact captions-zh-TW-top repro: 24 chars before "，" must pull "定" down so "，" never starts a line.
+      const sentence = "我們今天要討論的是數位民主如何讓每個人都能參與公共政策的制定，而且不需要額外的成本。"
+      const caption = processText(sentence.repeat(2), box490, {maxLines: 3, textWindow: "end", breakMode}, G2_PROFILE)
+      const capLines = caption.text.split("\n")
+      expect(capLines).toHaveLength(3)
+      for (const line of capLines) {
+        expect(line[0]).not.toBe("，")
+        expect(g2.measureText(line)).toBeLessThanOrEqual(maxInnerPx)
+      }
+      expect(capLines[2]).toStartWith("定，")
+
+      // Closing punctuation and brackets (。、」！？）ー) never start a line; consecutive marks stick together.
+      for (const tail of ["。", "、", "」", "！", "？", "）", "ー", "。」", "？！"]) {
+        const res = processText("字".repeat(24) + tail + "後", box490, {breakMode}, G2_PROFILE)
+        const lines = res.text.split("\n")
+        expect(lines).toEqual(["字".repeat(23), `字${tail}後`])
+        for (const line of lines) expect(g2.measureText(line)).toBeLessThanOrEqual(maxInnerPx)
+      }
+      // Second closing mark past the edge pulls both marks and their preceding char together.
+      expect(processText("字".repeat(22) + "界。」後", box490, {breakMode}, G2_PROFILE).text.split("\n")).toEqual([
+        "字".repeat(22),
+        "界。」後",
+      ])
+
+      // Opening brackets never end a line; short 「定」 keeps both brackets attached.
+      for (const open of ["「", "『", "（", "【"]) {
+        const res = processText("字".repeat(23) + open + "數位", box490, {breakMode}, G2_PROFILE)
+        expect(res.text.split("\n")).toEqual(["字".repeat(23), `${open}數位`])
+      }
+      expect(processText("字".repeat(22) + "「定」後", box490, {breakMode}, G2_PROFILE).text.split("\n")).toEqual([
+        "字".repeat(22),
+        "「定」後",
+      ])
+
+      // Legal break between closing punctuation and opening bracket: "，" ends line 1, "「" starts line 2.
+      expect(processText("字".repeat(23) + "，「而且", box490, {breakMode}, G2_PROFILE).text.split("\n")).toEqual([
+        "字".repeat(23) + "，",
+        "「而且",
+      ])
+
+      // Source offsets remain exact across kinsoku breaks.
+      const full = "字".repeat(23) + "定，而且「測試」"
+      const sl = sourceLines(full, 490, {breakMode}, G2_PROFILE)
+      expect(sl.map((l) => full.slice(l.start, l.end))).toEqual(sl.map((l) => l.text))
+      expect(sl.map((l) => l.text).join("")).toBe(full)
+    }
+
+    // Mixed Latin + CJK punctuation/brackets and hyphen backoff past an opening bracket stay clean.
+    const wrapper = new TextWrapper(g2)
+    expect(processText("字".repeat(22) + "界。Hello", box490, {breakMode: "word"}, G2_PROFILE).text.split("\n")).toEqual([
+      "字".repeat(22) + "界。",
+      "Hello",
+    ])
+    expect(processText("字".repeat(22) + "「Wa", box490, {breakMode: "character"}, G2_PROFILE).text.split("\n")).toEqual([
+      "字".repeat(22),
+      "「Wa",
+    ])
+    // English contractions, curly quotes with ASCII punctuation, and degenerate punctuation runs stay safe.
+    expect(wrapper.wrap("don’t break “hello”, world", {maxWidthPx: 140, breakMode: "word"}).lines).toEqual([
+      "don’t break",
+      "“hello”, world",
+    ])
+    for (const run of ["。".repeat(30), "「".repeat(30)]) {
+      for (const breakMode of ["word", "character", "character-no-hyphen"] as const) {
+        const wrapped = wrapper.wrap(run, {maxWidthPx: maxInnerPx, breakMode})
+        expect(wrapped.lines.join("")).toBe(run)
+        for (const line of wrapped.lines) expect(g2.measureText(line)).toBeLessThanOrEqual(maxInnerPx)
+      }
+    }
+    // Narrow box that only fits one CJK char never overflows or loops.
+    expect(wrapper.wrap("你好，", {maxWidthPx: 20, breakMode: "character"}).lines).toEqual(["你", "好", "，"])
+  })
   test("a positioned G2 text box without line options also wraps inside the container padding", () => {
     const measurer = new TextMeasurer(G2_PROFILE)
     const scene = processScene(

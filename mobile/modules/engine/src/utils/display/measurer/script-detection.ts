@@ -180,9 +180,78 @@ export function isUnsupportedScript(char: string): boolean {
 }
 
 /**
+ * Minimal CJK kinsoku (禁則) sets for line-break rules.
+ * - Line-start prohibited (行頭禁則): closing punctuation and brackets that
+ *   must not begin a wrapped line.
+ * - Line-end prohibited (行末禁則): opening brackets and quotes that must not
+ *   end a wrapped line.
+ */
+const KINSOKU_NO_START = new Set([
+  "、",
+  "。",
+  "，",
+  "．",
+  "：",
+  "；",
+  "！",
+  "？",
+  "·",
+  "‧",
+  "・",
+  "ー",
+  "々",
+  "」",
+  "』",
+  "】",
+  "〕",
+  "〗",
+  "〙",
+  "〛",
+  "〉",
+  "》",
+  "）",
+  "］",
+  "｝",
+  "”",
+  "’",
+])
+
+const KINSOKU_NO_END = new Set([
+  "「",
+  "『",
+  "【",
+  "〔",
+  "〖",
+  "〘",
+  "〚",
+  "〈",
+  "《",
+  "（",
+  "［",
+  "｛",
+  "“",
+  "‘",
+])
+
+/**
+ * Check if a character is prohibited at the start of a wrapped line (行頭禁則).
+ */
+export function isKinsokuNoStart(char: string): boolean {
+  return KINSOKU_NO_START.has(char)
+}
+
+/**
+ * Check if a character is prohibited at the end of a wrapped line (行末禁則).
+ */
+export function isKinsokuNoEnd(char: string): boolean {
+  return KINSOKU_NO_END.has(char)
+}
+
+/**
  * Check if breaking between two characters requires a hyphen.
  * Returns false for:
  * - Breaking after CJK characters (can break anywhere)
+ * - Breaking around CJK/kinsoku punctuation or brackets
  * - Breaking before or after spaces
  * - Breaking after punctuation
  */
@@ -194,6 +263,16 @@ export function needsHyphenForBreak(charBefore: string, charAfter: string): bool
 
   // No hyphen needed before CJK
   if (isCJKCharacter(charAfter)) {
+    return false
+  }
+
+  // No hyphen needed around kinsoku punctuation/brackets
+  if (
+    isKinsokuNoStart(charBefore) ||
+    isKinsokuNoStart(charAfter) ||
+    isKinsokuNoEnd(charBefore) ||
+    isKinsokuNoEnd(charAfter)
+  ) {
     return false
   }
 
