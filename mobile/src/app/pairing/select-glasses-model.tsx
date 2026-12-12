@@ -1,6 +1,6 @@
 import {DeviceTypes, SETTINGS, useSetting} from "@mentra/engine"
 import {useRef} from "react"
-import {View, Pressable, Platform, ScrollView, Image} from "react-native"
+import {View, Pressable, ScrollView, Image} from "react-native"
 
 import {EvenRealitiesLogo} from "@/components/brands/EvenRealitiesLogo"
 import {MentraLogo} from "@/components/brands/MentraLogo"
@@ -86,16 +86,12 @@ export default function SelectGlassesModelScreen() {
     {deviceModel: DeviceTypes.Z100, key: "vuzix-z100", modelId: "vuzix-z100"},
     {deviceModel: DeviceTypes.NEX, key: "mentra_nex", modelId: "mentra-display"},
     {deviceModel: DeviceTypes.NIMO, key: "nimo", modelId: "nimo"},
+    {deviceModel: DeviceTypes.MEMOMIND_ONE, key: "memomind_one", modelId: "memomind-one"},
   ]
-  const memoMindOption: GlassesOption = {
-    deviceModel: DeviceTypes.MEMOMIND_ONE,
-    key: "memomind_one",
-    modelId: "memomind-one",
-  }
 
   const deployment = deploymentStore.getActive()
   const allowedModels = deployment.manifest.glasses.allowedModelsOverride
-  const glassesOptions = (Platform.OS === "ios" ? [...sharedOptions, memoMindOption] : sharedOptions).filter(
+  const glassesOptions = sharedOptions.filter(
     (option) => allowedModels === null || allowedModels.includes(option.modelId),
   )
 

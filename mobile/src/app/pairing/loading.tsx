@@ -77,8 +77,8 @@ export default function GlassesPairingLoadingScreen() {
   useEffect(() => {
     pairingTimingStartRef.current = Date.now()
     pairingTimingLastRef.current = pairingTimingStartRef.current
-    logPairingTiming("loading_mount", `deviceModel=${deviceModel} deviceName=${deviceName ?? ""}`)
-  }, [deviceModel, deviceName, logPairingTiming])
+    logPairingTiming("loading_mount", `deviceModel=${deviceModel}`)
+  }, [deviceModel, logPairingTiming])
 
   useEffect(() => {
     const target = {deviceModel, deviceName}
@@ -107,7 +107,7 @@ export default function GlassesPairingLoadingScreen() {
   }, [logPairingTiming])
 
   const handleGoBack = useCallback(() => {
-    console.log(`PAIRFLOW: loading_cancel model=${deviceModel} name=${deviceName ?? ""}`)
+    console.log(`PAIRFLOW: loading_cancel model=${deviceModel}`)
     pairingStoppedRef.current = true
     hasNavigatedRef.current = true
     if (pairingKickoffTimerRef.current) {
@@ -118,11 +118,11 @@ export default function GlassesPairingLoadingScreen() {
       clearTimeout(navigationTimerRef.current)
       navigationTimerRef.current = null
     }
-    void engine.pairing.abandonAttempt().catch((cleanupError) => {
-      console.warn("Pairing cancellation cleanup failed:", cleanupError)
+    void engine.pairing.abandonAttempt().catch(() => {
+      console.warn("Pairing cancellation cleanup failed")
     })
     goBack()
-  }, [deviceModel, deviceName, goBack])
+  }, [deviceModel, goBack])
 
   const handlePairFailure = useCallback(
     (error: string) => {
@@ -130,7 +130,7 @@ export default function GlassesPairingLoadingScreen() {
       // A failure after the success screen was pushed, or after the user left, is ignored.
       const successPending = navigationTimerRef.current !== null
       if (pairingStoppedRef.current || (hasNavigatedRef.current && !successPending)) return
-      console.log(`PAIRFLOW: loading_fail error=${error} model=${deviceModel} name=${deviceName ?? ""}`)
+      console.log(`PAIRFLOW: loading_fail model=${deviceModel}`)
       pairingStoppedRef.current = true
       hasNavigatedRef.current = true
       if (pairingKickoffTimerRef.current) {
@@ -141,8 +141,8 @@ export default function GlassesPairingLoadingScreen() {
         clearTimeout(navigationTimerRef.current)
         navigationTimerRef.current = null
       }
-      void engine.pairing.abandonAttempt().catch((cleanupError) => {
-        console.warn("Pairing failure cleanup failed:", cleanupError)
+      void engine.pairing.abandonAttempt().catch(() => {
+        console.warn("Pairing failure cleanup failed")
       })
       if (error === "errors:pairNeedDisconnect" || (deviceModel === DeviceTypes.G2 && isG2RecoveryError(error))) {
         replace("/pairing/unpair-even", {deviceModel, error})
@@ -150,7 +150,7 @@ export default function GlassesPairingLoadingScreen() {
       }
       replace("/pairing/failure", {error, deviceModel})
     },
-    [deviceModel, deviceName, replace],
+    [deviceModel, replace],
   )
 
   useEffect(() => {
@@ -169,17 +169,16 @@ export default function GlassesPairingLoadingScreen() {
       pairingKickoffTimerRef.current = null
       if (pairingStoppedRef.current) return
       pairingKickoffStartedRef.current = true
-      console.log(`PAIRFLOW: loading_kickoff model=${deviceModel} name=${deviceName ?? ""}`)
+      console.log(`PAIRFLOW: loading_kickoff model=${deviceModel}`)
       logPairingTiming("pairing_kickoff")
       void engine.pairing
         .pair(selectedDevice)
         .then(() => {
-          console.log(`PAIRFLOW: loading_kickoff result=started name=${deviceName ?? ""}`)
+          console.log("PAIRFLOW: loading_kickoff result=started")
           setPairingKickoffComplete(true)
         })
-        .catch((error) => {
-          console.log(`PAIRFLOW: loading_kickoff result=failed name=${deviceName ?? ""} error=${String(error)}`)
-          console.error("Failed to connect to selected device:", error)
+        .catch(() => {
+          console.warn("PAIRFLOW: loading_kickoff result=failed")
           if (pairingStoppedRef.current || hasNavigatedRef.current) return
           handlePairFailure("errors:pairingCouldNotStart")
         })
@@ -231,7 +230,7 @@ export default function GlassesPairingLoadingScreen() {
 
     hasNavigatedRef.current = true
     console.log(
-      `PAIRFLOW: loading_navigate route=/pairing/success model=${deviceModel} name=${deviceName ?? ""} audioSetup=${
+      `PAIRFLOW: loading_navigate route=/pairing/success model=${deviceModel} audioSetup=${
         audioSetup.state
       }`,
     )
@@ -247,7 +246,6 @@ export default function GlassesPairingLoadingScreen() {
     replace,
     deviceModel,
     ar99ProjectName,
-    deviceName,
     logPairingTiming,
     audioSetup.state,
   ])
@@ -272,11 +270,10 @@ export default function GlassesPairingLoadingScreen() {
     console.log(
       `PAIRFLOW: loading_state focused=${isFocused} kickoffComplete=${pairingKickoffComplete} targetReady=${selectedTargetReady} audioSetup=${
         audioSetup.state
-      } booting=${showGlassesBooting} model=${deviceModel} name=${deviceName ?? ""}`,
+      } booting=${showGlassesBooting} model=${deviceModel}`,
     )
   }, [
     deviceModel,
-    deviceName,
     isFocused,
     audioSetup.state,
     pairingKickoffComplete,

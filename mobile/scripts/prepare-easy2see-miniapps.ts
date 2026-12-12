@@ -3,7 +3,8 @@ import {join, resolve} from "node:path"
 import {buildBundle} from "../../sdk/miniapp-cli/src/pack"
 
 const root = resolve(import.meta.dir, "../..")
-const output = join(root, "mobile/assets/easy2see-generated")
+const sottoOnly = process.env.EASY2SEE_SOTTO_ONLY === "1"
+const output = join(root, "mobile/assets/easy2see-generated", sottoOnly ? "sotto" : "")
 const apps = [
   ["captions", "com.mentra.captions"],
   ["translation", "com.mentra.translation"],
@@ -21,7 +22,12 @@ for (const [dir, expected] of apps) {
   await rm(join(cwd, "dist"), {recursive: true, force: true})
   const build = Bun.spawn([process.execPath, "--no-env-file", "run", "build.ts"], {
     cwd,
-    env: {PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production"},
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      NODE_ENV: "production",
+      EASY2SEE_SOTTO_ONLY: sottoOnly ? "1" : "0",
+    },
     stdout: "inherit",
     stderr: "inherit",
   })

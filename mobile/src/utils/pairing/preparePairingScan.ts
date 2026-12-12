@@ -21,11 +21,13 @@ export async function preparePairingScan(deviceModel: string): Promise<boolean> 
   }
 
   const needsBluetoothPermissions = !deviceModel.startsWith(DeviceTypes.SIMULATED) || Platform.OS !== "ios"
+  // The bonded MemoMind connects via Classic. It needs no phone identity,
+  // BLE advertising or location on Android's nearby-device permission model.
+  const nearbyOnly = deviceModel === DeviceTypes.MEMOMIND_ONE && Platform.OS === "android" && Number(Platform.Version) >= 31
 
   try {
     if (Platform.OS === "android") {
-      const phoneStateGranted = await requestFeaturePermissions(PermissionFeatures.PHONE_STATE)
-      if (!phoneStateGranted) return false
+      if (!nearbyOnly && !(await requestFeaturePermissions(PermissionFeatures.PHONE_STATE))) return false
 
       if (needsBluetoothPermissions) {
         const bluetoothPermissions: BluetoothPermission[] = []
@@ -37,7 +39,7 @@ export async function preparePairingScan(deviceModel: string): Promise<boolean> 
         if (typeof Platform.Version === "number" && Platform.Version >= 31) {
           bluetoothPermissions.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN)
           bluetoothPermissions.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT)
-          bluetoothPermissions.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_ADVERTISE)
+          if (!nearbyOnly) bluetoothPermissions.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_ADVERTISE)
         }
 
         if (bluetoothPermissions.length > 0) {
@@ -84,7 +86,7 @@ export async function preparePairingScan(deviceModel: string): Promise<boolean> 
       if (!requirementsMet) return false
     }
 
-    if (needsBluetoothPermissions) {
+    if (needsBluetoothPermissions && !nearbyOnly) {
       const bluetoothGranted = await requestFeaturePermissions(PermissionFeatures.BLUETOOTH)
       if (!bluetoothGranted) {
         showAlert(
@@ -97,8 +99,7 @@ export async function preparePairingScan(deviceModel: string): Promise<boolean> 
     }
 
     if (Platform.OS === "android") {
-      const locationGranted = await requestFeaturePermissions(PermissionFeatures.LOCATION)
-      if (!locationGranted) return false
+      if (!nearbyOnly && !(await requestFeaturePermissions(PermissionFeatures.LOCATION))) return false
 
       if (needsBluetoothPermissions) {
         const requirementsMet = await checkConnectivityRequirementsUI()

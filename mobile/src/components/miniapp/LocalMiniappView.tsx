@@ -2,6 +2,7 @@ import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react
 import {findNodeHandle, Platform, View} from "react-native"
 import type {WebView} from "react-native-webview"
 import {requireOptionalNativeModule} from "expo-modules-core"
+import * as Application from "expo-application"
 import {activateKeepAwakeAsync, deactivateKeepAwake} from "expo-keep-awake"
 
 import {Text} from "@/components/ignite"
@@ -285,6 +286,7 @@ function LocalMiniappView({
         data,
         documentUrl,
         packageName,
+        applicationId: Application.applicationId,
         screen,
         native: keyModule,
         onKeyChanged: () => localMiniappRuntime.refreshLocalTranslation(),

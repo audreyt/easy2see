@@ -102,8 +102,8 @@ function GlassesScanScreen() {
     void engine.pairing
       .abandonAttempt({clearPendingSelection: true})
       .catch(() => engine.pairing.abandonAttempt())
-      .catch((error) => {
-        console.warn("Pairing scan back-out cleanup failed:", error)
+      .catch(() => {
+        console.warn("Pairing scan back-out cleanup failed")
       })
     return true
   }
@@ -137,9 +137,9 @@ function GlassesScanScreen() {
     setRememberedSearchResults([])
     try {
       await engine.pairing.scan(deviceModel)
-    } catch (error) {
+    } catch {
       if (generation === scanGenerationRef.current) {
-        console.error("Failed to start glasses scan:", error)
+        console.error("Failed to start glasses scan")
       }
     }
   }, [allowedByDeployment, deviceModel])

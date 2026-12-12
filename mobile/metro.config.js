@@ -127,7 +127,8 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   // Babel expands the @ alias relative to the importing file before Metro runs.
   if (easy2see && moduleName.endsWith("/bundledMiniapps") &&
       path.resolve(path.dirname(context.originModulePath), moduleName) === defaultCatalog) {
-    const filePath = path.join(__dirname, "assets/easy2see-generated/catalog.js")
+    const folder = process.env.EASY2SEE_SOTTO_ONLY === "1" ? "sotto" : ""
+    const filePath = path.join(__dirname, "assets/easy2see-generated", folder, "catalog.js")
     if (!require("node:fs").existsSync(filePath)) {
       throw new Error("Run bun run prepare:easy2see in mobile/ before bundling the Easy2See variant.")
     }

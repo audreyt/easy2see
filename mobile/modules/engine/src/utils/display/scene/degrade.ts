@@ -290,8 +290,21 @@ export function degradeTextScene(
     bytesLeft -= new TextMeasurer(profile).getByteSize(result.text) + 1
     degraded ||= result.degraded || el.type === "rich_text" || (el.type === "text" && el.style?.verticalAlign === "bottom")
   }
+  // Translation sends separate windowed bands for firmware fonts. Keep the
+  // processed lines, but put the translation first on the native GM HUD.
+  const bilingual =
+    profile.nativeDoubleTextWall &&
+    texts.length === 2 &&
+    texts[0].el.id === "original" &&
+    texts[1].el.id === "translation" &&
+    chunks[0]?.trim() &&
+    chunks[1]?.trim()
   return {
-    layout: chunks.length ? {layoutType: "text_wall", text: chunks.join("\n")} : null,
+    layout: bilingual
+      ? {layoutType: "double_text_wall", topText: chunks[1], bottomText: chunks[0]}
+      : chunks.length
+        ? {layoutType: "text_wall", text: chunks.join("\n")}
+        : null,
     prewrapped: true,
     degraded,
     dropped,

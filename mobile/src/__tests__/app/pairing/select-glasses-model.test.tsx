@@ -223,22 +223,21 @@ describe("glasses model selection", () => {
     expect(getByTestId("pairing-model-mentra_live")).toBeTruthy()
     expect(queryByTestId("pairing-model-evenrealities_g1")).toBeNull()
     expect(queryByTestId("pairing-model-nimo")).toBeNull()
+    expect(queryByTestId("pairing-model-memomind_one")).toBeNull()
   })
 
-  it("offers MemoMind One on iOS and hides it on Android", () => {
+  it.each(["ios", "android"] as const)("opens the MemoMind One pairing guide on %s", (platform) => {
     const originalOS = Platform.OS
     try {
-      Platform.OS = "ios"
-      const iosScreen = render(<SelectGlassesModelScreen />)
-      fireEvent.press(iosScreen.getByTestId("pairing-model-memomind_one"))
+      Platform.OS = platform
+      const {getByRole} = render(<SelectGlassesModelScreen />)
+
+      fireEvent.press(getByRole("button", {name: "MemoMind One"}))
+
       expect(push).toHaveBeenCalledWith("/pairing/prep", {
         deviceModel: "MemoMind One",
         ar99ProjectName: undefined,
       })
-
-      Platform.OS = "android"
-      const androidScreen = render(<SelectGlassesModelScreen />)
-      expect(androidScreen.queryByTestId("pairing-model-memomind_one")).toBeNull()
     } finally {
       Platform.OS = originalOS
     }

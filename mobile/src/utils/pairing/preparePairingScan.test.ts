@@ -8,7 +8,7 @@ import {PermissionFeatures, checkConnectivityRequirementsUI, requestFeaturePermi
 import {preparePairingScan} from "./preparePairingScan"
 
 jest.mock("@mentra/engine", () => ({
-  DeviceTypes: {SIMULATED: "Simulated"},
+  DeviceTypes: {SIMULATED: "Simulated", MEMOMIND_ONE: "MemoMind One"},
   engine: {miniapps: {stopAll: jest.fn()}},
 }))
 
@@ -111,6 +111,21 @@ describe("preparePairingScan", () => {
     expect(requestFeaturePermissions).not.toHaveBeenCalledWith(PermissionFeatures.MICROPHONE)
     expect(requestFeaturePermissions).toHaveBeenCalledWith(PermissionFeatures.LOCATION)
     requestMultiple.mockRestore()
+  })
+
+  it("pairs a bonded MemoMind with only nearby device access on Android 12 and newer", async () => {
+    Object.defineProperty(Platform, "OS", {value: "android", configurable: true})
+    Object.defineProperty(Platform, "Version", {value: 33, configurable: true})
+    const permissions = PermissionsAndroid.PERMISSIONS
+    const request = jest.spyOn(PermissionsAndroid, "requestMultiple").mockResolvedValue({
+      [permissions.BLUETOOTH_SCAN]: PermissionsAndroid.RESULTS.GRANTED,
+      [permissions.BLUETOOTH_CONNECT]: PermissionsAndroid.RESULTS.GRANTED,
+    } as Awaited<ReturnType<typeof PermissionsAndroid.requestMultiple>>)
+    await expect(preparePairingScan("MemoMind One")).resolves.toBe(true)
+    expect(request).toHaveBeenCalledWith([permissions.BLUETOOTH_SCAN, permissions.BLUETOOTH_CONNECT])
+    expect(requestFeaturePermissions).not.toHaveBeenCalled()
+    expect(checkConnectivityRequirementsUI).toHaveBeenCalled()
+    request.mockRestore()
   })
 
   it("preserves the Android permission order before checking connectivity", async () => {

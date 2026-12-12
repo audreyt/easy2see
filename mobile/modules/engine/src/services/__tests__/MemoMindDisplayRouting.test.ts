@@ -127,6 +127,25 @@ describe("MemoMind One bilingual routing", () => {
     })
   })
 
+  test("routes Translation's two windowed text bands to the bilingual HUD with line feedback", () => {
+    const style = {maxLines: 3, textWindow: "end", breakMode: "word"} as const
+    const scene: SceneElementInput[] = [
+      {type: "text", id: "original", box: {x: 0, y: 0, w: 480, h: 175}, text: "Good morning", style},
+      {type: "text", id: "translation", box: {x: 0, y: 175, w: 480, h: 175}, text: "早安", style},
+    ]
+    let result: DisplayRequestResult | undefined
+    localDisplayManager.request("com.mentra.translation", {view: "main", scene, includeTextLayout: true}, (value) => {
+      result = value
+    })
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].layout).toEqual({layoutType: "double_text_wall", topText: "早安", bottomText: "Good morning"})
+    expect(result).toMatchObject({
+      status: "displayed",
+      textLayout: {original: {lines: [{text: "Good morning"}]}, translation: {lines: [{text: "早安"}]}},
+    })
+  })
+
   test("preserves split_bilingual rich_text scenes as native double_text_wall (translated top, source bottom)", () => {
     const elements: SceneElementInput[] = [
       {

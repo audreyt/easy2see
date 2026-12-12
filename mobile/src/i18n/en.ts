@@ -263,7 +263,7 @@ const en = {
     memoMindStep1:
       "1. Turn MemoMind One on and keep it nearby. No MemoMind companion app or developer account is required.",
     memoMindStep2: "2. If the glasses are connected to another phone, disconnect them there first.",
-    memoMindNote: "Captions and the teleprompter are drawn over Bluetooth. Speech stays on this iPhone's microphone.",
+    memoMindNote: "Captions and the teleprompter are sent over Bluetooth. Speech uses this phone's microphone.",
   },
   ar99Ota: {
     checkingFirmware: "Checking firmware",
@@ -388,7 +388,7 @@ const en = {
     g2Connected: "Even Realities G2 connected",
     r1Connected: "Even Realities R1 connected",
     nimoConnected: "NIMO connected",
-    memoMindConnected: "MemoMind One connected. Captions stay on this iPhone's microphone.",
+    memoMindConnected: "MemoMind One connected. Captions use this phone's microphone.",
     osWelcomeTitle: "Welcome to Mentra",
     osWelcomeSubtitle: "Learn how to use apps on your glasses",
     osEndTitle: "You're all set",

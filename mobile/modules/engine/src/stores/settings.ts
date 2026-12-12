@@ -1045,7 +1045,12 @@ const getDefaultSettings = () =>
 let loadAllSettingsInFlight: AsyncResult<void, Error> | null = null
 
 function printableSettingValue(key: string, value: unknown): string {
-  return key.includes("token") || key.includes("email") ? "<redacted>" : JSON.stringify(value)
+  const isDeviceIdentifier =
+    key === SETTINGS.device_name.key ||
+    key === SETTINGS.device_address.key ||
+    key === SETTINGS.controller_device_name.key ||
+    key === SETTINGS.controller_address.key
+  return isDeviceIdentifier || key.includes("token") || key.includes("email") ? "<redacted>" : JSON.stringify(value)
 }
 
 /** Every persisted setting stored on this phone, by storage key (an indexed setting's subkeys included). */
@@ -1083,10 +1088,7 @@ function readPersistedSettings(): Record<string, any> {
     let value = res.value
     // res.value IS the stored value; logging value.value printed
     // "undefined" for every loaded setting and disguised present
-    // values as missing. Redact token- and email-bearing keys: console
-    // logs are uploaded in bug-report artifacts (same keys
-    // diagnosticContext's SENSITIVE_SETTINGS_KEYS strips, minus an
-    // import that would cycle stores <-> utils).
+    // values as missing. Redact credentials and device identifiers before logging.
     console.log(`SETTINGS: LOAD: ${setting.key} = ${printableSettingValue(setting.key, value)}`)
     loadedSettings[setting.key] = value
   }
