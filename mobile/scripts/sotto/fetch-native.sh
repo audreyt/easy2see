@@ -39,6 +39,7 @@ ZIPFORMER_JOINER_SHA256="d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846
 ZIPFORMER_TOKENS_SHA256="49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb"
 
 KROKO_ARCHIVE="sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06.tar.bz2"
+KROKO_ARCHIVE_SHA256="c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834"
 KROKO_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$KROKO_ARCHIVE"
 KROKO_ENCODER_SHA256="d4881c57449d581e0770fd53fa66c2fdc6cd167d92ece7c715e603defc96d9d4"
 KROKO_DECODER_SHA256="455ba38466fce8d5a57e7db68a323b684079ca4d9e1dd93a740d9b2429aae3b1"
@@ -77,25 +78,19 @@ fetch_file() { # <url> <dest> <expected-sha256>
 
 fetch_git() { # <repo-url> <commit> <dest>
   local repo="$1" sha="$2" dest="$3"
-  if [ -d "$dest/.git" ] && [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)" = "$sha" ]; then
-    echo "cached source: $dest @ $sha"
-    return 0
+  if [ ! -d "$dest/.git" ]; then
+    git init -q "$dest"
+    git -C "$dest" fetch -q --depth 1 "$repo" "$sha"
+    git -C "$dest" checkout -q --detach "$sha"
   fi
-  rm -rf "$dest"
-  mkdir -p "$dest"
-  echo "fetch source: $repo @ $sha"
-  git -C "$dest" init -q
-  git -C "$dest" remote add origin "$repo"
-  if ! git -C "$dest" fetch -q --depth 1 origin "$sha" 2>/dev/null; then
-    git -C "$dest" fetch -q origin
-  fi
-  git -C "$dest" checkout -q FETCH_HEAD
   local actual
   actual="$(git -C "$dest" rev-parse HEAD)"
   if [ "$actual" != "$sha" ]; then
     echo "commit mismatch for $dest: expected $sha, got $actual" >&2
     exit 1
   fi
+  git -C "$dest" diff --exit-code --quiet HEAD --
+  echo "verified: $repo @ $sha"
 }
 
 # --- Native sources ---------------------------------------------------------
@@ -122,20 +117,9 @@ fetch_file "$ZIPFORMER_BASE/tokens.txt" \
 # --- Kroko English (Captions default) ------------------------------------------
 KROKO_DIR="$STAGE_DIR/assets/stt_models/en-kroko"
 KROKO_ARCHIVE_PATH="$DOWNLOAD_DIR/$KROKO_ARCHIVE"
-if [ ! -f "$KROKO_ARCHIVE_PATH" ]; then
-  echo "download: $KROKO_URL"
-  curl -fL --retry 3 --retry-delay 2 --connect-timeout 30 -o "$KROKO_ARCHIVE_PATH.part" "$KROKO_URL"
-  mv "$KROKO_ARCHIVE_PATH.part" "$KROKO_ARCHIVE_PATH"
-fi
-KROKO_RAW="$WORK_DIR/kroko-raw"
-rm -rf "$KROKO_RAW"
-mkdir -p "$KROKO_RAW"
-tar -xjf "$KROKO_ARCHIVE_PATH" -C "$KROKO_RAW"
-pick_onnx() { find "$KROKO_RAW" -name "$1*.onnx" -type f | sort | head -n 1; }
-cp "$(pick_onnx encoder)" "$KROKO_DIR/encoder.onnx"
-cp "$(pick_onnx decoder)" "$KROKO_DIR/decoder.onnx"
-cp "$(pick_onnx joiner)" "$KROKO_DIR/joiner.onnx"
-cp "$(find "$KROKO_RAW" -name tokens.txt -type f | sort | head -n 1)" "$KROKO_DIR/tokens.txt"
+fetch_file "$KROKO_URL" "$KROKO_ARCHIVE_PATH" "$KROKO_ARCHIVE_SHA256"
+tar -xjf "$KROKO_ARCHIVE_PATH" -C "$KROKO_DIR" --strip-components=1 \
+  "${KROKO_ARCHIVE%.tar.bz2}"/{encoder.onnx,decoder.onnx,joiner.onnx,tokens.txt}
 verify_sha256 "$KROKO_DIR/encoder.onnx" "$KROKO_ENCODER_SHA256"
 verify_sha256 "$KROKO_DIR/decoder.onnx" "$KROKO_DECODER_SHA256"
 verify_sha256 "$KROKO_DIR/joiner.onnx" "$KROKO_JOINER_SHA256"

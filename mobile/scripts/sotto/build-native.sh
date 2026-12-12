@@ -17,12 +17,10 @@ WORK_DIR="${1:?usage: build-native.sh <work-dir> <stage-dir> <build-root>}"
 STAGE_DIR="${2:?usage: build-native.sh <work-dir> <stage-dir> <build-root>}"
 BUILD_ROOT="${3:?usage: build-native.sh <work-dir> <stage-dir> <build-root>}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WRAPPER_ROOT="$SCRIPT_DIR/../../modules/bluetooth-sdk/android/src/main/cpp"
-
-LLAMA_SHA="5ecbe1ac17ec0484c5b44af0bd580cdc9c428ed4"
+WRAPPER_ROOT="$(cd "$SCRIPT_DIR/../../modules/bluetooth-sdk/android/src/main/cpp" && pwd -P)"
 
 ANDROID_SDK_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-NDK="${ANDROID_NDK_HOME:-$ANDROID_SDK_HOME/ndk/27.1.12297006}"
+NDK="$ANDROID_SDK_HOME/ndk/27.1.12297006"
 TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake"
 case "$(uname -s)" in
   Darwin) NDK_HOST="darwin-x86_64" ;;
@@ -41,16 +39,11 @@ SRC_TRANS="$BUILD_ROOT/src/transcribe.cpp"
 mkdir -p "$SRC_LLAMA" "$SRC_TRANS" "$STAGE_DIR/jniLibs/arm64-v8a"
 # Git-less copies: an enclosing .git would stamp its HEAD into the binaries
 # (and a dirty index would add a nondeterministic "-dirty" suffix).
-rsync -a --exclude=.git --delete "$WORK_DIR/llama/" "$SRC_LLAMA/"
-rsync -a --exclude=.git --delete "$WORK_DIR/transcribe.cpp/" "$SRC_TRANS/"
+git -C "$WORK_DIR/llama" archive HEAD | tar -xf - -C "$SRC_LLAMA"
+git -C "$WORK_DIR/transcribe.cpp" archive HEAD | tar -xf - -C "$SRC_TRANS"
 
-export TZ=UTC LC_ALL=C ZERO_AR_DATE=1
-if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
-  SOURCE_DATE_EPOCH="$(git -C "$WORK_DIR/llama" log -1 --format=%ct "$LLAMA_SHA" 2>/dev/null || echo 0)"
-fi
-export SOURCE_DATE_EPOCH
-export CFLAGS="-Wno-builtin-macro-redefined -D__DATE__='\"Jan  1 1970\"' -D__TIME__='\"00:00:00\"'"
-export CXXFLAGS="$CFLAGS"
+export TZ=UTC LC_ALL=C ZERO_AR_DATE=1 SOURCE_DATE_EPOCH=1704067200
+export GIT_CEILING_DIRECTORIES="$(cd "$BUILD_ROOT" && pwd -P)"
 
 COMMON_FLAGS="-ffile-prefix-map=$SRC_LLAMA=. -ffile-prefix-map=$SRC_TRANS=. -ffile-prefix-map=$BUILD_ROOT=. -ffile-prefix-map=$WRAPPER_ROOT=."
 COMMON_FLAGS="$COMMON_FLAGS -fmacro-prefix-map=$SRC_LLAMA=. -fmacro-prefix-map=$SRC_TRANS=. -fmacro-prefix-map=$BUILD_ROOT=."
@@ -73,7 +66,7 @@ build_one() { # <name> <wrapper-subdir> <extra cmake args...>
     -DCMAKE_C_FLAGS="$COMMON_FLAGS" -DCMAKE_CXX_FLAGS="$COMMON_FLAGS" \
     -DCMAKE_AR="$LLVM_AR" -DCMAKE_RANLIB="$LLVM_RANLIB" \
     -DCMAKE_INSTALL_PREFIX=/fixed/prefix \
-    -DGGML_NATIVE=OFF -DGGML_CCACHE=OFF -DGGML_LTO=OFF \
+    -DGGML_NATIVE=OFF -DGGML_CCACHE=OFF -DGGML_LTO=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Git=ON \
     -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$out_dir" \
     "$@"
   cmake --build "$build_dir" -j "$JOBS"

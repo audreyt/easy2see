@@ -4,18 +4,30 @@ def offlineBuild = System.getenv('EASY2SEE_SOTTO_ONLY') == '1'
 def resolvedOfflineId = requestedOfflineId ?: (offlineBuild ? 'org.audreyt.easy2see.sotto' : '')
 def stageRoot = (gradle.startParameter.projectProperties['sottoStage'] ?: System.getenv('EASY2SEE_STAGE') ?: '').toString()
 
-// GGUF models ship in an install-time AI pack: a split on Play, fused into
-// the universal APK for direct distribution. Same pack either way.
+def playBundle = offlineBuild && resolvedOfflineId == 'org.audreyt.easy2see'
+
 gradle.settingsEvaluated { settings ->
   // Included builds (react-native gradle-plugin) share init scripts; only the
   // root app build gets the pack, otherwise a phantom :gradle-plugin:aimodels appears.
-  if (offlineBuild && stageRoot && gradle.parent == null) {
+  if (playBundle && stageRoot && gradle.parent == null) {
     settings.include(':aimodels')
     settings.project(':aimodels').projectDir = new File(stageRoot, 'packs/aimodels')
   }
 }
 
 gradle.beforeProject { p ->
+  if (offlineBuild && gradle.parent == null) {
+    ['com.android.library', 'com.android.application'].each { plugin ->
+      p.pluginManager.withPlugin(plugin) {
+        p.androidComponents.finalizeDsl { android ->
+          if (p.path == ':app' || android.externalNativeBuild.cmake.path) {
+            def maps = p.rootProject.file('../scripts/sotto/source-paths.cmake')
+            android.defaultConfig.externalNativeBuild.cmake.arguments.add("-DCMAKE_PROJECT_INCLUDE=${maps}".toString())
+          }
+        }
+      }
+    }
+  }
   if (p.path == ':mentra-bluetooth-sdk' && resolvedOfflineId && !p.findProperty('easy2seeOfflineAppId')) {
     p.extensions.extraProperties.set('easy2seeOfflineAppId', resolvedOfflineId)
   }
@@ -59,8 +71,12 @@ gradle.beforeProject { p ->
         def packAssets = new File(stage, 'packs/aimodels/src/main/assets/models')
         assert new File(packAssets, 'Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf').isFile() : 'AI pack is missing the Sotto model; run fetch-native.sh into this stage'
         assert new File(packAssets, 'cohere-transcribe-2.0-nano-Q8_0.gguf').isFile() : 'AI pack is missing the Nano model; run fetch-native.sh into this stage'
-        assert !new File(stage, 'offline/assets/models/Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf').isFile() : 'Stale base-APK model found; models must ship only in the AI pack'
-        android.assetPacks = [':aimodels']
+        assert !new File(stage, 'offline/assets/models').exists() : 'Stale base models found'
+        if (playBundle) {
+          android.assetPacks = [':aimodels']
+        } else {
+          android.sourceSets.release.assets.srcDir(packAssets.parentFile)
+        }
         android.defaultConfig.versionCode = Integer.parseInt(p.property('sottoVersionCode'))
         if (p.findProperty('sottoVersionName')) {
           android.defaultConfig.versionName = p.property('sottoVersionName').toString()
@@ -74,12 +90,12 @@ gradle.beforeProject { p ->
       android.sourceSets.release.java.srcDir(new File(variant, 'java'))
       android.sourceSets.release.jniLibs.srcDir(new File(stage, 'jniLibs'))
       android.sourceSets.release.assets.srcDir(new File(stage, 'assets'))
-      // Direct/Live artifacts are signed outside Gradle (hybrid apksigner for
-      // direct). Play keeps the app upload signing only when real credentials
-      // were supplied; otherwise unsigned rather than debug-signed.
-      android.buildTypes.release.signingConfig =
-        (offline && appId == 'org.audreyt.easy2see' && p.hasProperty('MENTRAOS_UPLOAD_STORE_PASSWORD')) ?
-          android.signingConfigs.getByName('release') : null
+      // The encrypted dependency block is randomized. Publish the SPDX inventory separately.
+      if (offline) {
+        android.dependenciesInfo.includeInApk = false
+        android.dependenciesInfo.includeInBundle = false
+      }
+      android.buildTypes.release.signingConfig = null
       p.dependencies.add('releaseImplementation', 'androidx.startup:startup-runtime:1.1.1')
     }
   }
