@@ -1,6 +1,4 @@
-plugins {
-  id 'com.android.ai-pack'
-}
+apply plugin: 'com.android.ai-pack'
 
 aiPack {
   packName = 'aimodels'
