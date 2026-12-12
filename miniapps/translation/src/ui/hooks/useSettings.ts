@@ -1,5 +1,7 @@
 import {useEffect, useRef, useState} from "react"
 
+import {normalizeOfflineTarget} from "../../shared/offlineLanguages"
+import {sottoOnly} from "../../shared/release"
 import type {RecordingNotice, TranslationEngine, TranslationSettings} from "../../shared/types"
 
 export type {RecordingNotice, TranslationEngine, TranslationSettings} from "../../shared/types"
@@ -57,10 +59,17 @@ export function useSettings() {
   }, [])
 
   const updateTargetLanguage = async (targetLanguage: string): Promise<boolean> => {
+    if (sottoOnly) {
+      const normalized = normalizeOfflineTarget(targetLanguage)
+      if (!normalized) return false
+      targetLanguage = normalized
+    }
     setSettings((prev) => {
       if (!prev) return prev
       const nextEngine =
-        isTibetanTarget(targetLanguage) && prev.translationEngine === "tibetan_in" ? "auto" : prev.translationEngine
+        !sottoOnly && isTibetanTarget(targetLanguage) && prev.translationEngine === "tibetan_in"
+          ? "auto"
+          : prev.translationEngine
       return {...prev, targetLanguage, translationEngine: nextEngine}
     })
     mentra.send("translation:set-target-language", {targetLanguage})

@@ -5,8 +5,10 @@ import {GeminiApiKeyStatus} from "../hooks/useGeminiKeyStatus"
 import {sottoOnly} from "../../shared/release"
 import {GeminiSpokenOutputStatus} from "../hooks/useGeminiSpokenOutput"
 import {RecordingNotice, TranslationEngine, TranslationSettings} from "../hooks/useSettings"
+import type {TranslationLexiconResult} from "../hooks/useTranslationLexicon"
 import {DisplayPreview} from "../hooks/useTranslations"
 import {getSpokenOutputPresentation} from "../lib/spokenOutput"
+import {TranslationGlossary} from "./TranslationGlossary"
 
 interface SettingsProps {
   settings: TranslationSettings | null
@@ -19,6 +21,15 @@ interface SettingsProps {
   geminiSpokenOutput?: GeminiSpokenOutputStatus | null
   geminiSpokenOutputSaving?: boolean
   onSetGeminiSpokenOutput?: (enabled: boolean) => void
+  translationLexiconText?: string | null
+  translationLexiconSupported?: boolean
+  translationLexiconLoaded?: boolean
+  translationLexiconSaving?: boolean
+  translationLexiconImporting?: boolean
+  translationLexiconExporting?: boolean
+  onSaveTranslationLexicon?: (text: string) => Promise<TranslationLexiconResult>
+  onImportTranslationLexicon?: () => Promise<TranslationLexiconResult>
+  onExportTranslationLexicon?: (text: string) => Promise<TranslationLexiconResult>
   accentColor?: string
   accentForeground?: string
   onUpdateTranslationEngine: (engine: TranslationEngine) => Promise<boolean>
@@ -41,6 +52,15 @@ export function Settings({
   geminiSpokenOutput = null,
   geminiSpokenOutputSaving = false,
   onSetGeminiSpokenOutput,
+  translationLexiconText = null,
+  translationLexiconSupported = false,
+  translationLexiconLoaded = false,
+  translationLexiconSaving = false,
+  translationLexiconImporting = false,
+  translationLexiconExporting = false,
+  onSaveTranslationLexicon,
+  onImportTranslationLexicon,
+  onExportTranslationLexicon,
   accentColor = "#2089F3",
   accentForeground = "#FFFFFF",
   onUpdateTranslationEngine,
@@ -354,6 +374,23 @@ export function Settings({
         </div>
       </div>
 
+      )}
+
+      {/* Glossary (offline English -> zh-TW terms; shown in offline builds too) */}
+      {onSaveTranslationLexicon && onImportTranslationLexicon && onExportTranslationLexicon && (
+        <TranslationGlossary
+          savedText={translationLexiconText}
+          supported={translationLexiconSupported}
+          loaded={translationLexiconLoaded}
+          saving={translationLexiconSaving}
+          importing={translationLexiconImporting}
+          exporting={translationLexiconExporting}
+          onSave={onSaveTranslationLexicon}
+          onImport={onImportTranslationLexicon}
+          onExport={onExportTranslationLexicon}
+          accentColor={accentColor}
+          accentForeground={accentForeground}
+        />
       )}
 
       {/* Glasses Display Settings */}

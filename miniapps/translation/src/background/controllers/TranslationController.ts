@@ -40,6 +40,11 @@ import type {
   DisplayPreview,
 } from "../../shared/types"
 import {chineseScript} from "../../shared/languages"
+import {
+  OFFLINE_DEFAULT_TARGET_CODE,
+  normalizeOfflineTarget,
+  resolveOfflineTarget,
+} from "../../shared/offlineLanguages"
 import {sottoOnly} from "../../shared/release"
 
 /** Primary language subtag, lowercased ("fr-FR" -> "fr", "FR" -> "fr"). */
@@ -195,6 +200,14 @@ const DEFAULT_SETTINGS: TranslationSettings = {
   saveRecording: false,
 }
 
+function defaultSettingsFor(offlineOnly: boolean): TranslationSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    targetLanguage: offlineOnly ? OFFLINE_DEFAULT_TARGET_CODE : DEFAULT_SETTINGS.targetLanguage,
+    glassesDisplayMode: offlineOnly ? "both" : DEFAULT_SETTINGS.glassesDisplayMode,
+  }
+}
+
 const STORAGE_KEYS = {
   targetLanguage: "targetLanguage",
   translationEngine: "translationEngine",
@@ -246,8 +259,10 @@ export class TranslationController {
   private recordingSeq = 0
   private recordingStartedAt = 0
 
+  private readonly offlineOnly: boolean
+
   // ── Settings state (SettingsManager) ─────────────────────────────────────
-  private settings: TranslationSettings = {...DEFAULT_SETTINGS}
+  private settings: TranslationSettings
 
   // ── Translation list state ───────────────────────────────────────────────
   private translations: InternalTranslationEntry[] = []
@@ -255,7 +270,12 @@ export class TranslationController {
 
   // ── Display state (DisplayManager) ───────────────────────────────────────
 
-  constructor(private readonly session: MiniappSession) {
+  constructor(
+    private readonly session: MiniappSession,
+    options?: {sottoOnly?: boolean},
+  ) {
+    this.offlineOnly = options?.sottoOnly ?? sottoOnly
+    this.settings = defaultSettingsFor(this.offlineOnly)
     // Field initializers run before the `session` param property is assigned
     // under Bun's emit — build the recorder here, not inline above.
     this.recorder = new SessionRecorder(session, RECORDING_EXPORT_FOLDER)
@@ -474,8 +494,10 @@ export class TranslationController {
         this.session.storage.get(STORAGE_KEYS.recordingSeq),
       ])
 
-      this.settings.targetLanguage = sottoOnly ? "zh-TW" : targetLanguage || DEFAULT_SETTINGS.targetLanguage
-      this.settings.translationEngine = !sottoOnly && isValidTranslationEngine(engineRaw)
+      this.settings.targetLanguage = this.offlineOnly
+        ? resolveOfflineTarget(typeof targetLanguage === "string" ? targetLanguage : undefined)
+        : targetLanguage || DEFAULT_SETTINGS.targetLanguage
+      this.settings.translationEngine = !this.offlineOnly && isValidTranslationEngine(engineRaw)
         ? engineRaw
         : DEFAULT_SETTINGS.translationEngine
       // Guardrail: never boot into a bo -> bo loop.
@@ -509,16 +531,20 @@ export class TranslationController {
       })()
     } catch (err) {
       console.log("LocalTranslation: failed to load settings, using defaults", err)
-      this.settings = {...DEFAULT_SETTINGS}
+      this.settings = defaultSettingsFor(this.offlineOnly)
     }
   }
 
   private async setTargetLanguage(targetLanguage: string): Promise<void> {
-    if (sottoOnly && targetLanguage !== "zh-TW") return
+    if (this.offlineOnly) {
+      const normalized = normalizeOfflineTarget(targetLanguage)
+      if (!normalized) return
+      targetLanguage = normalized
+    }
     let engineChanged = false
     // Guardrail: selecting Tibetan target while Tibetan-input mode is active
     // switches engine back to auto (Gemini Live) so you never get bo -> bo.
-    if (isTibetanLanguage(targetLanguage) && this.settings.translationEngine === "tibetan_in") {
+    if (!this.offlineOnly && isTibetanLanguage(targetLanguage) && this.settings.translationEngine === "tibetan_in") {
       this.settings.translationEngine = "auto"
       engineChanged = true
     }
@@ -539,7 +565,7 @@ export class TranslationController {
   }
 
   private async setTranslationEngine(engine: TranslationEngine): Promise<void> {
-    if (sottoOnly && engine !== "local") return
+    if (this.offlineOnly && engine !== "local") return
     if (!isValidTranslationEngine(engine)) return
     let targetChanged = false
     // Guardrail: enabling Tibetan-input mode while target is Tibetan switches
@@ -837,7 +863,8 @@ export class TranslationController {
    */
   private handleUnavailable(reason: string): void {
     console.log(`LocalTranslation: unavailable (${reason}) engine=${this.settings.translationEngine}`)
-    if (!sottoOnly && reason === ANDROID_LOCAL_UNAVAILABLE && this.settings.translationEngine === "local") {
+    // Offline-only builds never fall back to a cloud engine: reasons surface as-is.
+    if (!this.offlineOnly && reason === ANDROID_LOCAL_UNAVAILABLE && this.settings.translationEngine === "local") {
       // On-device translation does not exist on Android: use Gemini Live, which
       // either runs or reports its own reason (no key) for the banner.
       void this.setTranslationEngine("auto")

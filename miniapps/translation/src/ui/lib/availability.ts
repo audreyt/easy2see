@@ -10,9 +10,29 @@ export interface AvailabilityNotice {
   openSettings: boolean
 }
 
-export function availabilityNotice(reason: string | null | undefined): AvailabilityNotice | null {
+export function availabilityNotice(
+  reason: string | null | undefined,
+  offlineOnly: boolean = sottoOnly,
+): AvailabilityNotice | null {
   if (!reason) return null
-  if (sottoOnly) return {message: "On-device translation is unavailable. Reopen Translation to try again.", openSettings: false}
+  if (offlineOnly) {
+    switch (reason) {
+      case "local-translation-model-missing":
+        return {
+          message:
+            "On-device translation model missing. The model for this language is not on this device yet — translation stays offline.",
+          openSettings: false,
+        }
+      case "local-stt-model-missing":
+        return {
+          message:
+            "On-device speech model missing. The offline speech model is not on this device yet — translation stays offline.",
+          openSettings: false,
+        }
+      default:
+        return {message: "On-device translation is unavailable. Reopen Translation to try again.", openSettings: false}
+    }
+  }
   switch (reason) {
     case "gemini-no-key":
     case "cloud-speech-disabled":
@@ -25,6 +45,11 @@ export function availabilityNotice(reason: string | null | undefined): Availabil
     case "local-stt-model-missing":
       return {
         message: "Downloading on-device speech model. You can also add a Gemini API key in Settings.",
+        openSettings: true,
+      }
+    case "local-translation-model-missing":
+      return {
+        message: "On-device translation model is missing for this language. Download the model or choose a cloud engine in Settings.",
         openSettings: true,
       }
     case "gemini-offline":

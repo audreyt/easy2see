@@ -1,6 +1,14 @@
 import {describe, expect, test} from "bun:test"
 
-import {TARGET_LANGUAGES, getFlagEmoji, getLanguageName} from "./languages"
+import {
+  OFFLINE_LANGUAGES,
+  TARGET_LANGUAGES,
+  findOfflineLanguage,
+  getFlagEmoji,
+  getLanguageName,
+  getOfflineLanguageName,
+  getOfflineSourceLanguageName,
+} from "./languages"
 
 describe("language lookup", () => {
   test("puts preferred targets first and keeps the remaining languages alphabetical", () => {
@@ -62,6 +70,46 @@ describe("language lookup", () => {
     expect(getLanguageName("en-US")).toBe("English")
     expect(getFlagEmoji("en-US")).toBe("🇺🇸")
     expect(getFlagEmoji("PT-BR")).toBe("🇵🇹")
+  })
+
+  test("offline picker offers exactly the supported targets with flags", () => {
+    expect(OFFLINE_LANGUAGES).toHaveLength(44)
+    expect(new Set(OFFLINE_LANGUAGES.map(({code}) => code)).size).toBe(44)
+    expect(OFFLINE_LANGUAGES.map(({code}) => code)).toEqual(
+      expect.arrayContaining(["en", "zh-CN", "zh-TW", "bo", "el", "he", "no", "vi"]),
+    )
+    for (const code of ["af", "cy", "gu"]) {
+      expect(OFFLINE_LANGUAGES.map(({code: c}) => c)).not.toContain(code)
+    }
+    expect(OFFLINE_LANGUAGES.every(({flag}) => flag && flag !== "🏳️")).toBe(true)
+  })
+
+  test("offline names come from the LMT inventory, keeping the Chinese split", () => {
+    expect(getOfflineLanguageName("el")).toBe("Modern Greek")
+    expect(getOfflineLanguageName("he")).toBe("Modern Hebrew")
+    expect(getOfflineLanguageName("no")).toBe("Norwegian Bokmål")
+    expect(getOfflineLanguageName("zh-CN")).toBe("Chinese (Simplified)")
+    expect(getOfflineLanguageName("bo")).toBe("Tibetan")
+    const taiwan = findOfflineLanguage("zh-TW")
+    expect(taiwan?.name).toBe("Mandarin (Taiwan)")
+    expect(taiwan?.nativeName).toBe("臺灣華文")
+    expect(taiwan?.flag).toBe("🇹🇼")
+  })
+
+  test("offline lookup canonicalizes region and script variants, nothing else", () => {
+    expect(findOfflineLanguage("bo-IN")?.code).toBe("bo")
+    expect(findOfflineLanguage("en-US")?.code).toBe("en")
+    expect(findOfflineLanguage("zh-Hant-TW")?.code).toBe("zh-TW")
+    expect(findOfflineLanguage("af")).toBeUndefined()
+    expect(findOfflineLanguage("xx-YY")).toBeUndefined()
+  })
+
+  test("offline input language is Mandarin (Taiwan) only for the en target", () => {
+    expect(getOfflineSourceLanguageName("en")).toBe("Mandarin (Taiwan)")
+    expect(getOfflineSourceLanguageName("en-US")).toBe("Mandarin (Taiwan)")
+    expect(getOfflineSourceLanguageName("zh-TW")).toBe("English")
+    expect(getOfflineSourceLanguageName("bo")).toBe("English")
+    expect(getOfflineSourceLanguageName("de")).toBe("English")
   })
 
   test("unknown codes fall back to the raw code and white flag", () => {

@@ -26,6 +26,42 @@ describe("availabilityNotice", () => {
     })
   })
 
+  test("missing translation model in cloud mode points at Settings", () => {
+    expect(availabilityNotice("local-translation-model-missing")).toEqual({
+      message:
+        "On-device translation model is missing for this language. Download the model or choose a cloud engine in Settings.",
+      openSettings: true,
+    })
+  })
+
+  test("offline-only missing models stay local with no cloud or key advice", () => {
+    expect(availabilityNotice("local-translation-model-missing", true)).toEqual({
+      message:
+        "On-device translation model missing. The model for this language is not on this device yet — translation stays offline.",
+      openSettings: false,
+    })
+    expect(availabilityNotice("local-stt-model-missing", true)).toEqual({
+      message:
+        "On-device speech model missing. The offline speech model is not on this device yet — translation stays offline.",
+      openSettings: false,
+    })
+    for (const reason of ["local-translation-model-missing", "local-stt-model-missing"]) {
+      const notice = availabilityNotice(reason, true)
+      expect(notice?.message).not.toContain("Gemini")
+      expect(notice?.message).not.toContain("cloud")
+      expect(notice?.message).not.toContain("Settings")
+      expect(notice?.message).not.toContain("API key")
+    }
+  })
+
+  test("offline-only other reasons keep the reopen guidance", () => {
+    expect(availabilityNotice("android-local-translation-unavailable", true)).toEqual({
+      message: "On-device translation is unavailable. Reopen Translation to try again.",
+      openSettings: false,
+    })
+    expect(availabilityNotice("gemini-no-key", true)?.message).not.toContain("Gemini")
+  })
+
   test("unknown reasons still say something", () => {
     expect(availabilityNotice("native-upgrade-required")).toEqual({
       message: "Translation is unavailable (native-upgrade-required).",

@@ -2,7 +2,18 @@ import {Check, Search} from "lucide-react"
 import type {CSSProperties} from "react"
 import {useEffect, useState} from "react"
 
-import {TARGET_LANGUAGES, findLanguage, getFlagEmoji, getLanguageName} from "../lib/languages"
+import {normalizeOfflineTarget} from "../../shared/offlineLanguages"
+import {sottoOnly} from "../../shared/release"
+import {
+  OFFLINE_LANGUAGES,
+  TARGET_LANGUAGES,
+  findLanguage,
+  findOfflineLanguage,
+  getFlagEmoji,
+  getLanguageName,
+  getOfflineLanguageName,
+  getOfflineSourceLanguageName,
+} from "../lib/languages"
 
 const QUICK_PICK_TARGETS = [
   {code: "bo", flag: "🏔️", label: "བོད་ཡིག Tibetan"},
@@ -57,9 +68,12 @@ export function TargetLanguageSelector({
     }
   }
 
-  const selectedCanonicalCode = findLanguage(targetLanguage)?.code ?? targetLanguage
+  const pickerLanguages = sottoOnly ? OFFLINE_LANGUAGES : TARGET_LANGUAGES
+  const selectedCanonicalCode = sottoOnly
+    ? (normalizeOfflineTarget(targetLanguage) ?? targetLanguage)
+    : (findLanguage(targetLanguage)?.code ?? targetLanguage)
 
-  const filteredLanguages = TARGET_LANGUAGES.filter(
+  const filteredLanguages = pickerLanguages.filter(
     (lang) =>
       lang.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       lang.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -73,25 +87,32 @@ export function TargetLanguageSelector({
           <div
             className="px-3 py-1.5 rounded-full flex items-center gap-2 shadow-sm"
             style={{backgroundColor: accentColor, color: accentForeground}}>
-            <span className="text-lg">{getFlagEmoji(targetLanguage)}</span>
+            <span className="text-lg">
+              {sottoOnly ? (findOfflineLanguage(targetLanguage)?.flag ?? getFlagEmoji(targetLanguage)) : getFlagEmoji(targetLanguage)}
+            </span>
             <span className="text-sm font-semibold font-['Red_Hat_Display']">
-              {getLanguageName(targetLanguage)}
+              {sottoOnly ? getOfflineLanguageName(targetLanguage) : getLanguageName(targetLanguage)}
             </span>
           </div>
-          <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">Any source language</span>
+          <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
+            {sottoOnly ? `${getOfflineSourceLanguageName(targetLanguage)} input` : "Any source language"}
+          </span>
         </div>
 
         {/* 1-tap quick-pick pills */}
         <div className="flex flex-wrap gap-2">
           {QUICK_PICK_TARGETS.map((item) => {
-            const itemCanonical = findLanguage(item.code)?.code ?? item.code
+            const quickPickCode = sottoOnly ? (normalizeOfflineTarget(item.code) ?? item.code) : item.code
+            const itemCanonical = sottoOnly
+              ? quickPickCode
+              : (findLanguage(item.code)?.code ?? item.code)
             const active = selectedCanonicalCode === itemCanonical
             return (
               <button
                 key={item.code}
                 type="button"
                 disabled={saving}
-                onClick={() => void handleQuickPick(item.code)}
+                onClick={() => void handleQuickPick(quickPickCode)}
                 className={`px-3.5 py-2 rounded-full text-sm font-semibold font-['Red_Hat_Display'] flex items-center gap-1.5 shadow-sm transition-colors border ${
                   active
                     ? "border-transparent"

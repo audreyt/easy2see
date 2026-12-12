@@ -10,6 +10,7 @@ import {useDeveloperMode} from "./hooks/useDeveloperMode"
 import {useGeminiKeyStatus} from "./hooks/useGeminiKeyStatus"
 import {useGeminiSpokenOutput} from "./hooks/useGeminiSpokenOutput"
 import {useSettings} from "./hooks/useSettings"
+import {useTranslationLexicon} from "./hooks/useTranslationLexicon"
 import {useTranslations} from "./hooks/useTranslations"
 import {availabilityNotice} from "./lib/availability"
 
@@ -25,7 +26,7 @@ import {availabilityNotice} from "./lib/availability"
 export function App() {
   const [activeTab, setActiveTab] = useHistoryState<"translation" | "settings">("tab", "translation")
   const [selectorOpen, setShowTargetLanguageSelector] = useHistoryState("languageSelector", false)
-  const showTargetLanguageSelector = !sottoOnly && selectorOpen
+  const showTargetLanguageSelector = selectorOpen
   const isDark = useColorScheme() === "dark"
   const {insets} = useSafeArea()
   const {developerMode, holdHandlers} = useDeveloperMode()
@@ -40,6 +41,17 @@ export function App() {
     saving: geminiSpokenOutputSaving,
     setSpokenOutput: setGeminiSpokenOutput,
   } = useGeminiSpokenOutput()
+  const {
+    savedText: translationLexiconText,
+    supported: translationLexiconSupported,
+    loaded: translationLexiconLoaded,
+    saving: translationLexiconSaving,
+    importing: translationLexiconImporting,
+    exporting: translationLexiconExporting,
+    saveLexicon: saveTranslationLexicon,
+    importLexicon: importTranslationLexicon,
+    exportLexicon: exportTranslationLexicon,
+  } = useTranslationLexicon()
   const {
     settings,
     recording,
@@ -174,6 +186,15 @@ export function App() {
               geminiSpokenOutput={geminiSpokenOutput}
               geminiSpokenOutputSaving={geminiSpokenOutputSaving}
               onSetGeminiSpokenOutput={setGeminiSpokenOutput}
+              translationLexiconText={translationLexiconText}
+              translationLexiconSupported={translationLexiconSupported}
+              translationLexiconLoaded={translationLexiconLoaded}
+              translationLexiconSaving={translationLexiconSaving}
+              translationLexiconImporting={translationLexiconImporting}
+              translationLexiconExporting={translationLexiconExporting}
+              onSaveTranslationLexicon={saveTranslationLexicon}
+              onImportTranslationLexicon={importTranslationLexicon}
+              onExportTranslationLexicon={exportTranslationLexicon}
               accentColor={presentation.accentColor}
               accentForeground={presentation.accentForeground}
               onUpdateTranslationEngine={updateTranslationEngine}

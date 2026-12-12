@@ -1,9 +1,12 @@
 import {useCallback, useEffect, useRef, useState, type ComponentRef} from "react"
 import {findNodeHandle, Platform, View} from "react-native"
 import type {WebView} from "react-native-webview"
+import * as DocumentPicker from "expo-document-picker"
+import {File, Paths} from "expo-file-system"
 import {requireOptionalNativeModule} from "expo-modules-core"
 import * as Application from "expo-application"
 import {activateKeepAwakeAsync, deactivateKeepAwake} from "expo-keep-awake"
+import type {ShareOptions} from "react-native-share"
 
 import {Text} from "@/components/ignite"
 import {translate} from "@/i18n"
@@ -33,6 +36,12 @@ import {
   type WebStorageKeeper,
 } from "@/services/miniapps/webStorageMigration"
 import {handleGeminiKeyMessage, type GeminiKeyModule} from "./GeminiKeyBridge"
+import {
+  handleTranslationLexiconMessage,
+  type TranslationLexiconFilePort,
+  type TranslationLexiconModule,
+} from "./TranslationLexiconBridge"
+import {TRANSLATION_LEXICON_FILENAME} from "./translationLexicon"
 import {useOldWebStorageReader} from "./OldWebStorageReader"
 
 /**
@@ -51,6 +60,39 @@ import {useOldWebStorageReader} from "./OldWebStorageReader"
  */
 
 const MAX_LOAD_ATTEMPTS = 10
+
+const translationLexiconFiles: TranslationLexiconFilePort = {
+  async pickTextFile() {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ["text/plain"],
+      copyToCacheDirectory: true,
+      multiple: false,
+      base64: false,
+    })
+    if (result.canceled || !result.assets?.length) return {canceled: true}
+    const asset = result.assets[0]
+    const bytes = await new File(asset.uri).bytes()
+    return {canceled: false, bytes, size: asset.size}
+  },
+  async writeShareFile(text: string) {
+    const file = new File(Paths.cache, TRANSLATION_LEXICON_FILENAME)
+    await file.write(text)
+    return file.uri
+  },
+  async shareFile(uri: string) {
+    // Loaded on use: react-native-share registers its TurboModule at import
+    // time, which screens that never share (and Jest) must not pay for.
+    const shareModule = require("react-native-share") as {
+      default: {open(options: ShareOptions): Promise<unknown>}
+    }
+    await shareModule.default.open({
+      url: uri,
+      type: "text/plain",
+      filename: TRANSLATION_LEXICON_FILENAME,
+      title: TRANSLATION_LEXICON_FILENAME,
+    })
+  },
+}
 
 interface StageModule extends Partial<GeminiKeyModule> {
   supportsDuoStage?: () => boolean
@@ -119,7 +161,7 @@ function LocalMiniappView({
   const miniappViewRef = useRef<MiniappViewHandle | null>(null)
   const webViewRef = useRef<WebView | null>(null)
   const screenRef = useRef<MiniappScreen | null>(null)
-  const keyModule = requireOptionalNativeModule<GeminiKeyModule>("BluetoothSdk")
+  const keyModule = requireOptionalNativeModule<GeminiKeyModule & Partial<TranslationLexiconModule>>("BluetoothSdk")
   const stageModule = Platform.OS === "ios" ? requireOptionalNativeModule<StageModule>("BluetoothSdk") : null
   const stageEnabled =
     packageName === "com.mentra.teleprompter" && !devBuild && stageModule?.supportsDuoStage?.() === true
@@ -282,6 +324,18 @@ function LocalMiniappView({
     (data: string, documentUrl?: string) => {
       const screen = screenRef.current
       const webView = webViewRef.current
+      if (handleTranslationLexiconMessage({
+        data,
+        documentUrl,
+        packageName,
+        screen,
+        native: keyModule,
+        files: translationLexiconFiles,
+        onLexiconChanged: () => localMiniappRuntime.refreshLocalTranslation(),
+        reply: (script) => {
+          if (screenRef.current === screen && webViewRef.current === webView) webView?.injectJavaScript(script)
+        },
+      })) return true
       if (handleGeminiKeyMessage({
         data,
         documentUrl,

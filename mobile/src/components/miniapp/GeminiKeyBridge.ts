@@ -39,6 +39,33 @@ export function isGeminiSpokenOutputSupported({
   )
 }
 
+export function isTrustedTranslationUiMessage({
+  packageName,
+  documentUrl,
+  screen,
+}: {
+  readonly packageName: string
+  readonly documentUrl: string | undefined
+  readonly screen: MiniappScreen | null
+}): boolean {
+  // The installed package's own origin: miniapp://<package> on iOS, https://<host> on Android.
+  // Only that package's UI document, from an installed release, may use this bridge.
+  const android = Platform.OS === "android"
+  const origin = miniappOrigin("com.mentra.translation", android ? "android" : "ios")
+  return Boolean(
+    screen &&
+    origin &&
+    packageName === "com.mentra.translation" &&
+    screen.devBuild === false &&
+    screen.uiOriginName === packageName &&
+    screen.uiOrigin === origin &&
+    screen.uiUri === `${origin}/ui/index.html` &&
+    // What the WebView names as a message's sender: iOS gives the document's URL. Android's message
+    // listener gives only the sending frame's origin, which serves nothing but this package's bundle.
+    (android ? documentUrl === origin : documentUrl?.split("#")[0] === screen.uiUri),
+  )
+}
+
 /**
  * The installed Translation screen may manage secure platform credentials and
  * the optional spoken Gemini 4 Live Translate setting on supported Android builds.
@@ -77,22 +104,10 @@ export function handleGeminiKeyMessage({
   ) {
     return false
   }
-  // The installed package's own origin: miniapp://<package> on iOS, https://<host> on Android.
-  // Only that package's UI document, from an installed release, may use this bridge.
-  const android = Platform.OS === "android"
-  const origin = miniappOrigin("com.mentra.translation", android ? "android" : "ios")
   if (
-    packageName !== "com.mentra.translation" ||
     !native ||
     !screen ||
-    !origin ||
-    screen.devBuild !== false ||
-    screen.uiOriginName !== packageName ||
-    screen.uiOrigin !== origin ||
-    screen.uiUri !== `${origin}/ui/index.html` ||
-    // What the WebView names as a message's sender: iOS gives the document's URL. Android's message
-    // listener gives only the sending frame's origin, which serves nothing but this package's bundle.
-    (android ? documentUrl !== origin : documentUrl?.split("#")[0] !== screen.uiUri)
+    !isTrustedTranslationUiMessage({packageName, documentUrl, screen})
   ) {
     return true
   }

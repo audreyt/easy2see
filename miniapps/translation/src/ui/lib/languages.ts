@@ -1,4 +1,12 @@
 import {chineseScript} from "../../shared/languages"
+import {
+  OFFLINE_LMT_MODEL_NAMES,
+  OFFLINE_TARGET_CODES,
+  normalizeOfflineTarget,
+  offlineSourceLanguage,
+} from "../../shared/offlineLanguages"
+
+export {offlineSourceLanguage} from "../../shared/offlineLanguages"
 
 export interface Language {
   code: string
@@ -109,4 +117,39 @@ export function getLanguageName(code: string): string {
 
 export function getFlagEmoji(code: string): string {
   return findLanguage(code)?.flag || "🏳️"
+}
+
+const OFFLINE_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
+  "zh-CN": "Chinese (Simplified)",
+  "zh-TW": "Mandarin (Taiwan)",
+}
+
+/** Picker entries for the offline-only build: exactly the supported targets, in picker order. */
+export const OFFLINE_LANGUAGES: Language[] = [...OFFLINE_TARGET_CODES]
+  .map((code) => {
+    const base = TARGET_LANGUAGES.find((l) => l.code === code)
+    return {
+      code,
+      name: OFFLINE_DISPLAY_NAME_OVERRIDES[code] ?? OFFLINE_LMT_MODEL_NAMES[code] ?? base?.name ?? code,
+      nativeName: base?.nativeName,
+      flag: base?.flag ?? "🏳️",
+    }
+  })
+  .sort(
+    (a, b) =>
+      TARGET_LANGUAGES.findIndex((l) => l.code === a.code) - TARGET_LANGUAGES.findIndex((l) => l.code === b.code),
+  )
+
+export function findOfflineLanguage(code: string): Language | undefined {
+  const canonical = normalizeOfflineTarget(code)
+  return canonical ? OFFLINE_LANGUAGES.find((l) => l.code === canonical) : undefined
+}
+
+export function getOfflineLanguageName(code: string): string {
+  return findOfflineLanguage(code)?.name || getLanguageName(code)
+}
+
+/** Display name of the input language for an offline target (Mandarin (Taiwan) only for en). */
+export function getOfflineSourceLanguageName(targetCode: string): string {
+  return offlineSourceLanguage(targetCode) === "zh-TW" ? "Mandarin (Taiwan)" : "English"
 }

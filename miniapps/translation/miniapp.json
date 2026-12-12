@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "com.mentra.translation",
-  "version": "1.0.32",
+  "version": "1.0.33",
   "name": "Translation",
   "description": "Read translated speech on your phone or glasses, with or without the original words. On-device translation works offline.",
   "type": "standard",

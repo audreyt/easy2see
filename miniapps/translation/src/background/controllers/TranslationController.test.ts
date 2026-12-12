@@ -19,7 +19,7 @@ function bandOf(frame: CapturedRenderEl[] | undefined, id: string): CapturedRend
 }
 
 /** Mock session that captures translation handlers and glasses render elements. */
-function makeDisplayController(arg?: string | {stored?: Record<string, string>}) {
+function makeDisplayController(arg?: string | {stored?: Record<string, string>; offlineOnly?: boolean}) {
   let translationHandler: ((data: unknown) => void) | undefined
   let transcriptionHandler: ((data: unknown) => void) | undefined
   let audioHandler: ((d: {data: string; sampleRate?: number; format?: string}) => void) | null = null
@@ -125,9 +125,13 @@ function makeDisplayController(arg?: string | {stored?: Record<string, string>})
     onCapabilitiesChange: noop,
     cloud: {onStatusChanged: noop},
   }
-  const controller = new TranslationController(session as never) as unknown as {
+  const controller = new TranslationController(
+    session as never,
+    typeof arg === "object" && arg?.offlineOnly ? {sottoOnly: true} : undefined,
+  ) as unknown as {
     start: () => Promise<void>
     stop: () => void
+    settings: {targetLanguage: string; translationEngine: string}
     setTargetLanguage: (target: string) => Promise<void>
     setTranslationEngine: (engine: "auto" | "tibetan_in" | "local") => Promise<void>
     setGlassesDisplayMode: (m: string) => Promise<void>
@@ -834,6 +838,118 @@ describe("TranslationController host unavailability", () => {
     expect(subscribeOptions.at(-1)).toEqual({processing: "localOnly", engine: "local"})
     expect(await session.storage.get("translationEngine")).toBeNull()
     expect(availability(uiSends)).toEqual(["unsupported-language-pair"])
+    controller.stop()
+  })
+})
+
+describe("TranslationController offline-only targets", () => {
+  const availabilityOf = (uiSends: Array<{channel: string; payload: Record<string, unknown>}>) =>
+    uiSends.filter((s) => s.channel === "translation:availability").map((s) => s.payload.unavailableReason)
+
+  test("defaults to zh-TW on the local engine", async () => {
+    const {controller, targets, subscribeOptions} = makeDisplayController({offlineOnly: true})
+    await controller.start()
+    expect(targets).toEqual(["zh-TW"])
+    expect(subscribeOptions).toEqual([{processing: "localOnly", engine: "local"}])
+    expect(controller.settings.translationEngine).toBe("local")
+    controller.stop()
+  })
+
+  test("preserves a supported stored target and forces the local engine", async () => {
+    const {controller, targets, subscribeOptions} = makeDisplayController({
+      stored: {targetLanguage: "fr", translationEngine: "auto"},
+      offlineOnly: true,
+    })
+    await controller.start()
+    expect(targets).toEqual(["fr"])
+    expect(subscribeOptions.at(-1)).toEqual({processing: "localOnly", engine: "local"})
+    controller.stop()
+  })
+
+  test.each(["af", "xx-YY", "cy"])("falls back to zh-TW for the unavailable stored target %s", async (stored) => {
+    const {controller, targets} = makeDisplayController({stored: {targetLanguage: stored}, offlineOnly: true})
+    await controller.start()
+    expect(targets).toEqual(["zh-TW"])
+    controller.stop()
+  })
+
+  test("a selected supported target persists across restart", async () => {
+    const {controller, targets, session} = makeDisplayController({offlineOnly: true})
+    await controller.start()
+    await controller.setTargetLanguage("de")
+    expect(await session.storage.get("targetLanguage")).toBe("de")
+    controller.stop()
+    await controller.start()
+    expect(targets).toEqual(["zh-TW", "de", "de"])
+    controller.stop()
+  })
+
+  test("rejects an unavailable target without changing the selection", async () => {
+    const {controller, targets, subscribeOptions, session} = makeDisplayController({
+      stored: {targetLanguage: "fr"},
+      offlineOnly: true,
+    })
+    await controller.start()
+    await controller.setTargetLanguage("af")
+    expect(targets).toEqual(["fr"])
+    expect(subscribeOptions).toHaveLength(1)
+    expect(controller.settings.targetLanguage).toBe("fr")
+    expect(await session.storage.get("targetLanguage")).toBe("fr")
+    controller.stop()
+  })
+
+  test("bo is a valid local Tibetan output target", async () => {
+    const {controller, targets, subscribeOptions, session} = makeDisplayController({offlineOnly: true})
+    await controller.start()
+    await controller.setTargetLanguage("bo")
+    expect(targets.at(-1)).toBe("bo")
+    expect(subscribeOptions.at(-1)).toEqual({processing: "localOnly", engine: "local"})
+    expect(controller.settings.translationEngine).toBe("local")
+    expect(await session.storage.get("targetLanguage")).toBe("bo")
+    controller.stop()
+  })
+
+  test("canonicalizes region variants to supported codes", async () => {
+    const {controller, targets, session} = makeDisplayController({offlineOnly: true})
+    await controller.start()
+    await controller.setTargetLanguage("en-US")
+    expect(targets.at(-1)).toBe("en")
+    expect(await session.storage.get("targetLanguage")).toBe("en")
+    await controller.setTargetLanguage("bo-IN")
+    expect(targets.at(-1)).toBe("bo")
+    expect(await session.storage.get("targetLanguage")).toBe("bo")
+    controller.stop()
+  })
+
+  test.each(["auto", "tibetan_in"] as const)("rejects the online engine %s", async (engine) => {
+    const {controller, targets, subscribeOptions, session} = makeDisplayController({offlineOnly: true})
+    await controller.start()
+    await controller.setTranslationEngine(engine)
+    expect(targets).toEqual(["zh-TW"])
+    expect(subscribeOptions).toEqual([{processing: "localOnly", engine: "local"}])
+    expect(controller.settings.translationEngine).toBe("local")
+    expect(await session.storage.get("translationEngine")).toBeNull()
+    controller.stop()
+  })
+
+  test("a missing on-device model surfaces its reason with no auto fallback", async () => {
+    const {controller, feed, subscribeOptions, session, uiSends} = makeDisplayController({offlineOnly: true})
+    await controller.start()
+    feed({text: "", isFinal: false, unavailable: true, unavailableReason: "local-translation-model-missing"})
+    expect(availabilityOf(uiSends)).toEqual(["local-translation-model-missing"])
+    expect(subscribeOptions.at(-1)).toEqual({processing: "localOnly", engine: "local"})
+    expect(controller.settings.translationEngine).toBe("local")
+    expect(await session.storage.get("translationEngine")).toBeNull()
+    controller.stop()
+  })
+
+  test("android-local-unavailable does not switch to Gemini Live offline", async () => {
+    const {controller, feed, subscribeOptions, session, uiSends} = makeDisplayController({offlineOnly: true})
+    await controller.start()
+    feed({text: "", isFinal: false, unavailable: true, unavailableReason: "android-local-translation-unavailable"})
+    expect(availabilityOf(uiSends)).toEqual(["android-local-translation-unavailable"])
+    expect(subscribeOptions.at(-1)).toEqual({processing: "localOnly", engine: "local"})
+    expect(await session.storage.get("translationEngine")).toBeNull()
     controller.stop()
   })
 })
