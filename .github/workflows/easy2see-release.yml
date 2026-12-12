@@ -1,8 +1,8 @@
 name: Easy2See offline release
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [release/3.7.0-offline]
   workflow_dispatch:
 
 permissions:
@@ -10,11 +10,19 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: easy2see-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
+    name: Easy2See 3.7.0 offline release
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -23,71 +31,71 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: '1.4.4'
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.0'
 
       - name: Install pinned Android toolchain
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build rsync
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;27.1.12297006"
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006"
 
-      - name: Install JS dependencies
+      - name: Build release outputs twice (reproduce.sh gates on byte-identical outputs)
+        run: bash mobile/scripts/sotto/reproduce.sh "$RUNNER_TEMP/e2s-work" "$RUNNER_TEMP/e2s-out"
+
+      - name: Install Syft v1.57.2 (SHA-256 verified)
         run: |
-          bun install --frozen-lockfile
-          cd mobile && bun install --frozen-lockfile
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/syft.tar.gz" \
+            "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz"
+          echo "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  $RUNNER_TEMP/syft.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/syft-bin"
+          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP/syft-bin" syft
+          "$RUNNER_TEMP/syft-bin/syft" --version
 
-      - name: Build dual-channel release (unsigned in CI)
+      - name: Generate SPDX 2.3 SBOM for both outputs
         env:
-          EASY2SEE_SIGN_DIRECT: '0'
-          OUT_DIR: ${{ runner.temp }}/e2s-out
+          SYFT_BIN: ${{ runner.temp }}/syft-bin/syft
         run: |
-          bash mobile/scripts/sotto/release.sh \
-            "${{ runner.temp }}/e2s-work" \
-            "${{ runner.temp }}/e2s-stage" \
-            "${{ runner.temp }}/e2s-build" \
-            "$OUT_DIR"
-
-      - name: Generate SPDX SBOM from the direct AAB
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          file: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-direct.aab
-          format: spdx-json
-          output-file: easy2see-3.7.0.spdx.json
-          syft-version: v1.57.2
-          upload-artifact: false
-
-      - name: Attest direct AAB provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-direct.aab
-
-      - name: Attest Play AAB provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.aab
+          set -euo pipefail
+          bash mobile/scripts/sotto/sbom.test.sh
+          bash mobile/scripts/sotto/sbom.sh "$RUNNER_TEMP/e2s-out/Easy2See-unsigned.apk" "$RUNNER_TEMP/e2s-out/Easy2See-unsigned.spdx.json"
+          bash mobile/scripts/sotto/sbom.sh "$RUNNER_TEMP/e2s-out/easy2see-3.7.0-play.aab" "$RUNNER_TEMP/e2s-out/easy2see-3.7.0-play.spdx.json"
 
       - name: Attest universal APK provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/e2s-out/Easy2See-unsigned.apk
 
-      - name: Attest the SBOM
+      - name: Attest Play AAB provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-direct.aab
-          sbom-path: easy2see-3.7.0.spdx.json
+          subject-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.aab
+
+      - name: Attest universal APK SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/e2s-out/Easy2See-unsigned.apk
+          sbom-path: ${{ runner.temp }}/e2s-out/Easy2See-unsigned.spdx.json
+
+      - name: Attest Play AAB SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.aab
+          sbom-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.spdx.json
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: easy2see-3.7.0
           path: |
-            ${{ runner.temp }}/e2s-out/easy2see-3.7.0-direct.aab
-            ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.aab
             ${{ runner.temp }}/e2s-out/Easy2See-unsigned.apk
+            ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.aab
+            ${{ runner.temp }}/e2s-out/Easy2See-unsigned.spdx.json
+            ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.spdx.json
             ${{ runner.temp }}/e2s-out/SHA256SUMS.txt
-            ${{ runner.temp }}/e2s-out/SUMMARY.txt
-            easy2see-3.7.0.spdx.json
 
       - name: Verify attestations
         env:
@@ -95,8 +103,8 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/e2s-out
         run: |
           set -euo pipefail
-          gh attestation verify "$OUT_DIR/easy2see-3.7.0-direct.aab" --repo "$GITHUB_REPOSITORY"
-          gh attestation verify "$OUT_DIR/easy2see-3.7.0-play.aab" --repo "$GITHUB_REPOSITORY"
-          gh attestation verify "$OUT_DIR/Easy2See-unsigned.apk" --repo "$GITHUB_REPOSITORY"
-          gh attestation verify "$OUT_DIR/easy2see-3.7.0-direct.aab" --repo "$GITHUB_REPOSITORY" \
-            --predicate-type https://spdx.dev/Document/v2.3
+          for file in Easy2See-unsigned.apk easy2see-3.7.0-play.aab; do
+            gh attestation verify "$OUT_DIR/$file" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA"
+            gh attestation verify "$OUT_DIR/$file" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+              --predicate-type https://spdx.dev/Document/v2.3
+          done
