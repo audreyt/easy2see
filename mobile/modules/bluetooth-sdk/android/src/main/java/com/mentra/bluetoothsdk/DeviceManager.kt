@@ -22,6 +22,7 @@ import com.mentra.bluetoothsdk.sgcs.G2
 import com.mentra.bluetoothsdk.sgcs.SceneElement
 import com.mentra.bluetoothsdk.sgcs.SceneFrame
 import com.mentra.bluetoothsdk.sgcs.Mach1
+import com.mentra.bluetoothsdk.sgcs.MemoMindOne
 import com.mentra.bluetoothsdk.sgcs.MentraLive
 import com.mentra.bluetoothsdk.sgcs.MentraLiveOwnerLossPolicy
 import com.mentra.bluetoothsdk.sgcs.MentraLivePairingStateStore
@@ -44,9 +45,13 @@ import com.mentra.bluetoothsdk.stt.WakeWordDetector
 import com.mentra.bluetoothsdk.translation.AndroidLocalTranslationPipeline
 import com.mentra.bluetoothsdk.translation.AndroidTranslationSession
 import com.mentra.bluetoothsdk.translation.GeminiApiKeyStore
+import com.mentra.bluetoothsdk.translation.GeminiAudioTrack
+import com.mentra.bluetoothsdk.translation.GeminiGlasses
 import com.mentra.bluetoothsdk.translation.GeminiLiveTranslateClient
 import com.mentra.bluetoothsdk.translation.GeminiNetworkReachability
 import com.mentra.bluetoothsdk.translation.GeminiSessionClient
+import com.mentra.bluetoothsdk.translation.GeminiSpokenOutput
+import com.mentra.bluetoothsdk.translation.isEasy2SeeOfflineApp
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.CoroutineScope
@@ -88,14 +93,22 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private var sendStateWorkItem: Runnable? = null
     private var phoneMic: PhoneMic? = null
+    private val geminiSpeech = GeminiSpokenOutput { glasses, changed ->
+        GeminiAudioTrack.open(Bridge.getContext().applicationContext, glasses, changed)
+    }
     private val translationSession = lazy {
         AndroidTranslationSession(
             GeminiApiKeyStore.shared(Bridge.getContext()),
-            { GeminiSessionClient(GeminiLiveTranslateClient(Bridge.getContext(), log = Bridge::log)) },
+            {
+                GeminiSessionClient(GeminiLiveTranslateClient(Bridge.getContext(), log = Bridge::log).apply {
+                    spokenOutput = geminiSpeech
+                })
+            },
             Bridge::sendLocalTranslation,
             Bridge::sendLocalTranslationUnavailable,
             { AndroidLocalTranslationPipeline(Bridge.getContext(), log = Bridge::log) },
             Bridge::log,
+            sottoOnly = Bridge.getContext().isEasy2SeeOfflineApp(),
         )
     }
     private val translationNetwork = lazy {
@@ -121,6 +134,15 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     @Synchronized
     fun getGeminiApiKeyStatus(): Map<String, Any> = translationSession.value.keyStatus()
+
+    /** The in-memory opt-in is independent of the current output route. */
+    fun getGeminiSpokenOutput(): Boolean = geminiSpeech.enabled
+
+    /** Toggle playback without restarting the Live session or changing captions. */
+    fun setGeminiSpokenOutput(enabled: Boolean): Boolean {
+        geminiSpeech.enabled = enabled
+        return geminiSpeech.enabled
+    }
 
     @Synchronized
     fun probeLocalTranslation(pairs: List<Map<String, String>>, engine: String?): Map<String, Any> =
@@ -602,9 +624,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
                             // After owner loss, connectById watches for the next pairing
                             // mode instead of opening GATT.
                             if (shouldReconnectAfterBluetoothOn()) {
-                                Bridge.log(
-                                    "MAN: Bluetooth restored, attempting reconnect to: $deviceName"
-                                )
+                                Bridge.log("MAN: Bluetooth restored, attempting reconnect")
                                 // A disconnect during the delay still counts.
                                 handler.postDelayed(
                                     { if (shouldReconnectAfterBluetoothOn()) connectDefault() },
@@ -1395,6 +1415,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun onInterruption(began: Boolean) {
+        geminiSpeech.interrupted = began
         Bridge.log("MAN: Interruption: $began")
         systemMicUnavailable = began
         updateMicState()
@@ -1405,6 +1426,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     fun initSGC(wearable: String) {
         Bridge.log("Initializing manager for wearable: $wearable")
         if (sgc != null && sgc?.type != wearable) {
+            geminiSpeech.glasses = null
             Bridge.log("MAN: Manager already initialized, cleaning up previous sgc")
             Bridge.log("MAN: Cleaning up previous sgc type: ${sgc?.type}")
             sgc?.cleanup()
@@ -1437,7 +1459,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         } else if (wearable.contains(DeviceTypes.NIMO)) {
             sgc = Nimo()
         } else if (wearable.contains(DeviceTypes.MEMOMIND_ONE)) {
-            Bridge.log("MemoMind One GM driver is implemented on iOS in this release")
+            sgc = MemoMindOne()
         } else if (wearable.contains(DeviceTypes.FRAME)) {
             // sgc = FrameManager()
         }
@@ -1525,12 +1547,10 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         next.setTranscriptListener(
             object : SherpaOnnxTranscriber.TranscriptListener {
                 override fun onPartialResult(text: String, language: String) {
-                    Bridge.log("STT: Partial result: $text")
                     Bridge.sendLocalTranscription(text, false, language)
                 }
 
                 override fun onFinalResult(text: String, language: String) {
-                    Bridge.log("STT: Final result: $text")
                     Bridge.sendLocalTranscription(text, true, language)
                 }
             }
@@ -1561,10 +1581,11 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         }
         clearPendingConnection()
 
+        geminiSpeech.glasses = if (sgc is MemoMindOne) GeminiGlasses(deviceAddress, deviceName) else null
         val readyKey = "${sgc?.type}:${deviceName}"
         val now = System.currentTimeMillis()
         if (readyKey == lastReadyHandledKey && now - lastReadyHandledAtMs < 2000) {
-            Bridge.log("MAN: handleDeviceReady() duplicate suppressed for $readyKey")
+            Bridge.log("MAN: handleDeviceReady() duplicate suppressed")
             return
         }
         lastReadyHandledKey = readyKey
@@ -1688,6 +1709,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun handleDeviceDisconnected() {
+        geminiSpeech.glasses = null
         Bridge.log("MAN: Device disconnected")
         resetConnectionReadyState()
         resetMicHealth()
@@ -1724,7 +1746,6 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
 
     fun displayText(params: Map<String, Any>) {
         (params["text"] as? String)?.let { text ->
-            Bridge.log("MAN: Displaying text: $text")
             sgc?.sendTextWall(text)
         }
     }
@@ -2461,7 +2482,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
             return
         }
         val reconnectTarget =
-            if (defaultWearable.contains(DeviceTypes.AR99) && deviceAddress.isNotBlank()) {
+            if ((defaultWearable.contains(DeviceTypes.AR99) || defaultWearable == DeviceTypes.MEMOMIND_ONE) &&
+                deviceAddress.isNotBlank()) {
                 deviceAddress
             } else {
                 deviceName
@@ -2513,7 +2535,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun connectByName(dName: String) {
-        Bridge.log("MAN: Connecting to wearable: $dName")
+        Bridge.log("MAN: Connecting to wearable")
 
         var name = dName
 
@@ -2547,11 +2569,12 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
         pendingDeviceName = name
 
         initSGC(pendingWearable)
-        sgc?.connectById(name)
+        val target = if (pendingWearable == DeviceTypes.MEMOMIND_ONE) pendingDeviceAddress.ifBlank { name } else name
+        sgc?.connectById(target)
     }
 
     fun connectDevice(deviceModel: String, deviceName: String) {
-        Bridge.log("MAN: Connecting to device: $deviceModel $deviceName")
+        Bridge.log("MAN: Connecting to device: $deviceModel")
         if (DeviceTypes.ALL.contains(deviceModel)) {
             pendingWearable = deviceModel
             initSGC(pendingWearable)
@@ -2575,6 +2598,7 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     }
 
     fun disconnect(clearPendingIdentity: Boolean = true) {
+        geminiSpeech.glasses = null
         synchronized(recoveryLock) {
             recoverG2Connection = false
             connectionRecovery.clear()
@@ -2802,6 +2826,8 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     // MARK: Cleanup
     @Synchronized
     fun cleanup() {
+        geminiSpeech.enabled = false
+        geminiSpeech.glasses = null
         recoveryListenerId?.let { DeviceStore.store.removeListener(it) }
         recoveryListenerId = null
         stopBluetoothStateMonitoring()

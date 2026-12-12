@@ -1,0 +1,67 @@
+// Opt-in local build; the Play package and its signing identity stay separate.
+def requestedOfflineId = (gradle.startParameter.projectProperties['easy2seeOfflineAppId'] ?: System.getenv('EASY2SEE_OFFLINE_APP_ID') ?: '').toString()
+def offlineBuild = System.getenv('EASY2SEE_SOTTO_ONLY') == '1'
+def resolvedOfflineId = requestedOfflineId ?: (offlineBuild ? 'org.audreyt.easy2see.sotto' : '')
+
+gradle.beforeProject { p ->
+  if (p.path == ':mentra-bluetooth-sdk' && resolvedOfflineId && !p.findProperty('easy2seeOfflineAppId')) {
+    p.extensions.extraProperties.set('easy2seeOfflineAppId', resolvedOfflineId)
+  }
+  if (p.path != ':app' || !p.file('src/main/java/org/audreyt/easy2see/MainApplication.kt').isFile()) return
+  p.pluginManager.withPlugin('com.android.application') {
+    def offline = offlineBuild
+    def catalog = offline ? 'sotto/catalog.js' : 'catalog.js'
+    p.tasks.matching { it.name == 'createBundleReleaseJsAndAssets' }.configureEach { task ->
+      task.inputs.property('sottoOnly', offline)
+      task.inputs.file(p.rootProject.file("../assets/easy2see-generated/${catalog}"))
+      // Metro copies new hashed assets but leaves previous versions in res/raw.
+      // Regenerate only our own ZIP outputs when changing catalog or variant.
+      task.doFirst {
+        def raw = new File(task.resourcesDir.get().asFile, 'raw')
+        raw.listFiles()?.each { file ->
+          if (file.name.startsWith('assets_easy2seegenerated_') && file.name.endsWith('.zip')) {
+            java.nio.file.Files.delete(file.toPath())
+          }
+        }
+      }
+    }
+    p.androidComponents.finalizeDsl { android ->
+      def stage = p.file(p.property('sottoStage'))
+      def variant = p.rootProject.file('../scripts/sotto')
+      def source = android.sourceSets.main.manifest.srcFile
+      def manifest = new File(stage, 'AndroidManifest.xml')
+      def live = p.findProperty('geminiLive') == 'true'
+      def appId = live ? 'org.audreyt.easy2see.live' : (offline ? resolvedOfflineId : 'org.audreyt.easy2see.sotto')
+      assert live != offline : 'Use EASY2SEE_SOTTO_ONLY=1 for Easy2See or -PgeminiLive=true for Live, never both'
+      assert !offline || resolvedOfflineId in ['org.audreyt.easy2see', 'app.easy2see', 'org.audreyt.easy2see.sotto'] : "Offline app id must be the Play, direct, or legacy Sotto id; got ${resolvedOfflineId}"
+      assert android.defaultConfig.applicationId == 'org.audreyt.easy2see'
+      assert new File(stage, 'jniLibs/arm64-v8a/libsotto.so').isFile()
+      assert new File(stage, 'jniLibs/arm64-v8a/libnano_asr.so').isFile()
+      ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'].each { filename ->
+        assert new File(stage, "assets/stt_models/en-zipformer-320/${filename}").isFile()
+      }
+      // Expo writes the permission and app scheme literally in the generated manifest.
+      manifest.text = source.text.replace('org.audreyt.easy2see', appId)
+      android.defaultConfig.applicationId = appId
+      if (offline) {
+        def models = new File(stage, 'offline/assets/models')
+        assert new File(models, 'Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf').isFile()
+        assert new File(models, 'cohere-transcribe-2.0-nano-Q8_0.gguf').isFile()
+        android.defaultConfig.versionCode = Integer.parseInt(p.property('sottoVersionCode'))
+        if (p.findProperty('sottoVersionName')) {
+          android.defaultConfig.versionName = p.property('sottoVersionName').toString()
+        }
+        android.sourceSets.release.assets.srcDir(new File(stage, 'offline/assets'))
+        android.androidResources.noCompress.add('gguf')
+      }
+      android.sourceSets.main.manifest.srcFile(manifest)
+      android.sourceSets.release.manifest.srcFile(new File(variant, live ? 'LiveManifest.xml' : 'AndroidManifest.xml'))
+      if (live) android.sourceSets.release.res.srcDir(new File(variant, 'live-res'))
+      android.sourceSets.release.java.srcDir(new File(variant, 'java'))
+      android.sourceSets.release.jniLibs.srcDir(new File(stage, 'jniLibs'))
+      android.sourceSets.release.assets.srcDir(new File(stage, 'assets'))
+      android.buildTypes.release.signingConfig = null
+      p.dependencies.add('releaseImplementation', 'androidx.startup:startup-runtime:1.1.1')
+    }
+  }
+}

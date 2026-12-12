@@ -264,6 +264,10 @@ android {
     versionCode 1
     versionName project.version
     buildConfigField "String", "SDK_VERSION", "\"${project.version}\""
+    // Set by the host app's release build (gradle property or env) to the
+    // offline Easy2See application id for that variant; empty everywhere else.
+    def offlineAppId = (findProperty('easy2seeOfflineAppId') ?: System.getenv('EASY2SEE_OFFLINE_APP_ID') ?: '').toString()
+    buildConfigField "String", "EASY2SEE_OFFLINE_APP_ID", "\"${offlineAppId}\""
     // The hardware tests (androidTest, from the lab's routines below), which a lab run's phone runs against its glasses.
     testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 
 /** Boundary between [AndroidTranslationSession] and the Android local EN <-> zh-TW pipeline. */
 internal interface LocalTranslationPipelineClient : AutoCloseable {
@@ -50,6 +51,10 @@ internal class AndroidLocalModelLocator(
   constructor(context: Context) : this(File(context.applicationContext.filesDir, "stt_models"))
 
   fun resolveModelDir(direction: LocalTranslationDirection): File? {
+    if (direction == LocalTranslationDirection.EN_TO_ZH_TW) {
+      val fast = File(modelsRoot, "en-zipformer-320")
+      if (isValidSherpaDir(fast)) return fast
+    }
     val candidates = listOfNotNull(direction.sttModelCode, direction.legacySttModelCode)
     for (code in candidates) {
       val dir = File(modelsRoot, code)
@@ -110,6 +115,14 @@ internal class SherpaLocalSpeechInput(
       initialModelPath = modelDir.absolutePath,
       initialModelLanguage = direction.sourceTag,
     )
+    val nano = File(context.filesDir, "models/${NanoFinalPass.NAME}")
+    val bundled = context.isEasy2SeeOfflineApp()
+    if (direction == LocalTranslationDirection.EN_TO_ZH_TW && (bundled || nano.isFile)) {
+      next.finalPassFactory = {
+        if (bundled) nano.installBundledModel { context.assets.open("models/${nano.name}") }
+        NanoFinalPass.open(context, nano, log)
+      }
+    }
     next.setTranscriptListener(object : SherpaOnnxTranscriber.TranscriptListener {
       override fun onPartialResult(text: String, language: String) {
         if (generation == gen) listener.onPartial(text)
@@ -133,6 +146,8 @@ internal class SherpaLocalSpeechInput(
           if (stale) {
             log("AndroidLocalTranslate: releasing Sherpa model ${modelDir.name} stopped during load")
             next.shutdown()
+          } else if (next.isInitialized()) {
+            log("AndroidLocalTranslate: speech ready")
           }
         }
       }
@@ -165,7 +180,7 @@ internal class SherpaLocalSpeechInput(
 /**
  * Android on-device EN <-> zh-TW translation pipeline:
  *   glasses/phone PCM -> [LocalSpeechInput] (Sherpa) -> coalesced partials + immediate finals
- *   -> [LocalTextTranslator] (Tier 1 Gemini Nano AICore -> Tier 2 ML Kit Translate + OpenCC s2twp)
+ *   -> Sotto when provisioned for EN -> zh-TW, otherwise Gemini Nano -> ML Kit + OpenCC s2twp
  *   -> `local_translation` events (`provider: "android-local"`).
  */
 internal class AndroidLocalTranslationPipeline(
@@ -173,6 +188,7 @@ internal class AndroidLocalTranslationPipeline(
   private val translator: LocalTextTranslator,
   private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val log: (String) -> Unit = {},
+  private val createSotto: () -> SottoTranslator? = { null },
 ) : LocalTranslationPipelineClient {
 
   constructor(context: Context, log: (String) -> Unit = {}) : this(
@@ -183,6 +199,7 @@ internal class AndroidLocalTranslationPipeline(
       log = log,
     ),
     log = log,
+    createSotto = { SottoTranslator.forApp(context.applicationContext, log) },
   )
 
   override var onEvent: ((Map<String, Any>) -> Unit)? = null
@@ -190,12 +207,14 @@ internal class AndroidLocalTranslationPipeline(
 
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val stateLock = Any()
+  private val sottoSlot = Mutex()
   private val utteranceCounter = AtomicLong(0L)
 
   private var generation = 0L
   private var active = false
   private var secondaryFallback = false
   private var activeDirection: LocalTranslationDirection? = null
+  private var activeSotto: SottoTranslator? = null
   private var activeTargetWireTag: String = ""
   private var currentUtteranceId: String = nextUtteranceId()
 
@@ -205,6 +224,7 @@ internal class AndroidLocalTranslationPipeline(
   private var partialDebounceJob: Job? = null
   private var prepareJob: Job? = null
   private var lastSubmittedPartialText = ""
+  private var lastPreviewTranslation = ""
 
   private data class TranslationJob(
     val sourceText: String,
@@ -214,6 +234,7 @@ internal class AndroidLocalTranslationPipeline(
     val direction: LocalTranslationDirection,
     val targetWireTag: String,
     val generation: Long,
+    val sotto: SottoTranslator?,
   )
 
   private fun nextUtteranceId(): String = "al-${utteranceCounter.incrementAndGet()}"
@@ -233,6 +254,7 @@ internal class AndroidLocalTranslationPipeline(
       return false
     }
 
+    val sotto = if (direction == LocalTranslationDirection.EN_TO_ZH_TW) createSotto() else null
     val gen: Long
     synchronized(stateLock) {
       resetStateLocked()
@@ -240,6 +262,7 @@ internal class AndroidLocalTranslationPipeline(
       active = true
       this.secondaryFallback = secondaryFallback
       activeDirection = direction
+      activeSotto = sotto
       activeTargetWireTag = targetWireTag
       currentUtteranceId = nextUtteranceId()
     }
@@ -255,6 +278,11 @@ internal class AndroidLocalTranslationPipeline(
 
     log("AndroidLocalTranslate: started direction=$direction target=$targetWireTag secondary=$secondaryFallback")
     val job = scope.launch {
+      if (sotto != null) {
+        // Stay local on failure: onUnavailable can make preferLocal listeners switch to cloud.
+        sotto.run(sottoSlot)
+        return@launch
+      }
       val ready = try {
         translator.prepare(direction)
       } catch (e: CancellationException) {
@@ -298,6 +326,8 @@ internal class AndroidLocalTranslationPipeline(
     active = false
     secondaryFallback = false
     activeDirection = null
+    activeSotto?.cancelPending()
+    activeSotto = null
     activeTargetWireTag = ""
     pendingPartial = null
     pendingFinals.clear()
@@ -306,6 +336,7 @@ internal class AndroidLocalTranslationPipeline(
     prepareJob?.cancel()
     prepareJob = null
     lastSubmittedPartialText = ""
+    lastPreviewTranslation = ""
     inFlight = false
   }
 
@@ -313,19 +344,13 @@ internal class AndroidLocalTranslationPipeline(
     val trimmed = rawText.trim()
     if (trimmed.isEmpty()) return
 
-    val jobToSchedule: TranslationJob?
+    val preview: Map<String, Any>?
     val debounceMs: Long
     synchronized(stateLock) {
       if (!active || generation != expectedGen) return
       val direction = activeDirection ?: return
       if (!isFinal && trimmed == lastSubmittedPartialText) return
-      if (!isFinal) lastSubmittedPartialText = trimmed
-
       val utteranceId = currentUtteranceId
-      if (isFinal) {
-        currentUtteranceId = nextUtteranceId()
-        lastSubmittedPartialText = ""
-      }
 
       // Sherpa's zh model emits Simplified Chinese; show Taiwan Traditional in heard text too.
       val displayOriginal = if (direction == LocalTranslationDirection.ZH_TO_EN) {
@@ -341,29 +366,44 @@ internal class AndroidLocalTranslationPipeline(
         direction = direction,
         targetWireTag = activeTargetWireTag,
         generation = expectedGen,
+        sotto = activeSotto,
       )
 
+      // Publish the recognizer's revision immediately. Keep the Chinese row
+      // visible until the translator catches up with the new English.
+      val corrected = lastSubmittedPartialText.isNotEmpty() && trimmed != lastSubmittedPartialText
+      preview = if (job.sotto != null && (!isFinal || corrected)) {
+        job.event(lastPreviewTranslation, displayOriginal, false)
+      } else null
       if (isFinal) {
-        // Finals flush immediately and supersede any older pending partial.
+        currentUtteranceId = nextUtteranceId()
+        lastSubmittedPartialText = ""
+        lastPreviewTranslation = ""
         partialDebounceJob?.cancel()
         partialDebounceJob = null
         pendingPartial = null
         pendingFinals.addLast(job)
-        jobToSchedule = null
         debounceMs = 0L
       } else {
+        lastSubmittedPartialText = trimmed
         pendingPartial = job
-        jobToSchedule = job
-        debounceMs = translator.preferredPartialDebounceMs
+        debounceMs = if (job.sotto != null) 0L else translator.preferredPartialDebounceMs
       }
     }
 
-    if (isFinal) {
-      drain()
-    } else if (jobToSchedule != null) {
-      schedulePartialDrain(expectedGen, debounceMs)
-    }
+    preview?.let { onEvent?.invoke(it) }
+    if (debounceMs == 0L) drain() else schedulePartialDrain(expectedGen, debounceMs)
   }
+
+  private fun TranslationJob.event(translation: String, original: String, final: Boolean): Map<String, Any> = mapOf(
+    "text" to translation,
+    "originalText" to original,
+    "isFinal" to final,
+    "sourceLanguage" to direction.sourceTag,
+    "targetLanguage" to targetWireTag,
+    "utteranceId" to utteranceId,
+    "provider" to "android-local",
+  )
 
   private fun schedulePartialDrain(expectedGen: Long, debounceMs: Long) {
     synchronized(stateLock) {
@@ -389,21 +429,23 @@ internal class AndroidLocalTranslationPipeline(
 
     scope.launch {
       try {
-        val translated = translator.translate(next.sourceText, next.direction)?.trim().orEmpty()
-        val stillValid = synchronized(stateLock) { active && generation == next.generation }
-        if (stillValid && translated.isNotEmpty()) {
-          onEvent?.invoke(
-            mapOf(
-              "text" to translated,
-              "originalText" to next.displayOriginal,
-              "isFinal" to next.isFinal,
-              "sourceLanguage" to next.direction.sourceTag,
-              "targetLanguage" to next.targetWireTag,
-              "utteranceId" to next.utteranceId,
-              "provider" to "android-local",
-            ),
-          )
+        val result = if (next.sotto != null) {
+          next.sotto.translate(next.sourceText, next.isFinal)
+        } else {
+          translator.translate(next.sourceText, next.direction)
         }
+        val translated = result?.trim().orEmpty()
+        val event = synchronized(stateLock) {
+          if (!active || generation != next.generation || translated.isEmpty()) return@launch
+          if (next.sotto != null && !next.isFinal) {
+            // A late translation must never rewind English or undo a correction.
+            if (next.utteranceId != currentUtteranceId ||
+              !lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)) return@launch
+            lastPreviewTranslation = translated
+            next.event(translated, lastSubmittedPartialText, false)
+          } else next.event(translated, next.displayOriginal, next.isFinal)
+        }
+        onEvent?.invoke(event)
       } catch (e: CancellationException) {
         throw e
       } catch (t: Throwable) {
