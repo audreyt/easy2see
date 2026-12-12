@@ -49,7 +49,15 @@ ZIPALIGN="$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign 2>/dev/null | sort -V |
 build_channel() { # <app-id> <label>
   local app_id="$1" label="$2"
   echo "== bundleRelease for $label ($app_id) =="
-  (cd "$REPO_ROOT/mobile/android" && ./gradlew --console plain --max-workers=8 \
+  (cd "$REPO_ROOT/mobile/android" && \
+    if [ "$label" = play ] && command -v security >/dev/null 2>&1; then
+      upload_pw="$(security find-generic-password -a "$USER" -s 'zshrc:EASY2SEE_ANDROID_KEYSTORE_PASSWORD' -w 2>/dev/null || true)"
+      if [ -n "$upload_pw" ]; then
+        export ORG_GRADLE_PROJECT_MENTRAOS_UPLOAD_STORE_PASSWORD="$upload_pw"
+        export ORG_GRADLE_PROJECT_MENTRAOS_UPLOAD_KEY_PASSWORD="$upload_pw"
+      fi
+    fi && \
+    ./gradlew --console plain --max-workers=8 \
     -I ../scripts/sotto/local.gradle \
     -Peasy2seeOfflineAppId="$app_id" \
     -PsottoStage="$STAGE_DIR" \

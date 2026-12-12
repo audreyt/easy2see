@@ -21,8 +21,11 @@ gradle.beforeProject { p ->
   }
   if (p.path == ':aimodels') {
     p.pluginManager.withPlugin('com.android.ai-pack') {
-      p.androidComponents.finalizeDsl { android ->
-        android.androidResources.noCompress.add('gguf')
+      // Deferred by name: the ai-pack project exposes no androidComponents
+      // property at apply time. If no 'android' extension ever appears the
+      // action simply never runs (GGUF is incompressible either way).
+      p.extensions.configure('android') { ext ->
+        ext.androidResources.noCompress.add('gguf')
       }
     }
   }
@@ -81,7 +84,12 @@ gradle.beforeProject { p ->
       android.sourceSets.release.java.srcDir(new File(variant, 'java'))
       android.sourceSets.release.jniLibs.srcDir(new File(stage, 'jniLibs'))
       android.sourceSets.release.assets.srcDir(new File(stage, 'assets'))
-      android.buildTypes.release.signingConfig = null
+      // Direct/Live artifacts are signed outside Gradle (hybrid apksigner for
+      // direct). Play keeps the app upload signing only when real credentials
+      // were supplied; otherwise unsigned rather than debug-signed.
+      android.buildTypes.release.signingConfig =
+        (offline && appId == 'org.audreyt.easy2see' && p.hasProperty('MENTRAOS_UPLOAD_STORE_PASSWORD')) ?
+          android.signingConfigs.getByName('release') : null
       p.dependencies.add('releaseImplementation', 'androidx.startup:startup-runtime:1.1.1')
     }
   }
