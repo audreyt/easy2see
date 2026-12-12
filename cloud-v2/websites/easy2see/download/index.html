@@ -9,6 +9,7 @@
     <link rel="canonical" href="https://easy2see.app/download/" />
     <link rel="icon" href="/assets/easy2see-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/site.css" />
+    <link rel="stylesheet" href="/assets/voices.css" />
     <script>(function(){
 var K='easy2see-lang',d=document.documentElement,s=null,q=null;
 try{q=new URLSearchParams(location.search).get('lang');s=localStorage.getItem(K);}catch(e){}
@@ -26,13 +27,13 @@ document.addEventListener('DOMContentLoaded',function(){apply(d.getAttribute('da
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.lang-option');if(!b)return;var l=b.getAttribute('data-lang');try{localStorage.setItem(K,l);}catch(x){}apply(l);});
 })();</script>
   </head>
-  <body>
+  <body class="voices reading">
     <a class="skip" href="#main"><span class="i18n" lang="en">Skip to content</span><span class="i18n" lang="zh-TW">跳到主要內容</span></a>
     <header class="letterhead">
       <div class="column">
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
         <nav>
-          <a href="/"><span class="i18n" lang="en">Home</span><span class="i18n" lang="zh-TW">首頁</span></a>
+          <a href="/security/"><span class="i18n" lang="en">Security</span><span class="i18n" lang="zh-TW">安全</span></a>
           <a href="/download/" aria-current="page"><span class="i18n" lang="en">Download</span><span class="i18n" lang="zh-TW">下載</span></a>
           <a href="/support/"><span class="i18n" lang="en">Support</span><span class="i18n" lang="zh-TW">支援</span></a>
           <a href="/privacy/"><span class="i18n" lang="en">Privacy</span><span class="i18n" lang="zh-TW">隱私權</span></a>
@@ -58,28 +59,28 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         </p>
       </div>
       <section class="section">
-        <div class="column prose">
+        <div class="column prose" id="local-macos-builder">
           <div class="i18n" lang="en">
             <h2>Choose one update channel</h2>
-            <p>This APK installs as <code>app.easy2see</code>. Google Play uses <code>org.audreyt.easy2see</code>. Android keeps their data separate. To update an existing installation, use the same channel.</p>
+            <p>This APK installs as <code>app.easy2see</code>. The separate Google Play package, <code>org.audreyt.easy2see</code>, is in review. Android keeps their data separate. To update the direct download, use this page.</p>
             <p>For updates with Obtainium, add <code>https://easy2see.app/download/</code> as an HTML source. Check that the package is <code>app.easy2see</code>.</p>
             <h2>Verify the download</h2>
-            <p>Save the APK and checksum in the same folder. Run <code>shasum -a 256 -c Easy2See-3.7.0.apk.sha256</code> there. Install only if the result is <strong>OK</strong>.</p>
-            <p>The direct APK uses RSA and ML-DSA together on Android 17 and later. Older Android versions verify the original RSA signature. Android 3.7.0 builds request no Internet permission.</p>
+            <p>Save the APK and checksum in the same folder. On macOS, run <code>shasum -a 256 -c Easy2See-3.7.0.apk.sha256</code> there and look for <strong>OK</strong>. In Windows PowerShell, run <code>Get-FileHash Easy2See-3.7.0.apk</code> and compare the hash with the checksum file. If they differ, don’t install the file.</p>
+            <p>We built this APK on macOS. The direct APK uses RSA and ML-DSA together on Android 17. Older Android versions verify the original RSA signature. <a href="/security/#keys">Check the signing fingerprints and build record.</a></p>
           </div>
           <div class="i18n" lang="zh-TW">
             <h2>選擇更新管道</h2>
-            <p>本頁下載的套件名稱是 <code>app.easy2see</code>。Google Play 版則是 <code>org.audreyt.easy2see</code>。Android 會分開儲存兩個版本的資料，更新時請沿用原本的安裝管道。</p>
+            <p>本頁下載的套件名稱是 <code>app.easy2see</code>。Google Play 版（<code>org.audreyt.easy2see</code>）正在審查中。Android 會分開儲存兩個版本的資料。更新直接下載版時，請回到這一頁。</p>
             <p>使用 Obtainium 更新時，請新增 HTML 來源 <code>https://easy2see.app/download/</code>，並確認套件名稱是 <code>app.easy2see</code>。</p>
             <h2>核對安裝檔</h2>
-            <p>請把 APK 和 SHA-256 校驗檔放在同一個資料夾，在該資料夾執行 <code>shasum -a 256 -c Easy2See-3.7.0.apk.sha256</code>，確認結果是 <strong>OK</strong> 再安裝。</p>
-            <p>在 Android 17 以上的系統，直接下載的 APK 採用 RSA 與 ML-DSA 混合簽章。較早的系統會驗證原本的 RSA 簽章。Easy2See Android 3.7.0 版不要求網際網路權限。</p>
+            <p>請把 APK 和 SHA-256 校驗檔放在同一個資料夾。用 macOS 時，在該資料夾執行 <code>shasum -a 256 -c Easy2See-3.7.0.apk.sha256</code>，確認結果是 <strong>OK</strong>。用 Windows PowerShell 時，執行 <code>Get-FileHash Easy2See-3.7.0.apk</code>，跟校驗檔裡的雜湊值比對。如果不同，請勿安裝。</p>
+            <p>這個 APK 是在 macOS 上建置的。Android 17 會驗證直接下載版的 RSA 與 ML-DSA 混合簽章。較早的系統會驗證原本的 RSA 簽章。<a href="/security/#keys">查驗簽章指紋和建置紀錄。</a></p>
           </div>
         </div>
       </section>
     </main>
     <footer class="site-footer">
-      <div class="column"><a href="https://github.com/audreyt/easy2see">Easy2See</a> &middot; MentraOS &middot; Apache-2.0</div>
+      <div class="column"><a href="https://github.com/audreyt/easy2see">Easy2See</a> &middot; <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> &middot; <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0</a></div>
     </footer>
   </body>
 </html>

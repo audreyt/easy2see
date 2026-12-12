@@ -2,6 +2,8 @@
 /zh/support/ /support/?lang=zh 302
 /zh/privacy/ /privacy/?lang=zh 302
 /zh/download/ /download/?lang=zh 302
+/zh/security/ /security/?lang=zh 302
+/security/publisher-provenance/v1 /security/#source 302
 /releases/Easy2See-3.7.0.apk https://github.com/audreyt/easy2see/releases/download/android-3.7.0/Easy2See-3.7.0.apk 302
 /releases/Easy2See-3.7.0.apk.sha256 https://github.com/audreyt/easy2see/releases/download/android-3.7.0/Easy2See-3.7.0.apk.sha256 302
 /releases/Easy2See-3.7.0-source.tar.gz https://github.com/audreyt/easy2see/archive/refs/tags/android-3.7.0.tar.gz 302

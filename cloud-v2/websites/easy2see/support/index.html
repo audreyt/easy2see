@@ -13,6 +13,7 @@
     <link rel="canonical" href="https://easy2see.app/support/" />
     <link rel="icon" href="/assets/easy2see-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/site.css" />
+    <link rel="stylesheet" href="/assets/voices.css" />
 
     <script>(function(){
 var K='easy2see-lang',d=document.documentElement,s=null,q=null;
@@ -31,14 +32,14 @@ document.addEventListener('DOMContentLoaded',function(){apply(d.getAttribute('da
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.lang-option');if(!b)return;var l=b.getAttribute('data-lang');try{localStorage.setItem(K,l);}catch(x){}apply(l);});
 })();</script>
   </head>
-  <body>
+  <body class="voices reading">
 <div class="i18n" lang="en">
     <a class="skip" href="#main">Skip to content</a>
     <header class="letterhead">
       <div class="column">
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
         <nav aria-label="Main">
-          <a href="/">Home</a>
+          <a href="/security/">Security</a>
           <a href="/download/">Download</a>
           <a href="/support/" aria-current="page">Support</a>
           <a href="/privacy/">Privacy</a>
@@ -62,8 +63,8 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <div class="note">
             <h2>Report an issue</h2>
             <p>
-              Open an issue on the <a href="https://github.com/audreyt/easy2see/issues">Easy2See GitHub issues page</a>. Please tell us your iPhone model, iOS
-              version, and what you were doing when the problem happened.
+              Open an issue on the <a href="https://github.com/audreyt/easy2see/issues">Easy2See GitHub issues page</a>.
+              Include your phone model, Android or iOS version, and what you were doing when the problem happened.
             </p>
             <p>
               Issues are public. Please do not include recordings, credentials, API keys, transcripts or other sensitive
@@ -76,7 +77,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <ol>
             <li>Open Easy2See and choose "Set up without glasses".</li>
             <li>Allow microphone and speech recognition access when asked.</li>
-            <li>Prepare the language models you want to use (see below).</li>
+            <li>On iPhone, prepare the language models you need. The Android download includes its models.</li>
             <li>Choose captions or translation and start.</li>
           </ol>
 
@@ -90,7 +91,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
           <h2>Translation modes</h2>
           <p>
-            Translation has two engines. The On-Device engine uses Apple's on-device translation and never sends your
+            On iPhone, Translation has two engines. The On-Device engine uses Apple's on-device translation and never sends your
             input over the network. The Gemini Live engine is opt-in: it needs your own Gemini API key, and the speech or
             text you translate is sent to Google under Google's own policies. Some languages, such as Tibetan, need the
             Gemini engine. See the <a href="/privacy/">privacy policy</a>.
@@ -104,18 +105,18 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
           <h2>Preparing models</h2>
           <p>
-            Some language and speech models are downloaded to your phone before you can use them. Connect to the
+            On iPhone, some language and speech models need to be downloaded before you can use them. Connect to the
             internet when you prepare them. Downloads come from Apple and GitHub hosting, which may see basic connection
             and request information under their own policies. See the <a href="/privacy/">privacy policy</a>.
           </p>
 
           <h2>Requirements</h2>
           <ul>
-            <li>An iPhone that can run the app.</li>
+            <li>For the direct APK, an arm64 Android phone running Android 9 or later. See the <a href="/#try">offline test</a>.</li>
             <li>Microphone and speech recognition access for captions and translation.</li>
             <li>Supported display glasses, such as Even G2, for the glasses teleprompter.</li>
             <li>iOS 26 or later with Apple Intelligence available, for AI cues.</li>
-            <li>Your own Gemini API key, only if you want Gemini translation.</li>
+            <li>On iPhone only, your own API key if you choose Gemini translation.</li>
           </ul>
 
           <h2>Features</h2>
@@ -167,7 +168,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
       <div class="column">
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
         <nav aria-label="主選單">
-          <a href="/">首頁</a>
+          <a href="/security/">安全</a>
           <a href="/download/">下載</a>
           <a href="/support/" aria-current="page">支援</a>
           <a href="/privacy/">隱私權</a>
@@ -188,8 +189,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <div class="note">
             <h2>回報問題</h2>
             <p>
-              請到 <a href="https://github.com/audreyt/easy2see/issues">Easy2See 的 GitHub 問題回報頁面</a>開一個 issue。請告訴我們你的 iPhone
-              機型、iOS 版本，以及問題發生時你正在做什麼。
+              請到 <a href="https://github.com/audreyt/easy2see/issues">Easy2See 的 GitHub 問題回報頁面</a>，告訴我們你的手機型號、Android 或 iOS 版本，以及問題發生時你正在做什麼。
             </p>
             <p>Issue 是公開的。請不要附上錄音、憑證、API 金鑰、逐字稿或其他敏感內容。沒有這些，我們通常也能幫上忙。</p>
           </div>
@@ -199,7 +199,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <ol>
             <li>開啟 Easy2See，選擇「不使用眼鏡進行設定」（Set up without glasses）。</li>
             <li>出現提示時，允許麥克風與語音辨識的存取權限。</li>
-            <li>準備你想使用的語言模型（見下方）。</li>
+            <li>iPhone 版請先準備需要的語言模型。Android 版已隨附模型。</li>
             <li>選擇即時字幕或翻譯，然後開始。</li>
           </ol>
 
@@ -211,7 +211,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
           <h2>翻譯模式</h2>
           <p>
-            翻譯有兩種引擎。「在裝置上」引擎使用 Apple 的裝置端翻譯，不會透過網路傳送你的輸入。Gemini Live
+            iPhone 版有兩種翻譯引擎。「在裝置上」引擎使用 Apple 的裝置端翻譯，不會透過網路傳送你的輸入。Gemini Live
             引擎需要你主動選用：它需要你自己的 Gemini API 金鑰，你要翻譯的語音或文字會傳送給 Google，並適用 Google
             自己的政策。部分語言（例如藏語）需要 Gemini 引擎。請參閱<a href="/privacy/">隱私權政策</a>。
           </p>
@@ -221,17 +221,17 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
           <h2>準備模型</h2>
           <p>
-            部分語言與語音模型需要先下載到你的手機才能使用。準備模型時請連上網際網路。下載來自 Apple 與 GitHub
+            iPhone 版有部分語言與語音模型需要先下載才能使用。準備模型時請連上網際網路。下載來自 Apple 與 GitHub
             的代管服務，它們可能依各自的政策看到基本的連線與請求資訊。請參閱<a href="/privacy/">隱私權政策</a>。
           </p>
 
           <h2>需求</h2>
           <ul>
-            <li>一支能執行此應用程式的 iPhone。</li>
+            <li>直接下載版需要搭載 Android 9 以上的 arm64 手機。可參考<a href="/#try">離線測試</a>。</li>
             <li>即時字幕與翻譯需要麥克風與語音辨識的存取權限。</li>
             <li>眼鏡提詞器需要支援的顯示眼鏡，例如 Even G2。</li>
             <li>AI 提示需要 iOS 26 或更新版本，且裝置可使用 Apple Intelligence。</li>
-            <li>你自己的 Gemini API 金鑰，僅在你想使用 Gemini 翻譯時需要。</li>
+            <li>只有在 iPhone 上選用 Gemini 翻譯時，才需要自己的 API 金鑰。</li>
           </ul>
 
           <h2>功能</h2>

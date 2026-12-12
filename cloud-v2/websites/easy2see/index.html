@@ -3,349 +3,204 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title data-zh="Easy2See：手機與智慧眼鏡的即時字幕、翻譯與提詞器">Easy2See: captions, translation and teleprompter for your phone and smart glasses</title>
-    <meta
-      name="description"
-      content="Easy2See puts captions on your iPhone when you're listening and helps you follow your script when you're speaking. No account. Strict local translation keeps your input on your device; optional Gemini translation with your own key sends it to Google." data-zh="聽人說話時在 iPhone 上看字幕，演講時看著講稿說。不需要帳號。嚴格本機翻譯不會傳出你的輸入；選用的 Gemini 翻譯（使用你自己的金鑰）會把輸入傳送給 Google。" />
-    <meta name="theme-color" content="#faf8f3" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1d1719" media="(prefers-color-scheme: dark)" />
-    <meta name="color-scheme" content="light dark" />
+    <title data-zh="Easy2See｜我看字幕，誰在聽？">Easy2See · Who hears your captions?</title>
+    <meta name="description" content="Read live bilingual captions on your phone or glasses. Why Easy2See for Android translates offline and signs updates with two kinds of keys." data-zh="在手機或眼鏡上看雙語即時字幕。Easy2See Android 版為什麼用手機離線翻譯，又為什麼用兩種金鑰簽署更新？" />
+    <meta property="og:title" content="The person speaking didn’t install your app." />
+    <meta property="og:description" content="Who gets a copy of their voice? Who can change the app tomorrow? Two questions for anyone building AI that listens." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://easy2see.app/" />
+    <meta property="og:image" content="https://easy2see.app/assets/pqai/social.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Two friends talking over a phone with live captions. Who hears your captions?" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#faf8f3" />
     <link rel="canonical" href="https://easy2see.app/" />
     <link rel="icon" href="/assets/easy2see-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/site.css" />
-
-    <script>(function(){
-var K='easy2see-lang',d=document.documentElement,s=null,q=null;
-try{q=new URLSearchParams(location.search).get('lang');s=localStorage.getItem(K);}catch(e){}
-if(q==='en'||q==='zh'){s=q;try{localStorage.setItem(K,q);}catch(e){}history.replaceState(null,'',location.pathname+location.hash);}
-function detect(){if(s==='en'||s==='zh')return s;
-var c=navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language];
-for(var i=0;i<c.length;i++){var t=String(c[i]||'').toLowerCase();if(t.indexOf('zh')===0)return 'zh';if(t.indexOf('en')===0)return 'en';}
-return 'en';}
-function apply(l){d.lang=l==='zh'?'zh-TW':'en';d.setAttribute('data-lang',l);
-var t=document.querySelector('title');if(t){if(!t.hasAttribute('data-en'))t.setAttribute('data-en',t.textContent);t.textContent=l==='zh'?t.getAttribute('data-zh'):t.getAttribute('data-en');}
-var m=document.querySelector('meta[name="description"]');if(m){if(!m.hasAttribute('data-en'))m.setAttribute('data-en',m.getAttribute('content'));m.setAttribute('content',l==='zh'?m.getAttribute('data-zh'):m.getAttribute('data-en'));}
-var b=document.querySelectorAll('.lang-option');for(var i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',String(b[i].getAttribute('data-lang')===l));}
-apply(detect());
-document.addEventListener('DOMContentLoaded',function(){apply(d.getAttribute('data-lang'));});
-document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.lang-option');if(!b)return;var l=b.getAttribute('data-lang');try{localStorage.setItem(K,l);}catch(x){}apply(l);});
-})();</script>
+    <link rel="stylesheet" href="/assets/voices.css" />
+    <script src="/assets/voices.js" defer></script>
   </head>
-  <body>
-<div class="i18n" lang="en">
-    <a class="skip" href="#main">Skip to content</a>
+  <body class="voices">
+    <a href="#main" class="skip"><span class="i18n" lang="en">Skip to content</span><span class="i18n" lang="zh-TW">跳到主要內容</span></a>
     <header class="letterhead">
       <div class="column">
-        <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
-        <nav aria-label="Main">
-          <a href="/" aria-current="page">Home</a>
-          <a href="/download/">Download</a>
-          <a href="/support/">Support</a>
-          <a href="/privacy/">Privacy</a>
+        <a class="mark" href="/" aria-current="page"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
+        <nav aria-label="Easy2See">
+          <a href="/security/"><span class="i18n" lang="en">Security</span><span class="i18n" lang="zh-TW">安全</span></a>
+          <a href="/download/"><span class="i18n" lang="en">Download</span><span class="i18n" lang="zh-TW">下載</span></a>
+          <a href="/support/"><span class="i18n" lang="en">Support</span><span class="i18n" lang="zh-TW">支援</span></a>
+          <a href="/privacy/"><span class="i18n" lang="en">Privacy</span><span class="i18n" lang="zh-TW">隱私權</span></a>
         </nav>
-        <nav class="language-nav" aria-label="Language"><button type="button" class="lang-option" data-lang="en" lang="en" aria-pressed="true">EN</button><button type="button" class="lang-option" data-lang="zh" lang="zh-TW" aria-pressed="false">華文</button></nav>
+        <nav class="language-nav" aria-label="Language / 語言"><button type="button" class="lang-option" data-lang="en" lang="en" aria-pressed="true">EN</button><button type="button" class="lang-option" data-lang="zh" lang="zh-TW" aria-pressed="false">華文</button></nav>
       </div>
     </header>
-
     <main id="main">
-      <div class="column hero">
-        <p class="eyebrow">For iPhone &middot; Even G2 display glasses &middot; No account</p>
-        <h1>Follow a conversation <em>or give a talk</em></h1>
-        <p class="lede">
-          Easy2See puts captions on your iPhone when you&rsquo;re listening and helps you follow your script when you&rsquo;re
-          speaking. Android 3.7.0 is ready to download directly; the iPhone App Store release is in preparation.
-        </p>
-        <p class="note">
-          <span class="label">Status</span>Android 3.7.0 is available as a direct download from the
-          <a href="/download/">download page</a>. Easy2See's first iPhone App Store release is being prepared and is
-          not yet available to download.
-        </p>
-      </div>
+      <section class="opening spread">
+        <div class="opening-copy">
+          <p class="kicker"><span class="i18n" lang="en">Live captions &amp; translation</span><span class="i18n" lang="zh-TW">即時字幕與翻譯</span></p>
+          <div class="i18n" lang="en">
+            <h1>Who hears<br />your <em>captions?</em></h1>
+            <p class="intro">You chose a caption app. The person sitting across from you didn’t.</p>
+            <p>Easy2See translates English speech right on your Android phone. Read the English and Mandarin (Taiwan) captions on your screen or glasses. No account. No cloud translator.</p>
+          </div>
+          <div class="i18n" lang="zh-TW">
+            <h1>我看字幕<span class="mark-end">，</span><br /><em>誰在聽<span class="mark-end">？</span></em></h1>
+            <p class="intro">裝字幕軟體的是我。坐在對面說話的人，並沒有做這個選擇。</p>
+            <p>Easy2See 在 Android 手機上即時翻譯英文語音。用手機或眼鏡看英文和臺灣華文字幕，不必註冊，也不用連網。</p>
+          </div>
+          <div class="actions">
+            <a class="ink-link" href="/download/"><span class="i18n" lang="en">Get Easy2See for Android</span><span class="i18n" lang="zh-TW">下載 Android 版</span><span aria-hidden="true">↓</span></a>
+            <a href="#try"><span class="i18n" lang="en">Test offline translation</span><span class="i18n" lang="zh-TW">試試離線翻譯</span></a>
+          </div>
+        </div>
+        <figure class="conversation">
+          <div class="scene" aria-hidden="true">
+            <img src="/assets/pqai/room.svg" width="1100" height="760" alt="" />
+            <img src="/assets/pqai/people.svg" width="1100" height="760" alt="" />
+            <img src="/assets/pqai/captions.svg" width="1100" height="760" alt="" />
+          </div>
+          <figcaption>
+            <span lang="en">Can I tell you something?</span>
+            <span lang="zh-TW">有件事<span class="mark-end">，</span>能跟你說嗎<span class="mark-end">？</span></span>
+          </figcaption>
+        </figure>
+      </section>
 
-      <section class="section" aria-labelledby="features">
-        <div class="column">
-          <h2 id="features">What Easy2See does</h2>
-          <dl class="rows">
-            <div class="row">
-              <dt>Captions and translation</dt>
-              <dd>
-                <p>Read live captions and translations on your iPhone without wearing glasses.</p>
-                <span class="tag">Works without glasses</span>
-              </dd>
+      <section class="listening" id="local">
+        <div class="spread">
+          <div class="byline">
+            <p class="kicker"><span class="i18n" lang="en">A note from the maker</span><span class="i18n" lang="zh-TW">寫給使用字幕的你</span></p>
+            <p>Audrey Tang<br /><span lang="zh-TW">唐鳳</span></p>
+          </div>
+          <div class="essay">
+            <div class="i18n" lang="en">
+              <h2>Who gets a second copy?</h2>
+              <p>I want to be able to ask someone to speak a little more slowly. I don’t want to have to ask them to agree to a company’s privacy policy before we can talk.</p>
+              <p>When an app sends speech to a cloud translator, encryption can protect the trip. The service at the other end still gets the words. The person next to you may never see the screen where you agreed to that.</p>
+              <p>For Easy2See on Android, I chose to <strong>send the models to the phone</strong> instead. That’s why the download is big. Once they’re there, speech recognition and translation work without sending the conversation to a server.</p>
+              <p>The settings are on my side of the table. Even offline, I can turn my screen toward the person speaking and say, “I use captions to follow along. Is it okay if I turn them on?”</p>
             </div>
-            <div class="row">
-              <dt>Script on glasses</dt>
-              <dd>
-                <p>Use Even G2 to read your script without holding a screen.</p>
-                <span class="tag">Needs display glasses, such as Even G2</span>
-              </dd>
+            <div class="i18n" lang="zh-TW">
+              <h2>誰會多拿到一份？</h2>
+              <p>聽不清楚的時候，我可以請對方說慢一點。可是，總不能要人家先同意某家公司的隱私權政策，才跟我說話。</p>
+              <p>用雲端翻譯，話就得多送一份出去。即使傳輸途中有加密，提供翻譯的服務還是得讀懂內容。坐在對面的人，可能連我按下「同意」的畫面都沒看過。</p>
+              <p>所以，我讓 Easy2See 的 Android 版先把<strong>模型下載到手機裡</strong>。安裝檔大，原因就在這裡。裝好以後，手機自己就能辨識語音、翻譯，對話不必傳到伺服器。</p>
+              <p>手機在我這一邊。即使離線，我也可以把螢幕轉過去，讓對方一起看設定，問一句：「我看字幕比較跟得上，可以開嗎？」</p>
             </div>
-            <div class="row">
-              <dt>Slides on a display</dt>
-              <dd>
-                <p>On supported devices, the teleprompter can show your slides on an external display.</p>
-                <span class="tag">Supported devices only</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>Recorder</dt>
-              <dd>
-                <p>Use Recorder to save audio and export it as a WAV file if you choose.</p>
-                <span class="tag">WAV export</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>Easy2Say</dt>
-              <dd>
-                <p>Easy2Say offers cues to help you respond in a conversation on devices that support Apple Intelligence and run iOS 26 or later.</p>
-                <span class="tag">AI cues need iOS 26+ and Apple Intelligence</span>
-              </dd>
-            </div>
-          </dl>
+          </div>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="local">
-        <div class="column">
-          <h2 id="local">You choose what leaves your device</h2>
-          <p class="lede">
-            You don&rsquo;t need an Easy2See account. Strict local translation never sends audio or text to a cloud
-            service. Google Gemini translation sends speech or text to Google only if you turn it on and provide your
-            own API key.
-          </p>
-          <p>
-            Platforms differ for translation. On iPhone, strict local translation uses Apple&rsquo;s on-device
-            translation, and the optional Gemini Live engine (with your own key) sends input to Google. On Android,
-            the direct 3.7.0 build on the <a href="/download/">download page</a> has no INTERNET permission and runs
-            offline Sotto captions from English to 臺灣華文 (Mandarin (Taiwan)); Gemini is not available in that build.
-          </p>
-          <p>
-            Captions, teleprompter, Recorder WAV exports and Easy2Say conversation AI run locally. If you opt in to
-            Gemini, what you translate goes to Google under Google's own terms and privacy policy. The developer does
-            not receive your speech, transcripts, scripts or recordings in either mode, and Easy2See does not include
-            app analytics or crash-reporting services. Read the <a href="/privacy/">privacy policy</a> for the
-            details.
-          </p>
+      <section class="field-test spread" id="try">
+        <div class="ticket">
+          <p class="kicker">Easy2See &nbsp; / &nbsp; Android 3.7.0</p>
+          <div class="sample" lang="en">Good morning.</div>
+          <div class="sample" lang="zh-TW">早安。</div>
+          <p class="receipt"><span class="i18n" lang="en">Example caption</span><span class="i18n" lang="zh-TW">字幕範例</span><span>EN → zh-TW</span></p>
+        </div>
+        <div class="essay">
+          <div class="i18n" lang="en">
+            <p class="kicker">Check it yourself</p>
+            <h2>Try airplane mode.</h2>
+            <ol>
+              <li>Install the <a href="/download/">direct Android app</a>. Choose <b>Set up without glasses</b> and start Phone mode.</li>
+              <li>Turn on airplane mode. Check that Wi-Fi and mobile data are off.</li>
+              <li>Open <b>Translation</b>, allow microphone access and say “Good morning.” Look for both lines.</li>
+            </ol>
+            <p>You’ve tested whether translation needs a connection. To check what the app can do when you reconnect, look at its permissions: this version doesn’t request <code>INTERNET</code>.</p>
+          </div>
+          <div class="i18n" lang="zh-TW">
+            <p class="kicker">自己驗證</p>
+            <h2>打開飛航模式。</h2>
+            <ol>
+              <li>安裝<a href="/download/">直接下載的 Android 版</a>。選「Set up without glasses」，啟動手機模式。</li>
+              <li>打開飛航模式，確認 Wi-Fi 和行動數據都已關閉。</li>
+              <li>開啟「Translation」，允許使用麥克風，說聲「Good morning.」，看看有沒有出現雙語字幕。</li>
+            </ol>
+            <p>這樣就能驗證，翻譯用不用連網。至於恢復連線後，軟體能做什麼，還可以查安裝檔的權限：這個版本沒有要求 <code>INTERNET</code>。</p>
+          </div>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="credit">
-        <div class="column">
-          <h2 id="credit">Built on MentraOS</h2>
-          <p>
-            Easy2See is derived from <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a>, the open
-            source operating system, app store and development framework for smart glasses, created by Mentra Labs, Inc.
-            and the MentraOS contributors. Easy2See starts from their code and inherits the app, the glasses connection
-            and the miniapp runtime from their work. Thank you to Mentra Labs and to every contributor.
-          </p>
-          <p class="note">
-            <span class="label">Credit</span>MentraOS is released under the
-            <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 license</a>. Source and
-            <a href="https://github.com/Mentra-Community/MentraOS/graphs/contributors">contributors</a> are on
-            <a href="https://github.com/Mentra-Community/MentraOS">GitHub</a>. Easy2See is an independently modified
-            fork. It is not affiliated with or endorsed by Mentra Labs, Inc.
-          </p>
+      <section class="tomorrow" id="updates">
+        <div class="spread">
+          <div class="signature-print" aria-hidden="true">
+            <svg viewBox="0 0 475 420" width="475" height="420" fill="none">
+              <defs><pattern id="seal" width="11" height="11" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.7" fill="#f59b81"/></pattern></defs>
+              <circle cx="145" cy="152" r="123" fill="url(#seal)" stroke="#f59b81" stroke-width="2"/>
+              <path d="M145 30v244M23 152h244M59 66l172 172M59 238L231 66" stroke="#f59b81"/>
+              <circle cx="145" cy="152" r="70" fill="#321e2b" stroke="#f59b81" stroke-width="4"/>
+              <g transform="translate(337 277) rotate(-12)" stroke="#87d8c5" stroke-width="3">
+                <rect x="-110" y="-110" width="220" height="220" rx="12"/>
+                <rect x="-100" y="-100" width="200" height="200" rx="7"/>
+                <path d="M-90-90 90 90M-90 90 90-90M-90-90v180H90V-90ZM-90 0 0-90 90 0 0 90Z"/>
+                <circle r="70" fill="#321e2b"/>
+              </g>
+              <g text-anchor="middle" font-family="monospace" font-size="25" font-weight="bold">
+                <text x="145" y="161" fill="#f59b81">RSA</text><text x="337" y="286" fill="#87d8c5">ML-DSA</text>
+              </g>
+            </svg>
+          </div>
+          <div class="essay">
+            <div class="i18n" lang="en">
+              <p class="kicker">After the conversation</p>
+              <h2>Who can change the app tomorrow?</h2>
+              <p>A permission check tells you about today’s app. Tomorrow’s update could ask for something new. Before accepting it, your phone needs to tell a real update from a forgery.</p>
+              <p>A powerful enough quantum computer could one day forge the familiar RSA signature. The direct Android download adds a second signature, ML-DSA, designed to withstand that kind of attack. Android 17 checks both. Older phones rely on the original RSA signature.</p>
+              <p>That’s the practical meaning of post-quantum security for this AI app. A signature checks who signed the software. It doesn’t encrypt anyone’s voice or promise that every future change will be good.</p>
+              <a class="proof-link" href="/security/">Inspect the signatures and source <span aria-hidden="true">↗</span></a>
+            </div>
+            <div class="i18n" lang="zh-TW">
+              <p class="kicker">說完話以後</p>
+              <h2>明天，誰能改這個軟體？</h2>
+              <p>今天查到的權限，只能說明今天這一版。明天更新，可能會要求新的權限。手機在接受更新以前，得先分辨這個版本是不是別人冒名送來的。</p>
+              <p>未來如果有夠強的量子電腦，就有可能偽造現在常用的 RSA 簽章。所以，這裡直接下載的 Android 安裝檔，多了一道為抵禦量子攻擊而設計的 ML-DSA 簽章。Android 17 會驗證兩道簽章，較早的系統仍靠原本的 RSA 簽章。</p>
+              <p>這就是後量子安全在這套 AI 軟體裡的用處。簽章能核對軟體是用誰的金鑰簽的，並不會替語音加密，也不能保證往後每一次改動都妥當。</p>
+              <a class="proof-link" href="/security/">查驗簽章和原始碼 <span aria-hidden="true">↗</span></a>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="why-fork">
-        <div class="column">
-          <h2 id="why-fork">Why a fork</h2>
-          <p>
-            MentraOS is a general platform: the Mentra App runs miniapps on your phone and connects to Mentra's cloud
-            services. The Easy2See <a href="https://github.com/audreyt/easy2see">fork</a> is narrower on purpose. It is an account-free variant that focuses
-            on captions, translation, a teleprompter and local conversation AI, with a strict local mode for translation.
-          </p>
-          <p>
-            It disables Mentra cloud sessions and telemetry, so Mentra's cloud does not receive your speech or transcripts. Optional Gemini translation sends your translation input to Google instead. It is
-            built for display glasses such as Even G2, and it also works with only your phone for captions, translation
-            and review.
-          </p>
-          <p>
-            If you want the full platform, the miniapp store or Mentra's own glasses, use the Mentra App. Mentra Live
-            has no display, so it cannot show captions or teleprompter text in Easy2See. Easy2See is maintained
-            independently; please report problems on its <a href="https://github.com/audreyt/easy2see/issues">GitHub issues page</a>, not to Mentra.
-          </p>
+      <section class="spread closing" id="features">
+        <div>
+          <div class="i18n" lang="en"><p class="kicker">Using Easy2See</p><h2>Listen, or take the floor.</h2></div>
+          <div class="i18n" lang="zh-TW"><p class="kicker">使用 Easy2See</p><h2>聽人說話，也上臺說話。</h2></div>
         </div>
-      </section>
-
-      <section class="section" aria-labelledby="help">
-        <div class="column">
-          <h2 id="help">Questions?</h2>
-          <p>
-            Setup steps, requirements and how to report a problem are on the <a href="/support/">support page</a>, or
-            open an issue on <a href="https://github.com/audreyt/easy2see/issues">GitHub</a>. Issues are public, so please leave out recordings, credentials and
-            transcripts.
-          </p>
+        <div class="answers">
+          <details open>
+            <summary><span class="i18n" lang="en">Do I need glasses?</span><span class="i18n" lang="zh-TW">一定要有眼鏡嗎？</span></summary>
+            <div class="i18n" lang="en"><p>No. Use a phone for captions. With display glasses such as Even G2, you can also read a script while looking at your audience. Mentra Live has no display. On supported devices, Teleprompter can put slides on an external display.</p></div>
+            <div class="i18n" lang="zh-TW"><p>不用。手機就能看字幕。有 Even G2 等具備顯示功能的眼鏡，還能一面看講稿、一面看著聽眾。Mentra Live 沒有顯示功能。在支援的裝置上，提詞器也能把投影片送上外接螢幕。</p></div>
+          </details>
+          <details>
+            <summary><span class="i18n" lang="en">What about iPhone?</span><span class="i18n" lang="zh-TW">那 iPhone 呢？</span></summary>
+            <div class="i18n" lang="en"><p>The iPhone release is in preparation. Its on-device mode uses local translation. If you choose Gemini with your own API key, your input goes to Google. Easy2Say can offer conversation cues on supported iPhones with Apple Intelligence and iOS 26 or later.</p></div>
+            <div class="i18n" lang="zh-TW"><p>iPhone 版正在準備中。選用裝置端翻譯，手機就能自行處理。若用自己的 API 金鑰啟用 Gemini，輸入的內容會傳給 Google。支援 Apple Intelligence 且搭載 iOS 26 以上的 iPhone，還能用 Easy2Say 取得對話提示。</p></div>
+          </details>
+          <details>
+            <summary><span class="i18n" lang="en">Can I keep a recording?</span><span class="i18n" lang="zh-TW">可以把錄音留下來嗎？</span></summary>
+            <div class="i18n" lang="en"><p>Yes. Recorder can export a WAV file. Ask before recording. A file you choose to save or share is a separate copy. See <a href="/privacy/">privacy and storage</a>.</p></div>
+            <div class="i18n" lang="zh-TW"><p>可以。錄音前，請先問過對方。錄音工具能匯出 WAV 檔；你儲存或分享的檔案，會另外留下一份。請參閱<a href="/privacy/">隱私權與儲存方式</a>。</p></div>
+          </details>
+          <details id="credit" open>
+            <summary><span class="i18n" lang="en">Who built it?</span><span class="i18n" lang="zh-TW">這是誰做的？</span></summary>
+            <div id="why-fork" class="i18n" lang="en"><p>Easy2See is Audrey Tang’s independent, account-free fork of <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a>. The glasses connection and miniapp runtime come from Mentra Labs, Inc. and the <a href="https://github.com/Mentra-Community/MentraOS/graphs/contributors">MentraOS contributors</a>. Easy2See disables Mentra cloud sessions and telemetry. For the full platform and miniapp store, use the Mentra App.</p></div>
+            <div class="i18n" lang="zh-TW"><p>Easy2See 是唐鳳以 <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> 為基礎、獨立維護的免帳號版本。眼鏡連線和小程式執行環境來自 Mentra Labs, Inc. 和 <a href="https://github.com/Mentra-Community/MentraOS/graphs/contributors">MentraOS 貢獻者</a>。Easy2See 關閉了 Mentra 的雲端連線和遙測功能。想使用完整平台和小程式商店，請用 Mentra App。</p></div>
+          </details>
         </div>
       </section>
     </main>
-
-    <footer class="site-footer">
-      <div class="column">
-        <p>Easy2See. <a href="/download/">Android 3.7.0</a> direct download; iPhone App Store release in preparation.</p>
-        <p>
-          A <a href="https://github.com/audreyt/easy2see">fork</a> of <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> by Mentra Labs, Inc. and
-          contributors, under the
-          <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 license</a>.
-        </p>
-        <p>
-          <a href="/">Home</a> &middot; <a href="/download/">Download</a> &middot; <a href="/support/">Support</a> &middot;
-          <a href="/privacy/">Privacy</a> &middot;
-          <a href="https://github.com/audreyt/easy2see/issues">Issues</a>
-        </p>
-      </div>
-    </footer>
-  </div>
-<div class="i18n" lang="zh-TW">
-    <a class="skip" href="#main">跳到主要內容</a>
-    <header class="letterhead">
-      <div class="column">
+    <footer class="colophon" id="help">
+      <div class="spread">
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
-        <nav aria-label="主選單">
-          <a href="/" aria-current="page">首頁</a>
-          <a href="/download/">下載</a>
-          <a href="/support/">支援</a>
-          <a href="/privacy/">隱私權</a>
-        </nav>
-        <nav class="language-nav" aria-label="語言"><button type="button" class="lang-option" data-lang="en" lang="en" aria-pressed="false">EN</button><button type="button" class="lang-option" data-lang="zh" lang="zh-TW" aria-pressed="true">華文</button></nav>
-      </div>
-    </header>
-
-    <main id="main">
-      <div class="column hero">
-        <p class="eyebrow">適用於 iPhone &middot; Even G2 顯示眼鏡 &middot; 不需要帳號</p>
-        <h1>聊天時看字幕，<em>演講時看講稿</em></h1>
-        <p class="lede">
-          用 Easy2See 聽人說話時，可以在 iPhone 上看字幕；輪到你演講時，也能看著講稿說。Android 3.7.0 已可直接下載；iPhone 的 App Store 版本正在準備中。
-        </p>
-        <p class="note"><span class="label">狀態</span>Android 3.7.0 已可從<a href="/download/">下載頁面</a>直接下載。Easy2See 首個 iPhone App Store 版本正在準備中，目前還不能下載。</p>
-      </div>
-
-      <section class="section" aria-labelledby="features">
-        <div class="column">
-          <h2 id="features">Easy2See 的功能</h2>
-          <dl class="rows">
-            <div class="row">
-              <dt>字幕與翻譯</dt>
-              <dd>
-                <p>不必戴眼鏡，就能直接在 iPhone 上看即時字幕和翻譯。</p>
-                <span class="tag">不需要眼鏡也能使用</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>眼鏡上看講稿</dt>
-              <dd>
-                <p>戴上 Even G2 就能看講稿，不必手拿螢幕。</p>
-                <span class="tag">需要有顯示功能的眼鏡，例如 Even G2</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>外接螢幕放投影片</dt>
-              <dd>
-                <p>在支援的裝置上使用提詞器時，可以把投影片放到外接螢幕上播放。</p>
-                <span class="tag">僅限支援的裝置</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>錄音機（Recorder）</dt>
-              <dd>
-                <p>你可以用 Recorder 儲存錄音，需要時再匯出成 WAV 檔。</p>
-                <span class="tag">WAV 匯出</span>
-              </dd>
-            </div>
-            <div class="row">
-              <dt>Easy2Say</dt>
-              <dd>
-                <p>如果你的裝置支援 Apple Intelligence，且使用 iOS 26 或以上版本，Easy2Say 就能在聊天時提供提示，幫你接話。</p>
-                <span class="tag">AI 提示需要 iOS 26 或更新版本，以及 Apple Intelligence</span>
-              </dd>
-            </div>
-          </dl>
-        </div>
-      </section>
-
-      <section class="section" aria-labelledby="local">
-        <div class="column">
-          <h2 id="local">由你決定哪些內容會離開裝置</h2>
-          <p class="lede">
-            使用 Easy2See 不需要註冊帳號。嚴格本機翻譯模式不會將音訊或文字傳送到任何雲端服務。只有在你啟用 Google Gemini 翻譯並提供自己的 API 金鑰後，這項功能才會將語音或文字傳送給 Google。
-          </p>
-          <p>
-            平台翻譯做法不同。在 iPhone 上，嚴格本機翻譯使用 Apple 的裝置端翻譯，選用的 Gemini Live 引擎（使用你自己的金鑰）會把輸入傳送給 Google。在 Android 上，<a href="/download/">下載頁面</a>的直接下載 3.7.0 版本沒有 INTERNET 權限，以離線 Sotto 提供英文到臺灣華文的字幕；本版本不提供 Gemini。
-          </p>
-          <p>
-            即時字幕、提詞器、Recorder 的 WAV 匯出檔，以及 Easy2Say 的對話 AI，都在本機執行。如果你選擇啟用 Gemini，你要翻譯的內容會傳送給
-            Google，並適用 Google 自己的條款與隱私權政策。不論哪種模式，開發者都不會收到你的語音、逐字稿、稿件或錄音，Easy2See
-            也不包含應用程式分析或當機回報服務。詳情請閱讀<a href="/privacy/">隱私權政策</a>。
-          </p>
-        </div>
-      </section>
-
-      <section class="section" aria-labelledby="credit">
-        <div class="column">
-          <h2 id="credit">建立在 MentraOS 之上</h2>
-          <p>
-            Easy2See 衍生自 <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a>，這是由 Mentra Labs,
-            Inc. 與 MentraOS 貢獻者所創建的智慧眼鏡開源作業系統、應用程式商店與開發框架。Easy2See
-            以他們的程式碼為起點，從他們的成果繼承了應用程式、眼鏡連線與 miniapp 執行環境。感謝 Mentra Labs
-            與每一位貢獻者。
-          </p>
-          <p class="note">
-            <span class="label">致謝</span>MentraOS 以
-            <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 授權條款</a
-            >釋出。原始碼與<a href="https://github.com/Mentra-Community/MentraOS/graphs/contributors">貢獻者</a>名單都在
-            <a href="https://github.com/Mentra-Community/MentraOS">GitHub</a> 上。Easy2See
-            是經過獨立修改的分支版本（fork），與 Mentra Labs, Inc. 沒有隸屬關係，也未獲其背書。
-          </p>
-        </div>
-      </section>
-
-      <section class="section" aria-labelledby="why-fork">
-        <div class="column">
-          <h2 id="why-fork">為什麼要做分支版本（fork）</h2>
-          <p>
-            MentraOS 是通用平台：Mentra App 在你的手機上執行 miniapp，並連上 Mentra
-            的雲端服務。Easy2See 的<a href="https://github.com/audreyt/easy2see">分支版本</a>刻意定位得更窄：它是不需要帳號的變體，專注於即時字幕、翻譯、提詞器與本機對話
-            AI，並提供嚴格本機的翻譯模式。
-          </p>
-          <p>
-            它停用了 Mentra 的雲端工作階段與遙測，因此 Mentra 的雲端不會收到你的語音或逐字稿。選用的 Gemini 翻譯則會把你的翻譯輸入傳送給 Google。它為 Even G2
-            這類有顯示功能的眼鏡而設計，只用手機也能使用即時字幕、翻譯與回顧。
-          </p>
-          <p>
-            如果你想要完整的平台、miniapp 商店或 Mentra 自家的眼鏡，請使用 Mentra App。Mentra Live
-            沒有顯示器，因此無法在 Easy2See 中顯示字幕或提詞器文字。Easy2See 為獨立維護；請到它的<a href="https://github.com/audreyt/easy2see/issues">GitHub 問題回報頁面</a>回報問題，不要寄給 Mentra。
-          </p>
-        </div>
-      </section>
-
-      <section class="section" aria-labelledby="help">
-        <div class="column">
-          <h2 id="help">有問題嗎？</h2>
-          <p>
-            設定步驟、需求與回報問題的方式都在<a href="/support/">支援頁面</a>，也可以到 <a href="https://github.com/audreyt/easy2see/issues">GitHub</a>
-            開一個 issue。Issue 是公開的，請不要附上錄音、憑證或逐字稿。
-          </p>
-        </div>
-      </section>
-    </main>
-
-    <footer class="site-footer">
-      <div class="column">
-        <p>Easy2See。<a href="/download/">Android 3.7.0</a> 直接下載；iPhone App Store 版本籌備中。</p>
-        <p>
-          本專案是 Mentra Labs, Inc. 與貢獻者所開發之
-          <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> 的<a href="https://github.com/audreyt/easy2see">分支版本</a>，採用
-          <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 授權條款</a>。
-        </p>
-        <p>
-          <a href="/">首頁</a> &middot; <a href="/download/">下載</a> &middot; <a href="/support/">支援</a> &middot;
-          <a href="/privacy/">隱私權</a> &middot;
-          <a href="https://github.com/audreyt/easy2see/issues">問題回報</a>
-        </p>
+        <a href="/support/"><span class="i18n" lang="en">Get help</span><span class="i18n" lang="zh-TW">使用說明</span></a>
+        <a href="/privacy/"><span class="i18n" lang="en">Privacy</span><span class="i18n" lang="zh-TW">隱私權</span></a>
+        <a href="https://github.com/audreyt/easy2see">GitHub</a>
+        <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a>
+        <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0</a>
       </div>
     </footer>
-  </div>
   </body>
 </html>

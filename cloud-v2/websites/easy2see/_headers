@@ -1,2 +1,4 @@
 /*
-  Content-Security-Policy: script-src 'sha256-DBIQUdF+LyfTZwzXCTPhgXKz8pvdv2AB9O0/cTyw4fc='; connect-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'sha256-DBIQUdF+LyfTZwzXCTPhgXKz8pvdv2AB9O0/cTyw4fc='; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff

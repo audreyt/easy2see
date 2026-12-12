@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 760" role="img" aria-label="Two friends in profile talking; the friend on the right wears caption glasses">
+  <title>People layer: two friends conversing, one wearing caption glasses</title>
+  <defs>
+    <clipPath id="speakerSweater"><path d="M238 712 L244 548 C248 488 292 452 330 448 C344 474 368 486 396 484 C420 484 438 470 450 458 C492 472 512 508 516 556 L520 712 Z"/></clipPath>
+    <pattern id="sweaterDots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="6" cy="6" r="3.2" fill="#faf8f3" opacity="0.25"/>
+      <circle cx="18" cy="18" r="3.2" fill="#faf8f3" opacity="0.25"/>
+    </pattern>
+    <pattern id="jacketWeave" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect x="0" y="0" width="14" height="14" fill="none"/>
+      <rect x="0" y="6" width="14" height="3" fill="#faf8f3" opacity="0.07"/>
+    </pattern>
+  </defs>
+
+  <!-- ================= LEFT: speaker, facing right ================= -->
+  <g>
+    <!-- riso misregistration: hair and sweater offset copies -->
+    <g transform="translate(7 6)" opacity="0.45">
+      <ellipse cx="335" cy="275" rx="102" ry="148" transform="rotate(-8 335 275)" fill="#e9715f"/>
+      <circle cx="268" cy="158" r="38" fill="#e9715f"/>
+    </g>
+    <!-- hair mass behind the head -->
+    <ellipse cx="335" cy="275" rx="102" ry="148" transform="rotate(-8 335 275)" fill="#231b20"/>
+    <circle cx="268" cy="158" r="38" fill="#231b20"/>
+    <ellipse cx="268" cy="190" rx="17" ry="9" transform="rotate(20 268 190)" fill="#e9715f"/>
+
+    <!-- head and neck, profile facing right -->
+    <path d="M360 140 C406 144 436 178 444 226 C448 250 444 264 450 280 C460 300 470 314 462 326 C456 334 453 340 455 348 C458 355 457 362 452 367 C452 383 444 401 428 413 C410 426 388 434 370 430 L366 488 L332 488 L330 432 C296 406 274 356 272 292 C270 216 304 146 360 140 Z" fill="#d99e73"/>
+    <!-- hair band over the crown -->
+    <path d="M296 238 C300 160 348 118 400 128 C428 134 444 156 446 184 C420 150 372 144 338 170 C314 188 300 212 296 238 Z" fill="#231b20"/>
+
+    <!-- face: brow, closed smiling eye, smile, cheek -->
+    <path d="M400 250 C414 240 432 240 442 250" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M406 276 C416 286 429 286 437 276" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M424 356 C434 366 444 365 449 357" fill="none" stroke="#522c3a" stroke-width="5" stroke-linecap="round"/>
+
+    <!-- coral sweater with misregistration copy -->
+    <g transform="translate(8 6)" opacity="0.30">
+      <path d="M238 712 L244 548 C248 488 292 452 330 448 C344 474 368 486 396 484 C420 484 438 470 450 458 C492 472 512 508 516 556 L520 712 Z" fill="#2f7f7a"/>
+    </g>
+    <path d="M238 712 L244 548 C248 488 292 452 330 448 C344 474 368 486 396 484 C420 484 438 470 450 458 C492 472 512 508 516 556 L520 712 Z" fill="#e9715f"/>
+    <g clip-path="url(#speakerSweater)"><rect x="238" y="446" width="282" height="266" fill="url(#sweaterDots)"/></g>
+    <!-- ivory shirt at the neckline -->
+    <path d="M336 452 L442 460 L396 544 Z" fill="#faf8f3"/>
+    <!-- gesturing sleeve and hand (mitten hand, clear of the phone at x=548) -->
+    <path d="M452 550 C478 562 494 576 502 592 L478 618 C460 598 446 584 440 570 Z" fill="#d95f4c"/>
+    <ellipse cx="492" cy="604" rx="19" ry="16" transform="rotate(-24 492 604)" fill="#d99e73"/>
+    <circle cx="478" cy="588" r="9" fill="#d99e73"/>
+  </g>
+
+  <!-- ================= RIGHT: caption-glasses wearer, facing left ================= -->
+  <g>
+    <!-- hair mass behind the head -->
+    <g transform="translate(-7 6)" opacity="0.45">
+      <ellipse cx="782" cy="268" rx="98" ry="142" transform="rotate(10 782 268)" fill="#2f7f7a"/>
+    </g>
+    <ellipse cx="782" cy="268" rx="98" ry="142" transform="rotate(10 782 268)" fill="#231b20"/>
+
+    <!-- head and neck, profile facing left -->
+    <path d="M764 140 C718 144 688 178 680 226 C676 250 680 264 674 280 C664 300 654 314 662 326 C668 334 671 340 669 348 C666 355 667 362 672 367 C672 383 680 401 696 413 C714 426 736 434 754 430 L758 488 L792 488 L794 432 C828 406 850 356 852 292 C854 216 820 146 764 140 Z" fill="#8a5a3c"/>
+
+
+    <!-- curly hair cap -->
+    <circle cx="742" cy="150" r="23" fill="#231b20"/>
+    <circle cx="789" cy="142" r="23" fill="#231b20"/>
+    <circle cx="832" cy="158" r="21" fill="#231b20"/>
+    <circle cx="854" cy="194" r="18" fill="#231b20"/>
+    <path d="M696 202 C700 148 736 116 788 122 C836 128 864 168 860 224 C850 182 830 158 800 148 C758 134 714 154 700 190 C698 195 697 199 696 202 Z" fill="#231b20"/>
+
+    <!-- face: brow above glasses, closed content eye, smile -->
+    <path d="M688 232 C702 222 720 222 732 232" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M688 274 C700 285 716 285 728 274" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M678 350 C688 359 700 358 706 350" fill="none" stroke="#2e1d24" stroke-width="5" stroke-linecap="round"/>
+
+    <!-- caption glasses: lens, bridge, temple arm to the ear, display chip -->
+    <rect x="668" y="246" width="86" height="64" rx="14" fill="none" stroke="#231b20" stroke-width="7"/>
+    <rect x="682" y="294" width="38" height="6" rx="3" fill="#231b20" opacity="0.55"/>
+    <rect x="682" y="304" width="26" height="6" rx="3" fill="#231b20" opacity="0.55"/>
+    <path d="M752 258 C772 262 787 272 798 288" fill="none" stroke="#231b20" stroke-width="8" stroke-linecap="round"/>
+    <rect x="766" y="256" width="24" height="11" rx="5.5" transform="rotate(14 778 261)" fill="#2f7f7a"/>
+
+    <!-- plum jacket with misregistration copy -->
+    <g transform="translate(-8 6)" opacity="0.30">
+      <path d="M604 712 L610 548 C614 490 650 456 700 446 L800 446 C856 454 888 492 896 548 L902 712 Z" fill="#e9715f"/>
+    </g>
+    <path d="M604 712 L610 548 C614 490 650 456 700 446 L800 446 C856 454 888 492 896 548 L902 712 Z" fill="#522c3a"/>
+    <path d="M604 712 L610 548 C614 490 650 456 700 446 L800 446 C856 454 888 492 896 548 L902 712 Z" fill="url(#jacketWeave)"/>
+    <!-- ivory shirt and lapels -->
+    <path d="M716 448 L792 448 L756 562 Z" fill="#faf8f3"/>
+    <path d="M716 448 L756 562 L722 562 L698 472 Z" fill="#3c212c"/>
+    <path d="M792 448 L756 562 L786 562 L810 472 Z" fill="#3c212c"/>
+    <!-- teal pocket square -->
+    <path d="M838 530 L864 530 L851 556 Z" fill="#2f7f7a"/>
+  </g>
+</svg>

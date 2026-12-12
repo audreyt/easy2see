@@ -1,0 +1,236 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" role="img" aria-label="Easy2See social card: Who hears your captions?">
+  <title>Easy2See social card - Who hears your captions?</title>
+  <rect x="0" y="0" width="1200" height="630" fill="#faf8f3"/>
+
+  <!-- brand -->
+  <g transform="translate(64 54)" fill="none" stroke="#231b20" stroke-width="5">
+    <rect x="0" y="6" width="36" height="26" rx="7"/>
+    <rect x="44" y="6" width="36" height="26" rx="7"/>
+    <path d="M36 16 C39 12 41 12 44 16" stroke-linecap="round"/>
+    <path d="M0 12 L-9 7" stroke-linecap="round"/>
+    <path d="M80 12 L89 7" stroke-linecap="round"/>
+  </g>
+  <text x="172" y="84" font-family="'JetBrains Mono', Menlo, monospace" font-size="20" font-weight="700" letter-spacing="7" fill="#231b20">EASY2SEE</text>
+
+  <!-- title -->
+  <text x="64" y="240" font-family="'DM Sans', Helvetica, Arial, sans-serif" font-size="64" font-weight="700" fill="#231b20">Who hears</text>
+  <text x="64" y="308" font-family="'DM Sans', Helvetica, Arial, sans-serif" font-size="64" font-weight="700" fill="#231b20">your <tspan font-family="Georgia, 'Times New Roman', serif" font-style="italic" fill="#c2503a">captions?</tspan></text>
+
+  <!-- supporting lines -->
+  <rect x="64" y="336" width="52" height="5" fill="#e9715f"/>
+  <text x="64" y="372" font-family="'JetBrains Mono', Menlo, monospace" font-size="16" letter-spacing="2" fill="#522c3a">OFFLINE TRANSLATION</text>
+  <text x="64" y="400" font-family="'JetBrains Mono', Menlo, monospace" font-size="16" letter-spacing="2" fill="#27635e">ANDROID 3.7.0 · DIRECT APK</text>
+
+  <text x="64" y="562" font-family="'JetBrains Mono', Menlo, monospace" font-size="14" letter-spacing="2" fill="#231b20" opacity="0.75">easy2see.app</text>
+
+  <!-- artwork: the three pqai layers embedded at half scale, riso offset plate behind -->
+  <rect x="626" y="130" width="550" height="380" rx="14" fill="#e9715f" opacity="0.5"/>
+  <g transform="translate(618 122) scale(0.5)">
+<title>Room background layer for the private-captions editorial picture</title>
+  <defs>
+    <clipPath id="panelClip"><rect x="44" y="40" width="1012" height="680" rx="20"/></clipPath>
+    <clipPath id="sunClip"><circle cx="550" cy="262" r="108"/></clipPath>
+    <pattern id="halftone" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="3" fill="#231b20" opacity="0.20"/>
+      <circle cx="13" cy="13" r="3" fill="#231b20" opacity="0.20"/>
+    </pattern>
+    <filter id="paperGrain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0.14  0 0 0 0 0.10  0 0 0 0 0.13  0 0 0 0.55 0"/>
+    </filter>
+  </defs>
+
+  <!-- warm paper field (full-bleed ivory; edges vanish on the fixed ivory panel under parallax) -->
+  <rect x="0" y="0" width="1100" height="760" fill="#faf8f3"/>
+  <rect x="44" y="40" width="1012" height="680" rx="20" fill="#f7efe0"/>
+
+  <g clip-path="url(#panelClip)">
+    <!-- floor -->
+    <rect x="44" y="600" width="1012" height="120" fill="#efdfc6"/>
+    <rect x="44" y="594" width="1012" height="7" fill="#522c3a" opacity="0.75"/>
+
+    <!-- arched window -->
+    <path d="M310 640 L310 252 C310 152 410 96 550 96 C690 96 790 152 790 252 L790 640 Z" fill="#f2b58e"/>
+    <path d="M332 640 L332 260 C332 172 422 118 550 118 C678 118 768 172 768 260 L768 640" fill="none" stroke="#522c3a" stroke-width="4" opacity="0.55"/>
+
+    <!-- sun with risograph misregistration -->
+    <circle cx="566" cy="278" r="108" fill="#2f7f7a" opacity="0.45"/>
+    <circle cx="550" cy="262" r="108" fill="#e9715f"/>
+    <g clip-path="url(#sunClip)"><rect x="442" y="154" width="216" height="216" fill="url(#halftone)"/></g>
+
+    <!-- wall panel rules outside the arch -->
+    <rect x="252" y="140" width="4" height="456" fill="#231b20" opacity="0.22"/>
+    <rect x="844" y="140" width="4" height="456" fill="#231b20" opacity="0.22"/>
+
+    <!-- framed abstract prints, right wall (no lettering) -->
+    <g>
+      <rect x="872" y="188" width="122" height="152" fill="#faf8f3" stroke="#231b20" stroke-width="5"/>
+      <circle cx="933" cy="244" r="27" fill="#e9715f"/>
+      <rect x="892" y="288" width="82" height="12" rx="6" fill="#2f7f7a"/>
+      <rect x="880" y="360" width="104" height="122" fill="#faf8f3" stroke="#231b20" stroke-width="5"/>
+      <path d="M902 462 L902 412 C902 392 962 392 962 412 L962 462 Z" fill="#522c3a"/>
+    </g>
+
+    <!-- cut-paper confetti dots on the side walls -->
+    <circle cx="132" cy="252" r="7" fill="#e9715f"/>
+    <circle cx="188" cy="330" r="6" fill="#2f7f7a"/>
+    <circle cx="104" cy="392" r="6" fill="#522c3a"/>
+    <circle cx="208" cy="452" r="7" fill="#e9715f"/>
+    <circle cx="968" cy="530" r="7" fill="#e9715f"/>
+    <circle cx="1012" cy="410" r="6" fill="#2f7f7a"/>
+
+    <!-- hanging lamps -->
+    <g stroke="#231b20" stroke-width="5" stroke-linecap="round">
+      <line x1="190" y1="40" x2="190" y2="130"/>
+      <line x1="910" y1="40" x2="910" y2="130"/>
+    </g>
+    <path d="M148 170 A42 42 0 0 1 232 170 Z" fill="#522c3a"/>
+    <circle cx="190" cy="174" r="10" fill="#faf8f3"/>
+    <path d="M868 170 A42 42 0 0 1 952 170 Z" fill="#2f7f7a"/>
+    <circle cx="910" cy="174" r="10" fill="#faf8f3"/>
+
+    <!-- plant, left -->
+    <g>
+      <path d="M157 592 C150 552 132 528 112 510" fill="none" stroke="#27635e" stroke-width="6" stroke-linecap="round"/>
+      <path d="M157 592 C158 548 156 520 158 492" fill="none" stroke="#27635e" stroke-width="6" stroke-linecap="round"/>
+      <path d="M157 592 C166 554 182 530 202 514" fill="none" stroke="#27635e" stroke-width="6" stroke-linecap="round"/>
+      <ellipse cx="108" cy="496" rx="19" ry="46" transform="rotate(-28 108 496)" fill="#2f7f7a"/>
+      <ellipse cx="158" cy="474" rx="19" ry="54" fill="#27635e"/>
+      <ellipse cx="208" cy="498" rx="19" ry="46" transform="rotate(28 208 498)" fill="#2f7f7a"/>
+      <path d="M120 602 L194 602 L185 670 L129 670 Z" fill="#522c3a"/>
+      <rect x="110" y="586" width="94" height="19" rx="5" fill="#e9715f"/>
+    </g>
+
+    <!-- paper grain -->
+    <rect x="44" y="40" width="1012" height="680" filter="url(#paperGrain)" opacity="0.05"/>
+  </g>
+  <rect x="44" y="40" width="1012" height="680" rx="20" fill="none" stroke="#231b20" stroke-width="3" opacity="0.55"/>
+<title>People layer: two friends conversing, one wearing caption glasses</title>
+  <defs>
+    <clipPath id="speakerSweater"><path d="M238 712 L244 548 C248 488 292 452 330 448 C344 474 368 486 396 484 C420 484 438 470 450 458 C492 472 512 508 516 556 L520 712 Z"/></clipPath>
+    <pattern id="sweaterDots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="6" cy="6" r="3.2" fill="#faf8f3" opacity="0.25"/>
+      <circle cx="18" cy="18" r="3.2" fill="#faf8f3" opacity="0.25"/>
+    </pattern>
+    <pattern id="jacketWeave" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect x="0" y="0" width="14" height="14" fill="none"/>
+      <rect x="0" y="6" width="14" height="3" fill="#faf8f3" opacity="0.07"/>
+    </pattern>
+  </defs>
+
+  <!-- ================= LEFT: speaker, facing right ================= -->
+  <g>
+    <!-- riso misregistration: hair and sweater offset copies -->
+    <g transform="translate(7 6)" opacity="0.45">
+      <ellipse cx="335" cy="275" rx="102" ry="148" transform="rotate(-8 335 275)" fill="#e9715f"/>
+      <circle cx="268" cy="158" r="38" fill="#e9715f"/>
+    </g>
+    <!-- hair mass behind the head -->
+    <ellipse cx="335" cy="275" rx="102" ry="148" transform="rotate(-8 335 275)" fill="#231b20"/>
+    <circle cx="268" cy="158" r="38" fill="#231b20"/>
+    <ellipse cx="268" cy="190" rx="17" ry="9" transform="rotate(20 268 190)" fill="#e9715f"/>
+
+    <!-- head and neck, profile facing right -->
+    <path d="M360 140 C406 144 436 178 444 226 C448 250 444 264 450 280 C460 300 470 314 462 326 C456 334 453 340 455 348 C458 355 457 362 452 367 C452 383 444 401 428 413 C410 426 388 434 370 430 L366 488 L332 488 L330 432 C296 406 274 356 272 292 C270 216 304 146 360 140 Z" fill="#d99e73"/>
+    <!-- hair band over the crown -->
+    <path d="M296 238 C300 160 348 118 400 128 C428 134 444 156 446 184 C420 150 372 144 338 170 C314 188 300 212 296 238 Z" fill="#231b20"/>
+
+    <!-- face: brow, closed smiling eye, smile, cheek -->
+    <path d="M400 250 C414 240 432 240 442 250" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M406 276 C416 286 429 286 437 276" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M424 356 C434 366 444 365 449 357" fill="none" stroke="#522c3a" stroke-width="5" stroke-linecap="round"/>
+
+    <!-- coral sweater with misregistration copy -->
+    <g transform="translate(8 6)" opacity="0.30">
+      <path d="M238 712 L244 548 C248 488 292 452 330 448 C344 474 368 486 396 484 C420 484 438 470 450 458 C492 472 512 508 516 556 L520 712 Z" fill="#2f7f7a"/>
+    </g>
+    <path d="M238 712 L244 548 C248 488 292 452 330 448 C344 474 368 486 396 484 C420 484 438 470 450 458 C492 472 512 508 516 556 L520 712 Z" fill="#e9715f"/>
+    <g clip-path="url(#speakerSweater)"><rect x="238" y="446" width="282" height="266" fill="url(#sweaterDots)"/></g>
+    <!-- ivory shirt at the neckline -->
+    <path d="M336 452 L442 460 L396 544 Z" fill="#faf8f3"/>
+    <!-- gesturing sleeve and hand (mitten hand, clear of the phone at x=548) -->
+    <path d="M452 550 C478 562 494 576 502 592 L478 618 C460 598 446 584 440 570 Z" fill="#d95f4c"/>
+    <ellipse cx="492" cy="604" rx="19" ry="16" transform="rotate(-24 492 604)" fill="#d99e73"/>
+    <circle cx="478" cy="588" r="9" fill="#d99e73"/>
+  </g>
+
+  <!-- ================= RIGHT: caption-glasses wearer, facing left ================= -->
+  <g>
+    <!-- hair mass behind the head -->
+    <g transform="translate(-7 6)" opacity="0.45">
+      <ellipse cx="782" cy="268" rx="98" ry="142" transform="rotate(10 782 268)" fill="#2f7f7a"/>
+    </g>
+    <ellipse cx="782" cy="268" rx="98" ry="142" transform="rotate(10 782 268)" fill="#231b20"/>
+
+    <!-- head and neck, profile facing left -->
+    <path d="M764 140 C718 144 688 178 680 226 C676 250 680 264 674 280 C664 300 654 314 662 326 C668 334 671 340 669 348 C666 355 667 362 672 367 C672 383 680 401 696 413 C714 426 736 434 754 430 L758 488 L792 488 L794 432 C828 406 850 356 852 292 C854 216 820 146 764 140 Z" fill="#8a5a3c"/>
+
+
+    <!-- curly hair cap -->
+    <circle cx="742" cy="150" r="23" fill="#231b20"/>
+    <circle cx="789" cy="142" r="23" fill="#231b20"/>
+    <circle cx="832" cy="158" r="21" fill="#231b20"/>
+    <circle cx="854" cy="194" r="18" fill="#231b20"/>
+    <path d="M696 202 C700 148 736 116 788 122 C836 128 864 168 860 224 C850 182 830 158 800 148 C758 134 714 154 700 190 C698 195 697 199 696 202 Z" fill="#231b20"/>
+
+    <!-- face: brow above glasses, closed content eye, smile -->
+    <path d="M688 232 C702 222 720 222 732 232" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M688 274 C700 285 716 285 728 274" fill="none" stroke="#231b20" stroke-width="6" stroke-linecap="round"/>
+    <path d="M678 350 C688 359 700 358 706 350" fill="none" stroke="#2e1d24" stroke-width="5" stroke-linecap="round"/>
+
+    <!-- caption glasses: lens, bridge, temple arm to the ear, display chip -->
+    <rect x="668" y="246" width="86" height="64" rx="14" fill="none" stroke="#231b20" stroke-width="7"/>
+    <rect x="682" y="294" width="38" height="6" rx="3" fill="#231b20" opacity="0.55"/>
+    <rect x="682" y="304" width="26" height="6" rx="3" fill="#231b20" opacity="0.55"/>
+    <path d="M752 258 C772 262 787 272 798 288" fill="none" stroke="#231b20" stroke-width="8" stroke-linecap="round"/>
+    <rect x="766" y="256" width="24" height="11" rx="5.5" transform="rotate(14 778 261)" fill="#2f7f7a"/>
+
+    <!-- plum jacket with misregistration copy -->
+    <g transform="translate(-8 6)" opacity="0.30">
+      <path d="M604 712 L610 548 C614 490 650 456 700 446 L800 446 C856 454 888 492 896 548 L902 712 Z" fill="#e9715f"/>
+    </g>
+    <path d="M604 712 L610 548 C614 490 650 456 700 446 L800 446 C856 454 888 492 896 548 L902 712 Z" fill="#522c3a"/>
+    <path d="M604 712 L610 548 C614 490 650 456 700 446 L800 446 C856 454 888 492 896 548 L902 712 Z" fill="url(#jacketWeave)"/>
+    <!-- ivory shirt and lapels -->
+    <path d="M716 448 L792 448 L756 562 Z" fill="#faf8f3"/>
+    <path d="M716 448 L756 562 L722 562 L698 472 Z" fill="#3c212c"/>
+    <path d="M792 448 L756 562 L786 562 L810 472 Z" fill="#3c212c"/>
+    <!-- teal pocket square -->
+    <path d="M838 530 L864 530 L851 556 Z" fill="#2f7f7a"/>
+  </g>
+<title>Foreground layer: phone with caption lines and speech graphics</title>
+  <defs>
+    <clipPath id="phoneScreen"><rect x="560" y="476" width="124" height="192" rx="16"/></clipPath>
+  </defs>
+
+  <!-- graphic speech arcs leaving the speaker's mouth (mouth at ~460,355) -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M488 326 C502 344 502 368 488 386" stroke="#231b20" stroke-width="7"/>
+    <path d="M512 306 C534 334 534 378 512 406" stroke="#522c3a" stroke-width="7"/>
+    <path d="M538 288 C566 324 566 388 538 424" stroke="#2f7f7a" stroke-width="7"/>
+  </g>
+
+  <!-- dotted caption path: phone top toward the glasses, ending clear of the face -->
+  <path d="M618 450 C622 414 628 380 638 346" fill="none" stroke="#2f7f7a" stroke-width="7" stroke-linecap="round" stroke-dasharray="0.1 15"/>
+
+  <!-- foreground phone, tilted; overlaps the wearer's chest by design -->
+  <g transform="rotate(-4 622 580)">
+    <rect x="556" y="470" width="148" height="232" rx="26" fill="#2f7f7a" opacity="0.45"/>
+    <rect x="548" y="462" width="148" height="232" rx="26" fill="#231b20"/>
+    <rect x="696" y="518" width="6" height="34" rx="3" fill="#231b20"/>
+    <rect x="560" y="476" width="124" height="192" rx="16" fill="#faf8f3"/>
+    <g clip-path="url(#phoneScreen)">
+      <rect x="602" y="484" width="40" height="8" rx="4" fill="#231b20"/>
+      <!-- caption lines: speaker labels + text bars, no lettering -->
+      <rect x="576" y="506" width="42" height="11" rx="5.5" fill="#e9715f"/>
+      <rect x="576" y="526" width="92" height="10" rx="5" fill="#231b20" opacity="0.88"/>
+      <rect x="576" y="544" width="72" height="10" rx="5" fill="#231b20" opacity="0.88"/>
+      <rect x="576" y="562" width="84" height="10" rx="5" fill="#231b20" opacity="0.88"/>
+      <rect x="576" y="588" width="34" height="11" rx="5.5" fill="#2f7f7a"/>
+      <rect x="576" y="608" width="88" height="10" rx="5" fill="#522c3a" opacity="0.9"/>
+      <rect x="576" y="626" width="60" height="10" rx="5" fill="#522c3a" opacity="0.9"/>
+      <rect x="602" y="652" width="40" height="6" rx="3" fill="#231b20" opacity="0.55"/>
+    </g>
+  </g>
+  </g>
+</svg>

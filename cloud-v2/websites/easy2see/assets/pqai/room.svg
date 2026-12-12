@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 760" role="img" aria-label="Warm room with an arched window and a coral sun behind two friends">
+  <title>Room background layer for the private-captions editorial picture</title>
+  <defs>
+    <clipPath id="panelClip"><rect x="44" y="40" width="1012" height="680" rx="20"/></clipPath>
+    <clipPath id="sunClip"><circle cx="550" cy="262" r="108"/></clipPath>
+    <pattern id="halftone" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="3" fill="#231b20" opacity="0.20"/>
+      <circle cx="13" cy="13" r="3" fill="#231b20" opacity="0.20"/>
+    </pattern>
+    <filter id="paperGrain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0.14  0 0 0 0 0.10  0 0 0 0 0.13  0 0 0 0.55 0"/>
+    </filter>
+  </defs>
+
+  <!-- warm paper field (full-bleed ivory; edges vanish on the fixed ivory panel under parallax) -->
+  <rect x="0" y="0" width="1100" height="760" fill="#faf8f3"/>
+  <rect x="44" y="40" width="1012" height="680" rx="20" fill="#f7efe0"/>
+
+  <g clip-path="url(#panelClip)">
+    <!-- floor -->
+    <rect x="44" y="600" width="1012" height="120" fill="#efdfc6"/>
+    <rect x="44" y="594" width="1012" height="7" fill="#522c3a" opacity="0.75"/>
+
+    <!-- arched window -->
+    <path d="M310 640 L310 252 C310 152 410 96 550 96 C690 96 790 152 790 252 L790 640 Z" fill="#f2b58e"/>
+    <path d="M332 640 L332 260 C332 172 422 118 550 118 C678 118 768 172 768 260 L768 640" fill="none" stroke="#522c3a" stroke-width="4" opacity="0.55"/>
+
+    <!-- sun with risograph misregistration -->
+    <circle cx="566" cy="278" r="108" fill="#2f7f7a" opacity="0.45"/>
+    <circle cx="550" cy="262" r="108" fill="#e9715f"/>
+    <g clip-path="url(#sunClip)"><rect x="442" y="154" width="216" height="216" fill="url(#halftone)"/></g>
+
+    <!-- wall panel rules outside the arch -->
+    <rect x="252" y="140" width="4" height="456" fill="#231b20" opacity="0.22"/>
+    <rect x="844" y="140" width="4" height="456" fill="#231b20" opacity="0.22"/>
+
+    <!-- framed abstract prints, right wall (no lettering) -->
+    <g>
+      <rect x="872" y="188" width="122" height="152" fill="#faf8f3" stroke="#231b20" stroke-width="5"/>
+      <circle cx="933" cy="244" r="27" fill="#e9715f"/>
+      <rect x="892" y="288" width="82" height="12" rx="6" fill="#2f7f7a"/>
+      <rect x="880" y="360" width="104" height="122" fill="#faf8f3" stroke="#231b20" stroke-width="5"/>
+      <path d="M902 462 L902 412 C902 392 962 392 962 412 L962 462 Z" fill="#522c3a"/>
+    </g>
+
+    <!-- cut-paper confetti dots on the side walls -->
+    <circle cx="132" cy="252" r="7" fill="#e9715f"/>
+    <circle cx="188" cy="330" r="6" fill="#2f7f7a"/>
+    <circle cx="104" cy="392" r="6" fill="#522c3a"/>
+    <circle cx="208" cy="452" r="7" fill="#e9715f"/>
+    <circle cx="968" cy="530" r="7" fill="#e9715f"/>
+    <circle cx="1012" cy="410" r="6" fill="#2f7f7a"/>
+
+    <!-- hanging lamps -->
+    <g stroke="#231b20" stroke-width="5" stroke-linecap="round">
+      <line x1="190" y1="40" x2="190" y2="130"/>
+      <line x1="910" y1="40" x2="910" y2="130"/>
+    </g>
+    <path d="M148 170 A42 42 0 0 1 232 170 Z" fill="#522c3a"/>
+    <circle cx="190" cy="174" r="10" fill="#faf8f3"/>
+    <path d="M868 170 A42 42 0 0 1 952 170 Z" fill="#2f7f7a"/>
+    <circle cx="910" cy="174" r="10" fill="#faf8f3"/>
+
+    <!-- plant, left -->
+    <g>
+      <path d="M157 592 C150 552 132 528 112 510" fill="none" stroke="#27635e" stroke-width="6" stroke-linecap="round"/>
+      <path d="M157 592 C158 548 156 520 158 492" fill="none" stroke="#27635e" stroke-width="6" stroke-linecap="round"/>
+      <path d="M157 592 C166 554 182 530 202 514" fill="none" stroke="#27635e" stroke-width="6" stroke-linecap="round"/>
+      <ellipse cx="108" cy="496" rx="19" ry="46" transform="rotate(-28 108 496)" fill="#2f7f7a"/>
+      <ellipse cx="158" cy="474" rx="19" ry="54" fill="#27635e"/>
+      <ellipse cx="208" cy="498" rx="19" ry="46" transform="rotate(28 208 498)" fill="#2f7f7a"/>
+      <path d="M120 602 L194 602 L185 670 L129 670 Z" fill="#522c3a"/>
+      <rect x="110" y="586" width="94" height="19" rx="5" fill="#e9715f"/>
+    </g>
+
+    <!-- paper grain -->
+    <rect x="44" y="40" width="1012" height="680" filter="url(#paperGrain)" opacity="0.05"/>
+  </g>
+  <rect x="44" y="40" width="1012" height="680" rx="20" fill="none" stroke="#231b20" stroke-width="3" opacity="0.55"/>
+</svg>

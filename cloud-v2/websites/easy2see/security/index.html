@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-zh="Easy2See｜離線翻譯與後量子簽章">Easy2See · Offline translation and post-quantum signatures</title>
+    <meta name="description" content="A field guide to checking a caption app: offline speech, hybrid Android signatures, source and build evidence." data-zh="如何查驗字幕軟體：離線語音、Android 混合簽章、原始碼和建置紀錄。" />
+    <meta property="og:title" content="A caption app has two privacy questions" />
+    <meta property="og:description" content="Who gets a copy of your voice? Who can change the app tomorrow? Check the evidence for Easy2See." />
+    <meta property="og:image" content="https://easy2see.app/assets/pqai/social.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="canonical" href="https://easy2see.app/security/" />
+    <link rel="icon" href="/assets/easy2see-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <link rel="stylesheet" href="/assets/voices.css" />
+    <script src="/assets/voices.js" defer></script>
+  </head>
+  <body class="voices proof-page">
+    <a href="#main" class="skip"><span class="i18n" lang="en">Skip to content</span><span class="i18n" lang="zh-TW">跳到主要內容</span></a>
+    <header class="letterhead">
+      <div class="column">
+        <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
+        <nav aria-label="Easy2See">
+          <a href="/security/" aria-current="page"><span class="i18n" lang="en">Security</span><span class="i18n" lang="zh-TW">安全</span></a>
+          <a href="/download/"><span class="i18n" lang="en">Download</span><span class="i18n" lang="zh-TW">下載</span></a>
+          <a href="/support/"><span class="i18n" lang="en">Support</span><span class="i18n" lang="zh-TW">支援</span></a>
+          <a href="/privacy/"><span class="i18n" lang="en">Privacy</span><span class="i18n" lang="zh-TW">隱私權</span></a>
+        </nav>
+        <nav class="language-nav" aria-label="Language / 語言"><button type="button" class="lang-option" data-lang="en" lang="en" aria-pressed="true">EN</button><button type="button" class="lang-option" data-lang="zh" lang="zh-TW" aria-pressed="false">華文</button></nav>
+      </div>
+    </header>
+    <main id="main" class="spread proof-grid">
+      <aside class="proof-rail">
+        <p class="kicker">Android 3.7.0</p>
+        <a href="#speech">01 <span class="i18n" lang="en">Voice</span><span class="i18n" lang="zh-TW">語音</span></a>
+        <a href="#keys">02 <span class="i18n" lang="en">Update</span><span class="i18n" lang="zh-TW">更新</span></a>
+        <a href="#source">03 <span class="i18n" lang="en">Source</span><span class="i18n" lang="zh-TW">原始碼</span></a>
+      </aside>
+      <article class="evidence">
+        <div class="i18n" lang="en">
+          <h1>What can you <em>verify?</em></h1>
+          <p class="intro">You need captions today. Your friend needs what they tell you to stay private for thirty years. Your phone needs an update next week.</p>
+        </div>
+        <div class="i18n" lang="zh-TW">
+          <h1>你能親自<em>查證什麼<span class="mark-end">？</span></em></h1>
+          <p class="intro">今天，你需要字幕。朋友跟你說的事，三十年後還是得保密。下星期，手機裡的字幕軟體就要更新了。</p>
+        </div>
+        <section id="speech">
+          <div class="i18n" lang="en">
+            <h2>01 / The voice</h2>
+            <p>Someone could save encrypted traffic today in the hope of reading it with a future quantum computer. The US National Institute of Standards and Technology discusses this risk as <a href="https://www.nist.gov/cybersecurity/what-post-quantum-cryptography">harvest now, decrypt later</a>.</p>
+            <p>In Easy2See for Android 3.7.0, there’s no translation upload to intercept. The speech models and the Sotto translation model come with the app. We tested the public APK on a fresh Android 15 emulator in airplane mode. It translated a public English recording into Mandarin (Taiwan). <a href="/#try">Run the offline test yourself.</a></p>
+            <p>That shows translation works offline. We also checked the Android manifest: the app requests no <a href="https://developer.android.com/reference/android/Manifest.permission#INTERNET">Internet permission</a>. These checks don’t cover exported recordings, a compromised phone, people looking over your shoulder or the Bluetooth link to glasses.</p>
+          </div>
+          <div class="i18n" lang="zh-TW">
+            <h2>01 / 語音</h2>
+            <p>有人可能先把加密的網路流量存下來，等將來有夠強的量子電腦，再嘗試解密。美國國家標準暨技術研究院（NIST）在<a href="https://www.nist.gov/cybersecurity/what-post-quantum-cryptography">後量子密碼學說明</a>中，談的就是這種「先蒐集，後解密」的風險。</p>
+            <p>這一版 Android 軟體不會為了翻譯上傳語音，網路上也就沒有這份副本可攔截。語音模型和 Sotto 隨附在安裝檔裡。我們在全新的 Android 15 模擬器上安裝公開下載版，斷網後仍能把一段公開的英文錄音翻成臺灣華文。<a href="/#try">你也可以自己試試看。</a></p>
+            <p>這個實驗證明離線也能用。我們還另外檢查了 Android 安裝檔，確認沒有要求<a href="https://developer.android.com/reference/android/Manifest.permission#INTERNET">網際網路權限</a>。這兩項查驗都無法保護你自行匯出的錄音、防止別人偷看螢幕，也不涵蓋已遭入侵的手機或眼鏡的藍牙連線。</p>
+          </div>
+          <details>
+            <summary><span class="i18n" lang="en">Check permissions with Android Build Tools</span><span class="i18n" lang="zh-TW">用 Android 建置工具檢查權限</span></summary>
+            <pre><code>aapt2 dump permissions Easy2See-3.7.0.apk</code></pre>
+            <p><span class="i18n" lang="en">Expect microphone access, but no</span><span class="i18n" lang="zh-TW">應該看得到麥克風權限，但沒有</span> <code>android.permission.INTERNET</code>.</p>
+          </details>
+        </section>
+        <section id="keys">
+          <div class="i18n" lang="en">
+            <h2>02 / The update</h2>
+            <p>Update signatures protect a different moment. If an attacker could forge an update, they could try to replace a trusted caption app with one that records you. The question is whether your phone can spot a forgery before running the code.</p>
+            <p>The <a href="/download/">direct APK</a> (<code>app.easy2see</code>) pairs RSA-4096 with <a href="https://csrc.nist.gov/pubs/fips/204/final">ML-DSA-65</a>, a signature designed to resist quantum attacks. <a href="https://developer.android.com/about/versions/17/features">Android 17</a> can verify both using APK Signature Scheme v3.2. Our Android 15 check verified the original RSA signature only.</p>
+            <p>A first install still requires trust in the source. Compare the fingerprints below with a copy you already trust. A checksum can catch a damaged download. If someone replaces both the file and its checksum, the two will still match.</p>
+            <p>The separate Google Play package, <code>org.audreyt.easy2see</code>, is in review. Play handles its distribution signing. We verified hybrid signing only for the direct APK. Play and iPhone signing are outside this check.</p>
+          </div>
+          <div class="i18n" lang="zh-TW">
+            <h2>02 / 軟體更新</h2>
+            <p>假如有人能冒名發行更新，就可能把你信任的字幕軟體換成會偷錄音的版本。更新簽章要解決的是：在執行新程式以前，手機能不能先認出冒牌貨？</p>
+            <p><a href="/download/">直接下載版</a>（<code>app.easy2see</code>）把 RSA-4096 和為抵禦量子攻擊設計的 <a href="https://csrc.nist.gov/pubs/fips/204/final">ML-DSA-65</a> 配成一組。<a href="https://developer.android.com/about/versions/17/features">Android 17</a> 支援 APK 簽章格式 v3.2，能驗證兩道簽章。用 Android 15 查驗時，驗到的是原本的 RSA 簽章。</p>
+            <p>第一次安裝，仍然得先信任下載來源。最好拿已經信任的版本比對憑證指紋。同一頁上的校驗碼可以查出檔案有沒有損壞，但如果有人把安裝檔和校驗碼一起換掉，就查不出來了。</p>
+            <p>Google Play 商店版（<code>org.audreyt.easy2see</code>）正在審查中，發行簽章由 Play 處理。我們只驗證了直接下載版的混合簽章，不能據此推論商店版或 iPhone 版也採用同樣的簽章。</p>
+          </div>
+          <details>
+            <summary><span class="i18n" lang="en">Compare the signing certificates</span><span class="i18n" lang="zh-TW">核對簽章憑證</span></summary>
+            <p><span class="i18n" lang="en">Use Android Build Tools 37 and a JDK with ML-DSA support. Look for v3.2 verified and both SHA-256 certificate fingerprints.</span><span class="i18n" lang="zh-TW">請使用 Android Build Tools 37 和支援 ML-DSA 的 JDK，確認 v3.2 驗證成功，並比對兩張憑證的 SHA-256 指紋。</span></p>
+            <pre><code>apksigner verify --verbose --print-certs \
+  --min-sdk-version 37 --max-sdk-version 37 \
+  Easy2See-3.7.0.apk</code></pre>
+            <dl class="hashes">
+              <dt>RSA-4096</dt><dd><code>e909ad06cce9bb6fc1ee4420c62913bae474744e83b04b9579032eb5ecfe2fc7</code></dd>
+              <dt>ML-DSA-65</dt><dd><code>7cb26bd0b7748a7984f91b7c3f4c318a5ea8315a3ecacb333868c8dc5bf1a398</code></dd>
+            </dl>
+          </details>
+        </section>
+        <section id="source">
+          <div class="i18n" lang="en">
+            <h2>03 / The source</h2>
+            <p>A signature can identify a key. It can’t tell you what the program does. For that, read the <a href="https://github.com/audreyt/easy2see/tree/android-3.7.0">source for Android 3.7.0</a> and compare what you build.</p>
+            <p>Two clean builds on the same macOS toolchain produced identical packages before signing. The signed APK you download has its own checksum. A Linux build produced different native library hashes, so we can’t claim the same result across build environments.</p>
+            <p>Our <a href="https://github.com/audreyt/easy2see/actions/runs/48996469767">GitHub Actions workflow</a> downloaded the public APK, verified its checksum and compared the models and native translation libraries inside it with both published software inventories.</p>
+            <p><strong>The publisher built and signed the APK on a Mac.</strong> The GitHub workflow signed a separate statement about that build and both inventories. GitHub’s own build record covers the verification report.</p>
+          </div>
+          <div class="i18n" lang="zh-TW">
+            <h2>03 / 原始碼</h2>
+            <p>簽章可以核對金鑰，卻不會告訴你程式做了什麼。想深入查證，可以讀 <a href="https://github.com/audreyt/easy2see/tree/android-3.7.0">Android 3.7.0 的原始碼</a>，重新建置，再比對結果。</p>
+            <p>在同一套 macOS 工具環境中，從頭建置兩次，簽署前的檔案逐位元組相同。你下載的是簽署後的 APK，有另外一組校驗碼。換成 Linux，原生函式庫的雜湊值就不同了。我們還不能說，在所有環境中都能重現相同的檔案。</p>
+            <p>我們的 <a href="https://github.com/audreyt/easy2see/actions/runs/48996469767">GitHub Actions 查驗流程</a>下載了公開的 APK，核對校驗碼，再依照兩份公開的軟體清單，比對安裝檔裡的模型和原生翻譯函式庫。</p>
+            <p><strong>發行者在 Mac 上建置並簽署 APK。</strong>GitHub 的查驗流程另行簽署發行者提供的建置紀錄和兩份清單。GitHub 自己的建置證明涵蓋的是查驗報告。</p>
+          </div>
+          <details>
+            <summary><span class="i18n" lang="en">Verify the publisher’s statement</span><span class="i18n" lang="zh-TW">查證發行者的建置紀錄</span></summary>
+            <pre><code>gh attestation verify Easy2See-3.7.0.apk \
+  --repo audreyt/easy2see \
+  --source-digest 1fcb1dff65aaa0f8aee1f4ae67d690f73284de1b \
+  --predicate-type https://easy2see.app/security/publisher-provenance/v1</code></pre>
+            <p><span class="i18n" lang="en">The source digest above identifies the verification workflow. Its statement names the release commit:</span><span class="i18n" lang="zh-TW">上面的雜湊值指向查驗流程，紀錄裡的發行版本則是：</span> <code>66d5257e7988033204c06261e760e1c2117f9344</code>.</p>
+            <a href="https://github.com/audreyt/easy2see/releases/tag/android-3.7.0"><span class="i18n" lang="en">Download the inventories and checksums</span><span class="i18n" lang="zh-TW">下載軟體清單和校驗碼</span></a>
+          </details>
+        </section>
+        <div class="actions">
+          <a class="ink-link" href="/download/"><span class="i18n" lang="en">Get the Android app</span><span class="i18n" lang="zh-TW">下載 Android 版</span> ↓</a>
+          <a href="/privacy/"><span class="i18n" lang="en">Read the privacy policy</span><span class="i18n" lang="zh-TW">閱讀隱私權政策</span></a>
+        </div>
+      </article>
+    </main>
+    <footer class="colophon">
+      <div class="spread">
+        <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
+        <a href="/support/"><span class="i18n" lang="en">Get help</span><span class="i18n" lang="zh-TW">使用說明</span></a>
+        <a href="https://github.com/audreyt/easy2see">GitHub</a>
+        <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a>
+        <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0</a>
+      </div>
+    </footer>
+  </body>
+</html>
