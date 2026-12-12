@@ -6,12 +6,15 @@ let preferred
 try {
   preferred = localStorage.getItem(key)
 } catch {}
-const primary = navigator.languages.find(lang => /^(zh|en)\b/i.test(lang)) || 'en'
+if (preferred !== 'en' && preferred !== 'zh') preferred = undefined
+const languages = (Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : [navigator.language || 'en'])
+const primary = languages.find(lang => /^(zh|en)\b/i.test(lang)) || 'en'
 const title = document.title
 const description = document.querySelector('meta[name="description"]')
 const english = description.content
 const options = document.querySelectorAll('.lang-option')
 function show(language) {
+  language = language === 'zh' ? 'zh' : 'en'
   const zh = language === 'zh'
   root.lang = zh ? 'zh-TW' : 'en'
   root.dataset.lang = language
