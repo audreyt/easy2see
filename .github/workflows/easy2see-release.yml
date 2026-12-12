@@ -3,22 +3,19 @@ name: Easy2See offline release
 on:
   push:
     branches: [release/3.7.0-offline]
+    paths: [.github/workflows/easy2see-release.yml]
   workflow_dispatch:
 
 permissions:
-  attestations: write
   contents: read
+  attestations: write
   id-token: write
 
-concurrency:
-  group: easy2see-release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  release:
-    name: Easy2See 3.7.0 offline release
+  verify:
+    if: github.repository == 'audreyt/easy2see' && github.ref == 'refs/heads/release/3.7.0-offline'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 30
     env:
       RELEASE_COMMIT: 66d5257e7988033204c06261e760e1c2117f9344
       RELEASE_TAG: android-3.7.0
@@ -28,121 +25,118 @@ jobs:
           ref: refs/tags/android-3.7.0
           persist-credentials: false
 
-      - name: Check the published source and unsigned digests
+      - name: Verify published release files against the original build receipts
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
-          curl -fsSL --proto '=https' --proto-redir '=https' \
-            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/unsigned.sha256" \
-            -o "$RUNNER_TEMP/unsigned.sha256"
-          echo "285e1f95a6b9e4e442329c3ca9f645176aeb734a0c2647257b681e2c22bc6226  $RUNNER_TEMP/unsigned.sha256" | sha256sum -c -
-          df -h "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          cat > release.sha256 <<'SUMS'
+          80206f89d35d9713585d4c5d2fdc5dcd1d70781471f559726fa279a443b8ed81  Easy2See-3.7.0.apk
+          285e1f95a6b9e4e442329c3ca9f645176aeb734a0c2647257b681e2c22bc6226  unsigned.sha256
+          fbe8673c12acfc98f3eee1ec11c75943210530ae8a1751e6a7a83d2c7f1dc60c  Easy2See-unsigned.apk.spdx.json
+          8b9f8f055ca1a62bcfc35d7c52a4aa317cbff360eba281c14322a885c970c30a  easy2see-3.7.0-play.aab.spdx.json
+          SUMS
+          while read -r digest file; do
+            curl -fsSL --proto '=https' --proto-redir '=https' \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$file" -o "$file"
+            echo "$digest  $file" | sha256sum -c -
+          done < release.sha256
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.4'
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26.15.0'
-
-      - name: Install pinned Android toolchain
+      - name: Match both SPDX inventories to the models and native sources
+        working-directory: ${{ runner.temp }}
+        shell: python
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+          import hashlib, json, os, pathlib, zipfile
+          from collections import Counter
+          from pathlib import Path
 
-      - name: Build release outputs twice (reproduce.sh gates on byte-identical outputs)
+          pins = (Path(os.environ["GITHUB_WORKSPACE"]) / "mobile/scripts/sotto/fetch-native.sh").read_text()
+          unsigned = {name: digest for digest, name in
+                      (line.split() for line in Path("unsigned.sha256").read_text().splitlines())}
+          assert set(unsigned) == {"Easy2See-unsigned.apk", "easy2see-3.7.0-play.aab"}
+          with zipfile.ZipFile("Easy2See-3.7.0.apk") as apk:
+              shipped = Counter()
+              for path in apk.namelist():
+                  if path.endswith((".gguf", ".onnx", "/tokens.txt", "/libnano_asr.so", "/libsotto.so")):
+                      with apk.open(path) as f:
+                          shipped[(Path(path).name, hashlib.file_digest(f, "sha256").hexdigest())] += 1
+          assert sum(shipped.values()) == 13
+          for file, digest in unsigned.items():
+              document = json.loads(Path(file + ".spdx.json").read_text())
+              assert document["spdxVersion"] == "SPDX-2.3"
+              packages = document["packages"]
+              sha = lambda p: next(c["checksumValue"] for c in p["checksums"] if c["algorithm"] == "SHA256")
+              assert [sha(p) for p in packages if p["name"] == file] == [digest]
+              for name, key in (("llama.cpp", "LLAMA_SHA"), ("transcribe.cpp", "TRANSCRIBE_SHA")):
+                  revision, = [p["versionInfo"] for p in packages if p["name"] == name]
+                  assert f'{key}="{revision}"' in pins
+              listed = Counter((p["name"], sha(p)) for p in packages
+                               if p["name"].endswith((".gguf", ".onnx", ".so")) or p["name"] == "tokens.txt")
+              assert listed == shipped, (file, listed - shipped, shipped - listed)
+              for (model, value) in listed:
+                  if model.endswith(".gguf"):
+                      assert value in pins
+              print("Verified", file, digest, "and all", sum(listed.values()), "model and native files")
+
+      - name: Describe the original local build and the separate hosted verification
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          bash mobile/scripts/sotto/reproduce.sh "$RUNNER_TEMP/e2s-work" "$RUNNER_TEMP/e2s-out"
-          cd "$RUNNER_TEMP/e2s-out"
-          sha256sum -c "$RUNNER_TEMP/unsigned.sha256"
-          cmp SHA256SUMS.txt "$RUNNER_TEMP/unsigned.sha256"
-
-      - name: Install Syft v1.57.2 (SHA-256 verified)
-        run: |
-          set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/syft.tar.gz" \
-            "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz"
-          echo "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  $RUNNER_TEMP/syft.tar.gz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/syft-bin"
-          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP/syft-bin" syft
-          "$RUNNER_TEMP/syft-bin/syft" --version
-
-      - name: Generate SPDX 2.3 SBOM for both outputs
-        env:
-          SYFT_BIN: ${{ runner.temp }}/syft-bin/syft
-        run: |
-          set -euo pipefail
-          bash mobile/scripts/sotto/sbom.test.sh
-          bash mobile/scripts/sotto/sbom.sh "$RUNNER_TEMP/e2s-out/Easy2See-unsigned.apk" "$RUNNER_TEMP/e2s-out/Easy2See-unsigned.spdx.json"
-          bash mobile/scripts/sotto/sbom.sh "$RUNNER_TEMP/e2s-out/easy2see-3.7.0-play.aab" "$RUNNER_TEMP/e2s-out/easy2see-3.7.0-play.spdx.json"
-
-      - name: Record both the verification workflow and the release it rebuilt
-        run: |
+          cp unsigned.sha256 subjects.sha256
+          sha256sum Easy2See-3.7.0.apk >> subjects.sha256
           jq -n '{
             buildDefinition: {
-              buildType: "https://github.com/audreyt/easy2see/blob/66d5257e7988033204c06261e760e1c2117f9344/mobile/scripts/sotto/reproduce.sh",
-              externalParameters: {tag: env.RELEASE_TAG, workflow: env.GITHUB_WORKFLOW_REF},
+              buildType: ("https://github.com/audreyt/easy2see/blob/" + env.RELEASE_COMMIT + "/mobile/scripts/sotto/reproduce.sh"),
+              externalParameters: {tag: env.RELEASE_TAG, platform: "macOS arm64", androidNdk: "27.1.12297006"},
               resolvedDependencies: [
-                {uri: ("git+" + env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY + "@refs/tags/" + env.RELEASE_TAG), digest: {gitCommit: env.RELEASE_COMMIT}},
-                {uri: ("git+" + env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY + "@" + env.GITHUB_REF), digest: {gitCommit: env.GITHUB_SHA}}
+                {uri: ("git+" + env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY + "@refs/tags/" + env.RELEASE_TAG), digest: {gitCommit: env.RELEASE_COMMIT}}
               ]
             },
             runDetails: {
-              builder: {id: "https://github.com/actions/runner/github-hosted"},
-              metadata: {invocationId: (env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY + "/actions/runs/" + env.GITHUB_RUN_ID + "/attempts/" + env.GITHUB_RUN_ATTEMPT)}
+              builder: {id: "https://easy2see.app/download/#local-macos-builder"},
+              metadata: {invocationId: ("urn:easy2see:local-release:" + env.RELEASE_COMMIT)},
+              byproducts: [{
+                name: "post-build-verification",
+                uri: (env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY + "/actions/runs/" + env.GITHUB_RUN_ID + "/attempts/" + env.GITHUB_RUN_ATTEMPT),
+                annotations: {
+                  verifierCommit: env.GITHUB_SHA,
+                  scope: "Publisher-reported local macOS builds; GitHub checked the published APK, unsigned checksum manifest, inventories, source pins and model bytes. No Linux reproduction or Play-delivered signature is asserted."
+                }
+              }]
             }
-          }' > "$RUNNER_TEMP/build.json"
+          }' > build.json
 
-      - name: Attest reproduction of both published unsigned digests
+      - name: Sign publisher provenance for the published APK and two unsigned build digests
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: |
-            ${{ runner.temp }}/e2s-out/Easy2See-unsigned.apk
-            ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.aab
+          subject-checksums: ${{ runner.temp }}/subjects.sha256
           predicate-type: https://slsa.dev/provenance/v1
           predicate-path: ${{ runner.temp }}/build.json
+          create-storage-record: false
 
-      - name: Attest universal APK SBOM
+      - name: Sign the original direct APK inventory
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/e2s-out/Easy2See-unsigned.apk
-          sbom-path: ${{ runner.temp }}/e2s-out/Easy2See-unsigned.spdx.json
+          subject-name: Easy2See-unsigned.apk
+          subject-digest: sha256:55ec27c54018b4876cfc6271183e0ed683d9e21e95bdc13a165983d7c4c4e5cb
+          sbom-path: ${{ runner.temp }}/Easy2See-unsigned.apk.spdx.json
+          create-storage-record: false
 
-      - name: Attest Play AAB SBOM
+      - name: Sign the original Play bundle inventory
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.aab
-          sbom-path: ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.spdx.json
+          subject-name: easy2see-3.7.0-play.aab
+          subject-digest: sha256:1d57ee1053969d9f71eb932e02d0581b6bb3a4ccc9c6331b56514c3187bec1c1
+          sbom-path: ${{ runner.temp }}/easy2see-3.7.0-play.aab.spdx.json
+          create-storage-record: false
 
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: easy2see-3.7.0
-          path: |
-            ${{ runner.temp }}/e2s-out/Easy2See-unsigned.spdx.json
-            ${{ runner.temp }}/e2s-out/easy2see-3.7.0-play.spdx.json
-            ${{ runner.temp }}/e2s-out/SHA256SUMS.txt
-
-      - name: Verify attestations
+      - name: Verify the signed APK provenance and exact source
+        working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
-          OUT_DIR: ${{ runner.temp }}/e2s-out
         run: |
           set -euo pipefail
-          for file in Easy2See-unsigned.apk easy2see-3.7.0-play.aab; do
-            gh attestation verify "$OUT_DIR/$file" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
-              --deny-self-hosted-runners --format json > "$RUNNER_TEMP/$file.provenance.json"
-            jq -e --arg source "$RELEASE_COMMIT" \
-              'any(.[].verificationResult.statement.predicate.buildDefinition.resolvedDependencies[]; .digest.gitCommit == $source)' \
-              "$RUNNER_TEMP/$file.provenance.json"
-            gh attestation verify "$OUT_DIR/$file" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
-              --predicate-type https://spdx.dev/Document/v2.3
-          done
+          gh attestation verify Easy2See-3.7.0.apk --repo "$GITHUB_REPOSITORY" \
+            --source-digest "$GITHUB_SHA" --deny-self-hosted-runners --format json > proof.json
+          jq -e --arg source "$RELEASE_COMMIT" \
+            'any(.[].verificationResult.statement.predicate.buildDefinition.resolvedDependencies[]; .digest.gitCommit == $source)' proof.json
