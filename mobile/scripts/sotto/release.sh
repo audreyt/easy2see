@@ -23,7 +23,7 @@ if [ -z "${JAVA_HOME:-}" ] && [ -d /opt/homebrew/opt/openjdk@17/libexec/openjdk.
   export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 fi
 export PATH="$JAVA_HOME/bin:$PATH"
-export EASY2SEE_SOTTO_ONLY=1 EASY2SEE_STAGE="$STAGE_DIR"
+export EASY2SEE=1 EASY2SEE_SOTTO_ONLY=1 EASY2SEE_STAGE="$STAGE_DIR"
 export EXPO_NO_DOTENV=1 NODE_ENV=production SENTRY_DISABLE_AUTO_UPLOAD=true
 
 echo "== fetch pinned inputs =="
