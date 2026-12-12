@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.audreyt.easy2see.sotto.smoke">
+  <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
+  <instrumentation android:name=".SpeechTest" android:targetPackage="org.audreyt.easy2see.sotto" />
+  <application android:label="Sotto speech test" android:testOnly="true" android:allowBackup="false" />
+</manifest>

@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:label="Easy2See Live"
+      android:networkSecurityConfig="@xml/gemini_live_security"
+      tools:replace="android:label,android:networkSecurityConfig">
+    <provider
+        android:name="androidx.startup.InitializationProvider"
+        android:authorities="${applicationId}.androidx-startup"
+        android:exported="false">
+      <meta-data android:name="org.audreyt.easy2see.SottoEnglish" android:value="androidx.startup" />
+    </provider>
+  </application>
+</manifest>
