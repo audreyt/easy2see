@@ -39,6 +39,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
         <nav aria-label="Main">
           <a href="/" aria-current="page">Home</a>
+          <a href="/download/">Download</a>
           <a href="/support/">Support</a>
           <a href="/privacy/">Privacy</a>
         </nav>
@@ -52,11 +53,12 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <h1>Follow a conversation <em>or give a talk</em></h1>
         <p class="lede">
           Easy2See puts captions on your iPhone when you&rsquo;re listening and helps you follow your script when you&rsquo;re
-          speaking. The App Store release is in preparation.
+          speaking. Android 3.7.0 is ready to download directly; the iPhone App Store release is in preparation.
         </p>
         <p class="note">
-          <span class="label">Status</span>Easy2See's first App Store release is being prepared. It is not yet available
-          to download.
+          <span class="label">Status</span>Android 3.7.0 is available as a direct download from the
+          <a href="/download/">download page</a>. Easy2See's first iPhone App Store release is being prepared and is
+          not yet available to download.
         </p>
       </div>
 
@@ -110,6 +112,12 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             You don&rsquo;t need an Easy2See account. Strict local translation never sends audio or text to a cloud
             service. Google Gemini translation sends speech or text to Google only if you turn it on and provide your
             own API key.
+          </p>
+          <p>
+            Platforms differ for translation. On iPhone, strict local translation uses Apple&rsquo;s on-device
+            translation, and the optional Gemini Live engine (with your own key) sends input to Google. On Android,
+            the direct 3.7.0 build on the <a href="/download/">download page</a> has no INTERNET permission and runs
+            offline Sotto captions from English to 臺灣華文 (Mandarin (Taiwan)); Gemini is not available in that build.
           </p>
           <p>
             Captions, teleprompter, Recorder WAV exports and Easy2Say conversation AI run locally. If you opt in to
@@ -175,14 +183,14 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
     <footer class="site-footer">
       <div class="column">
-        <p>Easy2See. App Store release in preparation.</p>
+        <p>Easy2See. <a href="/download/">Android 3.7.0</a> direct download; iPhone App Store release in preparation.</p>
         <p>
           A <a href="https://github.com/audreyt/easy2see">fork</a> of <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> by Mentra Labs, Inc. and
           contributors, under the
           <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 license</a>.
         </p>
         <p>
-          <a href="/">Home</a> &middot; <a href="/support/">Support</a> &middot;
+          <a href="/">Home</a> &middot; <a href="/download/">Download</a> &middot; <a href="/support/">Support</a> &middot;
           <a href="/privacy/">Privacy</a> &middot;
           <a href="https://github.com/audreyt/easy2see/issues">Issues</a>
         </p>
@@ -196,6 +204,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
         <nav aria-label="主選單">
           <a href="/" aria-current="page">首頁</a>
+          <a href="/download/">下載</a>
           <a href="/support/">支援</a>
           <a href="/privacy/">隱私權</a>
         </nav>
@@ -208,9 +217,9 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <p class="eyebrow">適用於 iPhone &middot; Even G2 顯示眼鏡 &middot; 不需要帳號</p>
         <h1>聊天時看字幕，<em>演講時看講稿</em></h1>
         <p class="lede">
-          用 Easy2See 聽人說話時，可以在 iPhone 上看字幕；輪到你演講時，也能看著講稿說。Easy2See 正在準備上架 App Store。
+          用 Easy2See 聽人說話時，可以在 iPhone 上看字幕；輪到你演講時，也能看著講稿說。Android 3.7.0 已可直接下載；iPhone 的 App Store 版本正在準備中。
         </p>
-        <p class="note"><span class="label">狀態</span>Easy2See 的首個 App Store 版本正在準備中，目前還不能下載。</p>
+        <p class="note"><span class="label">狀態</span>Android 3.7.0 已可從<a href="/download/">下載頁面</a>直接下載。Easy2See 首個 iPhone App Store 版本正在準備中，目前還不能下載。</p>
       </div>
 
       <section class="section" aria-labelledby="features">
@@ -261,6 +270,9 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <h2 id="local">由你決定哪些內容會離開裝置</h2>
           <p class="lede">
             使用 Easy2See 不需要註冊帳號。嚴格本機翻譯模式不會將音訊或文字傳送到任何雲端服務。只有在你啟用 Google Gemini 翻譯並提供自己的 API 金鑰後，這項功能才會將語音或文字傳送給 Google。
+          </p>
+          <p>
+            平台翻譯做法不同。在 iPhone 上，嚴格本機翻譯使用 Apple 的裝置端翻譯，選用的 Gemini Live 引擎（使用你自己的金鑰）會把輸入傳送給 Google。在 Android 上，<a href="/download/">下載頁面</a>的直接下載 3.7.0 版本沒有 INTERNET 權限，以離線 Sotto 提供英文到臺灣華文的字幕；本版本不提供 Gemini。
           </p>
           <p>
             即時字幕、提詞器、Recorder 的 WAV 匯出檔，以及 Easy2Say 的對話 AI，都在本機執行。如果你選擇啟用 Gemini，你要翻譯的內容會傳送給
@@ -321,14 +333,14 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
     <footer class="site-footer">
       <div class="column">
-        <p>Easy2See。App Store 版本籌備中。</p>
+        <p>Easy2See。<a href="/download/">Android 3.7.0</a> 直接下載；iPhone App Store 版本籌備中。</p>
         <p>
           本專案是 Mentra Labs, Inc. 與貢獻者所開發之
           <a href="https://github.com/Mentra-Community/MentraOS">MentraOS</a> 的<a href="https://github.com/audreyt/easy2see">分支版本</a>，採用
           <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 授權條款</a>。
         </p>
         <p>
-          <a href="/">首頁</a> &middot; <a href="/support/">支援</a> &middot;
+          <a href="/">首頁</a> &middot; <a href="/download/">下載</a> &middot; <a href="/support/">支援</a> &middot;
           <a href="/privacy/">隱私權</a> &middot;
           <a href="https://github.com/audreyt/easy2see/issues">問題回報</a>
         </p>

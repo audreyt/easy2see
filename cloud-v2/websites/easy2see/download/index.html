@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-zh="下載 Easy2See Android 版">Download Easy2See for Android</title>
+    <meta name="description" content="Read English speech with Mandarin (Taiwan) captions. Easy2See 3.7.0 for Android translates offline with Sotto." data-zh="聽英文，看臺灣華文字幕。Easy2See Android 3.7.0 版用 Sotto 在手機上離線翻譯。" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://easy2see.app/download/" />
+    <link rel="icon" href="/assets/easy2see-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>(function(){
+var K='easy2see-lang',d=document.documentElement,s=null,q=null;
+try{q=new URLSearchParams(location.search).get('lang');s=localStorage.getItem(K);}catch(e){}
+if(q==='en'||q==='zh'){s=q;try{localStorage.setItem(K,q);}catch(e){}history.replaceState(null,'',location.pathname+location.hash);}
+function detect(){if(s==='en'||s==='zh')return s;
+var c=navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language];
+for(var i=0;i<c.length;i++){var t=String(c[i]||'').toLowerCase();if(t.indexOf('zh')===0)return 'zh';if(t.indexOf('en')===0)return 'en';}
+return 'en';}
+function apply(l){d.lang=l==='zh'?'zh-TW':'en';d.setAttribute('data-lang',l);
+var t=document.querySelector('title');if(t){if(!t.hasAttribute('data-en'))t.setAttribute('data-en',t.textContent);t.textContent=l==='zh'?t.getAttribute('data-zh'):t.getAttribute('data-en');}
+var m=document.querySelector('meta[name="description"]');if(m){if(!m.hasAttribute('data-en'))m.setAttribute('data-en',m.getAttribute('content'));m.setAttribute('content',l==='zh'?m.getAttribute('data-zh'):m.getAttribute('data-en'));}
+var b=document.querySelectorAll('.lang-option');for(var i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',String(b[i].getAttribute('data-lang')===l));}
+apply(detect());
+document.addEventListener('DOMContentLoaded',function(){apply(d.getAttribute('data-lang'));});
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.lang-option');if(!b)return;var l=b.getAttribute('data-lang');try{localStorage.setItem(K,l);}catch(x){}apply(l);});
+})();</script>
+  </head>
+  <body>
+    <a class="skip" href="#main"><span class="i18n" lang="en">Skip to content</span><span class="i18n" lang="zh-TW">跳到主要內容</span></a>
+    <header class="letterhead">
+      <div class="column">
+        <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
+        <nav>
+          <a href="/"><span class="i18n" lang="en">Home</span><span class="i18n" lang="zh-TW">首頁</span></a>
+          <a href="/download/" aria-current="page"><span class="i18n" lang="en">Download</span><span class="i18n" lang="zh-TW">下載</span></a>
+          <a href="/support/"><span class="i18n" lang="en">Support</span><span class="i18n" lang="zh-TW">支援</span></a>
+          <a href="/privacy/"><span class="i18n" lang="en">Privacy</span><span class="i18n" lang="zh-TW">隱私權</span></a>
+        </nav>
+        <nav class="language-nav" aria-label="Language"><button type="button" class="lang-option" data-lang="en" lang="en" aria-pressed="true">EN</button><button type="button" class="lang-option" data-lang="zh" lang="zh-TW" aria-pressed="false">華文</button></nav>
+      </div>
+    </header>
+    <main id="main">
+      <div class="column hero">
+        <p class="eyebrow">Android &middot; arm64 &middot; 3.7.0</p>
+        <h1>Easy2See <em><span class="i18n" lang="en">for Android</span><span class="i18n" lang="zh-TW">Android 版</span></em></h1>
+        <div class="i18n" lang="en">
+          <p class="lede">Follow English speech with bilingual captions in English and Mandarin (Taiwan). Sotto translates on your phone. The download includes the models, so you can start offline without an account or API key.</p>
+        </div>
+        <div class="i18n" lang="zh-TW">
+          <p class="lede">聽英文，同時看英文和臺灣華文字幕。Sotto 在手機上翻譯，所需模型都隨附在安裝檔裡。裝好後就能離線使用，不需要帳號或 API 金鑰。</p>
+        </div>
+        <p class="note">
+          <a href="/releases/Easy2See-3.7.0.apk"><strong><span class="i18n" lang="en">Download</span><span class="i18n" lang="zh-TW">下載</span> Easy2See-3.7.0.apk</strong></a> &middot; 1.34 GB
+          <br />
+          <a href="/releases/Easy2See-3.7.0.apk.sha256">SHA-256</a> &middot;
+          <a href="/releases/Easy2See-3.7.0-source.tar.gz"><span class="i18n" lang="en">Source code</span><span class="i18n" lang="zh-TW">原始碼</span></a>
+        </p>
+      </div>
+      <section class="section">
+        <div class="column prose">
+          <div class="i18n" lang="en">
+            <h2>Choose one update channel</h2>
+            <p>This APK installs as <code>app.easy2see</code>. Google Play uses <code>org.audreyt.easy2see</code>. Android keeps their data separate. To update an existing installation, use the same channel.</p>
+            <p>For updates with Obtainium, add <code>https://easy2see.app/download/</code> as an HTML source. Check that the package is <code>app.easy2see</code>.</p>
+            <h2>Verify the download</h2>
+            <p>Save the APK and checksum in the same folder. Run <code>shasum -a 256 -c Easy2See-3.7.0.apk.sha256</code> there. Install only if the result is <strong>OK</strong>.</p>
+            <p>The direct APK uses RSA and ML-DSA together on Android 17 and later. Older Android versions verify the original RSA signature. Android 3.7.0 builds request no Internet permission.</p>
+          </div>
+          <div class="i18n" lang="zh-TW">
+            <h2>選擇更新管道</h2>
+            <p>本頁下載的套件名稱是 <code>app.easy2see</code>。Google Play 版則是 <code>org.audreyt.easy2see</code>。Android 會分開儲存兩個版本的資料，更新時請沿用原本的安裝管道。</p>
+            <p>使用 Obtainium 更新時，請新增 HTML 來源 <code>https://easy2see.app/download/</code>，並確認套件名稱是 <code>app.easy2see</code>。</p>
+            <h2>核對安裝檔</h2>
+            <p>請把 APK 和 SHA-256 校驗檔放在同一個資料夾，在該資料夾執行 <code>shasum -a 256 -c Easy2See-3.7.0.apk.sha256</code>，確認結果是 <strong>OK</strong> 再安裝。</p>
+            <p>在 Android 17 以上的系統，直接下載的 APK 採用 RSA 與 ML-DSA 混合簽章。較早的系統會驗證原本的 RSA 簽章。Easy2See Android 3.7.0 版不要求網際網路權限。</p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <div class="column"><a href="https://github.com/audreyt/easy2see">Easy2See</a> &middot; MentraOS &middot; Apache-2.0</div>
+    </footer>
+  </body>
+</html>

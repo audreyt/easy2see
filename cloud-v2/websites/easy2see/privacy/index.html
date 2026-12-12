@@ -39,6 +39,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
         <nav aria-label="Main">
           <a href="/">Home</a>
+          <a href="/download/">Download</a>
           <a href="/support/">Support</a>
           <a href="/privacy/" aria-current="page">Privacy</a>
         </nav>
@@ -51,7 +52,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <div class="page-head">
           <p class="eyebrow">Privacy</p>
           <h1>Privacy policy</h1>
-          <p class="meta">Last updated: 7 December 2026</p>
+          <p class="meta">Last updated: 12 December 2026</p>
           <p class="lede">
             The short version: no account and no app analytics. In strict local mode your content stays on your
             device. If you opt in to Gemini translation, the input you translate is sent to Google.
@@ -72,7 +73,9 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
             Captions, teleprompter scripts, and Recorder audio and WAV exports are processed and stored locally on
             your device. On iPhone, Easy2Say conversation AI is also processed and stored locally. In strict local mode on iPhone,
             translation uses Apple's on-device translation and never sends your input over the network.
-            On Android, captions are recognised on the phone. Easy2Say provides a local live transcript;
+            On Android 3.7.0, both the direct download and Google Play version recognise English speech and translate
+            it into Mandarin (Taiwan) on the phone. Neither requests Internet access or uses a Gemini key.
+            Easy2Say provides a local live transcript;
             its conversation AI cues are not available. The developer does not receive this content and does not
             process it in the cloud.
           </p>
@@ -80,13 +83,12 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <h2>Optional cloud translation with Gemini</h2>
           <p>
             Gemini translation is opt-in. On iPhone, if you choose the Gemini Live engine and add your own Gemini
-            API key, the speech or text you translate is sent to Google's Gemini service. On Android, translation
-            uses Gemini with your own API key. While you have translation turned on, microphone audio is sent
-            directly from your phone to Google. On-device translation is not available on Android.
+            API key, the speech or text you translate is sent to Google's Gemini service. On Android 3.6.0, enabling
+            Gemini translation with your own key sends microphone audio directly from your phone to Google.
             Google handles translation input under its own terms and privacy policy, and we cannot control or make
             promises about how Google processes or keeps it. Some languages, such as Tibetan, need this mode.
-            On iPhone, your key is stored in the iOS Keychain. On Android, it is stored encrypted in app-private
-            storage using an encryption key held in Android Keystore. On either platform, you can remove your key
+            On iPhone, your key is stored in the iOS Keychain. Android 3.6.0 encrypts the key in app-private
+            storage using Android Keystore. In versions with Gemini settings, you can remove your key
             with Clear in the translation settings. To keep translation input on your iPhone, choose the On-Device
             engine.
           </p>
@@ -136,8 +138,8 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
           <h2>When the app uses the internet</h2>
           <p>
-            Easy2See does not promise to work with no network at all. On iPhone, some models are downloaded from
-            Apple and GitHub hosting. On Android, speech models are downloaded from GitHub and Hugging Face hosting.
+            Android 3.7.0 includes its models at installation. On iPhone, some models are downloaded from
+            Apple and GitHub. Android 3.6.0 downloads speech models from GitHub and Hugging Face.
             These providers may process connection and request
             information, such as your IP address, under their own privacy policies. We do not control or make claims
             about how long they keep it.
@@ -186,7 +188,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 license</a>.
         </p>
         <p>
-          <a href="/">Home</a> &middot; <a href="/support/">Support</a> &middot;
+          <a href="/">Home</a> &middot; <a href="/download/">Download</a> &middot; <a href="/support/">Support</a> &middot;
           <a href="/privacy/">Privacy</a> &middot;
           <a href="https://github.com/audreyt/easy2see/issues">Issues</a>
         </p>
@@ -200,6 +202,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <a class="mark" href="/"><span class="mark-glyph" aria-hidden="true"></span>Easy2See</a>
         <nav aria-label="主選單">
           <a href="/">首頁</a>
+          <a href="/download/">下載</a>
           <a href="/support/">支援</a>
           <a href="/privacy/" aria-current="page">隱私權</a>
         </nav>
@@ -212,7 +215,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
         <div class="page-head">
           <p class="eyebrow">隱私權</p>
           <h1>隱私權政策</h1>
-          <p class="meta">最後更新：2026 年 12 月 7 日</p>
+          <p class="meta">最後更新：2026 年 12 月 12 日</p>
           <p class="lede">簡短版：不需要帳號，也沒有應用程式分析。在嚴格本機模式下，你的內容留在你的裝置上。如果你選擇啟用 Gemini 翻譯，你要翻譯的輸入會傳送給 Google。</p>
         </div>
 
@@ -227,18 +230,18 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <p>
             即時字幕、提詞器稿件，以及 Recorder 的錄音與 WAV 匯出檔，都在你的裝置上處理並儲存於本機。
             在 iPhone 上，Easy2Say 的對話 AI 也在本機處理與儲存。在 iPhone 的嚴格本機模式下，翻譯使用 Apple 的裝置端翻譯，不會透過網路傳送你的輸入。
-            在 Android 上，字幕在手機上辨識。Easy2Say 提供本機即時逐字稿，尚未提供對話 AI 提示。
+            Android 3.7.0 的直接下載版和 Google Play 版都在手機上辨識英文語音，並翻譯成臺灣華文。兩者都不要求網際網路權限，也不使用 Gemini 金鑰。
+            Easy2Say 提供本機即時逐字稿，尚未提供對話 AI 提示。
             開發者不會收到這些內容，也不會在雲端處理它們。
           </p>
 
           <h2>選用的 Gemini 雲端翻譯</h2>
           <p>
             Gemini 翻譯需要你主動選用。在 iPhone 上，如果你選擇 Gemini Live 引擎並加入你自己的 Gemini API
-            金鑰，你要翻譯的語音或文字會傳送到 Google 的 Gemini 服務。在 Android 上，翻譯使用 Gemini，並需要你自己的 API 金鑰。
-            當你開啟翻譯時，麥克風音訊會從你的手機直接傳送到 Google。Android 尚未提供裝置端翻譯。
+            金鑰，你要翻譯的語音或文字會傳送到 Google 的 Gemini 服務。在 Android 3.6.0 上，使用自己的金鑰開啟 Gemini 翻譯時，麥克風音訊會從手機直接傳送到 Google。
             Google 依其自身條款與隱私權政策處理翻譯輸入，我們無法控制，也不對它如何處理或保存作任何承諾。部分語言（例如藏語）需要此模式。
-            在 iPhone 上，你的金鑰儲存在 iOS 鑰匙圈中。在 Android 上，金鑰加密儲存在應用程式專用儲存空間中，
-            加密用的金鑰由 Android Keystore 保存。兩個平台都可以在翻譯設定中按「Clear」移除金鑰。
+            在 iPhone 上，你的金鑰儲存在 iOS 鑰匙圈中。在 Android 3.6.0 上，金鑰加密儲存在應用程式專用儲存空間中，
+            加密用的金鑰由 Android Keystore 保存。在支援 Gemini 的版本中，可以在翻譯設定中按「Clear」移除金鑰。
             想讓翻譯輸入留在 iPhone 上，請選擇「在裝置上」引擎。
           </p>
 
@@ -263,8 +266,8 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
 
           <h2>應用程式何時使用網際網路</h2>
           <p>
-            Easy2See 不承諾能在完全沒有網路的情況下運作。在 iPhone 上，部分模型從 Apple 與 GitHub
-            的代管服務下載。在 Android 上，語音模型從 GitHub 與 Hugging Face 的代管服務下載。
+            Android 3.7.0 安裝時已包含所需模型。在 iPhone 上，部分模型從 Apple 與 GitHub
+            的代管服務下載。Android 3.6.0 的語音模型從 GitHub 與 Hugging Face 下載。
             這些提供者可能依各自的隱私權政策，處理連線與請求資訊，例如你的
             IP 位址。我們無法控制他們保存這些資訊多久，也不對此作任何聲明。
           </p>
@@ -305,7 +308,7 @@ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.c
           <a href="https://github.com/Mentra-Community/MentraOS/blob/HEAD/LICENSE">Apache-2.0 授權條款</a>。
         </p>
         <p>
-          <a href="/">首頁</a> &middot; <a href="/support/">支援</a> &middot;
+          <a href="/">首頁</a> &middot; <a href="/download/">下載</a> &middot; <a href="/support/">支援</a> &middot;
           <a href="/privacy/">隱私權</a> &middot;
           <a href="https://github.com/audreyt/easy2see/issues">問題回報</a>
         </p>
