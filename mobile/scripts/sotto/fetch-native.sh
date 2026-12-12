@@ -13,7 +13,8 @@ DOWNLOAD_DIR="$WORK_DIR/downloads"
 mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR/jniLibs/arm64-v8a" \
   "$STAGE_DIR/assets/stt_models/en-zipformer-320" \
   "$STAGE_DIR/assets/stt_models/en-kroko" \
-  "$STAGE_DIR/offline/assets/models" "$STAGE_DIR/offline/assets/licenses"
+  "$STAGE_DIR/packs/aimodels/src/main/assets/models" \
+  "$STAGE_DIR/offline/assets/licenses"
 
 # --- Pins -----------------------------------------------------------------
 LLAMA_REPO="https://github.com/ggml-org/llama.cpp.git"
@@ -104,8 +105,8 @@ fetch_git "$TRANSCRIBE_REPO" "$TRANSCRIBE_SHA" "$WORK_DIR/transcribe.cpp"
 # --- Models -------------------------------------------------------------------
 fetch_file "$SOTTO_URL" "$DOWNLOAD_DIR/$SOTTO_FILE" "$SOTTO_SHA256"
 fetch_file "$NANO_URL" "$DOWNLOAD_DIR/$NANO_FILE" "$NANO_SHA256"
-cp "$DOWNLOAD_DIR/$SOTTO_FILE" "$STAGE_DIR/offline/assets/models/$SOTTO_FILE"
-cp "$DOWNLOAD_DIR/$NANO_FILE" "$STAGE_DIR/offline/assets/models/$NANO_FILE"
+cp "$DOWNLOAD_DIR/$SOTTO_FILE" "$STAGE_DIR/packs/aimodels/src/main/assets/models/$SOTTO_FILE"
+cp "$DOWNLOAD_DIR/$NANO_FILE" "$STAGE_DIR/packs/aimodels/src/main/assets/models/$NANO_FILE"
 
 # --- Streaming Zipformer (320 ms chunks) --------------------------------------
 ZIPFORMER_DIR="$STAGE_DIR/assets/stt_models/en-zipformer-320"

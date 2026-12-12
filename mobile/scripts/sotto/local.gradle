@@ -2,10 +2,27 @@
 def requestedOfflineId = (gradle.startParameter.projectProperties['easy2seeOfflineAppId'] ?: System.getenv('EASY2SEE_OFFLINE_APP_ID') ?: '').toString()
 def offlineBuild = System.getenv('EASY2SEE_SOTTO_ONLY') == '1'
 def resolvedOfflineId = requestedOfflineId ?: (offlineBuild ? 'org.audreyt.easy2see.sotto' : '')
+def stageRoot = (gradle.startParameter.projectProperties['sottoStage'] ?: System.getenv('EASY2SEE_STAGE') ?: '').toString()
+
+// GGUF models ship in an install-time AI pack: a split on Play, fused into
+// the universal APK for direct distribution. Same pack either way.
+gradle.settingsEvaluated { settings ->
+  if (offlineBuild && stageRoot) {
+    settings.include(':aimodels')
+    settings.project(':aimodels').projectDir = new File(stageRoot, 'packs/aimodels')
+  }
+}
 
 gradle.beforeProject { p ->
   if (p.path == ':mentra-bluetooth-sdk' && resolvedOfflineId && !p.findProperty('easy2seeOfflineAppId')) {
     p.extensions.extraProperties.set('easy2seeOfflineAppId', resolvedOfflineId)
+  }
+  if (p.path == ':aimodels') {
+    p.pluginManager.withPlugin('com.android.ai-pack') {
+      p.androidComponents.finalizeDsl { android ->
+        android.androidResources.noCompress.add('gguf')
+      }
+    }
   }
   if (p.path != ':app' || !p.file('src/main/java/org/audreyt/easy2see/MainApplication.kt').isFile()) return
   p.pluginManager.withPlugin('com.android.application') {
@@ -44,9 +61,11 @@ gradle.beforeProject { p ->
       manifest.text = source.text.replace('org.audreyt.easy2see', appId)
       android.defaultConfig.applicationId = appId
       if (offline) {
-        def models = new File(stage, 'offline/assets/models')
-        assert new File(models, 'Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf').isFile()
-        assert new File(models, 'cohere-transcribe-2.0-nano-Q8_0.gguf').isFile()
+        def packAssets = new File(stage, 'packs/aimodels/src/main/assets/models')
+        assert new File(packAssets, 'Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf').isFile() : 'AI pack is missing the Sotto model; run fetch-native.sh into this stage'
+        assert new File(packAssets, 'cohere-transcribe-2.0-nano-Q8_0.gguf').isFile() : 'AI pack is missing the Nano model; run fetch-native.sh into this stage'
+        assert !new File(stage, 'offline/assets/models/Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf').isFile() : 'Stale base-APK model found; models must ship only in the AI pack'
+        android.assetPacks = [':aimodels']
         android.defaultConfig.versionCode = Integer.parseInt(p.property('sottoVersionCode'))
         if (p.findProperty('sottoVersionName')) {
           android.defaultConfig.versionName = p.property('sottoVersionName').toString()

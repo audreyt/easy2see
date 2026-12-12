@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk.translation
 import android.content.Context
 import com.mentra.bluetoothsdk.BuildConfig
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,13 @@ internal fun isOfflineSottoAppId(
 ): Boolean = configuredAppId.isNotEmpty() && packageName == configuredAppId
 
 internal fun Context.isEasy2SeeOfflineApp(): Boolean = isOfflineSottoAppId(packageName)
+
+/** Base assets first (fused universal APK), then the install-time AI pack split. */
+internal fun Context.openBundledModel(asset: String): InputStream = try {
+  assets.open(asset)
+} catch (missing: IOException) {
+  createPackageContext(packageName, 0).assets.open(asset)
+}
 
 /** Publish only complete assets. Both model loaders run on workers, never at app startup. */
 internal fun File.installBundledModel(openAsset: () -> InputStream) {
@@ -161,7 +169,7 @@ internal class SottoTranslator(
     fun forApp(context: Context, log: (String) -> Unit): SottoTranslator? {
       if (context.isEasy2SeeOfflineApp()) {
         val asset = "models/${MODELS.keys.first()}"
-        return SottoTranslator(File(context.filesDir, asset), log, bundledAsset = { context.assets.open(asset) })
+        return SottoTranslator(File(context.filesDir, asset), log, bundledAsset = { context.openBundledModel(asset) })
       }
       return locateModel(context.getExternalFilesDir(null))?.let { SottoTranslator(it, log) }
     }

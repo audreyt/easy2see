@@ -119,7 +119,7 @@ internal class SherpaLocalSpeechInput(
     val bundled = context.isEasy2SeeOfflineApp()
     if (direction == LocalTranslationDirection.EN_TO_ZH_TW && (bundled || nano.isFile)) {
       next.finalPassFactory = {
-        if (bundled) nano.installBundledModel { context.assets.open("models/${nano.name}") }
+        if (bundled) nano.installBundledModel { context.openBundledModel("models/${nano.name}") }
         NanoFinalPass.open(context, nano, log)
       }
     }
