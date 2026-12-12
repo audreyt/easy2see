@@ -32,6 +32,7 @@ let package = Package(
       resources: [
         .process("PrivacyInfo.xcprivacy"),
         .copy("Resources/MonlamTBslim-bitmap-1bit-16-24-32px.ttf"),
+        .copy("Resources/translation-lexicon.txt"),
       ]
     ),
     .target(

@@ -1036,6 +1036,18 @@ public class BluetoothSdkModule: Module, MentraBluetoothSDKDelegate {
             }
         }
 
+        // User-editable offline EN→zh-TW name lexicon (`translation-lexicon.txt`):
+        // local text only, never logged. A rejected edit throws and keeps the
+        // last valid glossary serving; a valid edit applies from the next
+        // utterance, including after `refreshLocalTranslation()`.
+        AsyncFunction("getTranslationLexicon") { () -> String in
+            TranslationLexiconStore.shared.text()
+        }
+
+        AsyncFunction("setTranslationLexicon") { (text: String) async throws in
+            try TranslationLexiconStore.shared.setText(text)
+        }
+
         // Transcribe-only Apple Speech pipeline (Contract A): `locales` are
         // BCP-47 wire tags ("auto"/"*" expands to preferred languages);
         // ignored when inactive. Emits local_transcription events with

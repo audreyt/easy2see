@@ -1395,7 +1395,11 @@ private final class LocalTranslationEngine: ObservableObject {
             }
             // Never emit source text as a translation: a missing session, a
             // thrown translate, or an empty targetText emits nothing.
-            guard let translated = await self.translate(job.sourceText, over: session) else { return }
+            guard let translated = await self.translate(
+                job.sourceText,
+                sourceSpeechID: LocalTranslationLocales.speechLocaleIdentifier(for: job.sourceWireTag),
+                over: session
+            ) else { return }
             self.onEvent([
                 "text": translated,
                 "isFinal": job.isFinal,
@@ -1408,10 +1412,28 @@ private final class LocalTranslationEngine: ObservableObject {
         }
     }
 
-    private func translate(_ text: String, over session: TranslationSession) async -> String? {
+    private func translate(_ text: String, sourceSpeechID: String, over session: TranslationSession) async -> String? {
         do {
-            let response = try await session.translate(text)
-            let out = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+            // The glossary is read fresh per job, so an edit applies from the
+            // next utterance after `refreshLocalTranslation()` with no
+            // reconfigure. Only the translator input is masked; the emitted
+            // `originalText` stays the untouched transcript. Non-EN sources
+            // and non-zh-TW targets bypass the lexicon entirely.
+            let responseText: String?
+            if TranslationLexiconGate.shouldProtect(sourceSpeechID: sourceSpeechID, targetSpeechID: targetSpeechId) {
+                responseText = try await TranslationLexiconStore.shared.glossary()
+                    .protectedTranslation(of: text) { segment in
+                        try await session.translate(segment).targetText
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+            } else {
+                responseText = try await session.translate(text).targetText
+            }
+            guard let responseText else {
+                Bridge.log("LocalTranslation: translate outcome=empty sourceChars=\(text.count)")
+                return nil
+            }
+            let out = responseText.trimmingCharacters(in: .whitespacesAndNewlines)
             if out.isEmpty {
                 Bridge.log("LocalTranslation: translate outcome=empty sourceChars=\(text.count)")
                 return nil
