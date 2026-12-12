@@ -19,16 +19,6 @@ gradle.beforeProject { p ->
   if (p.path == ':mentra-bluetooth-sdk' && resolvedOfflineId && !p.findProperty('easy2seeOfflineAppId')) {
     p.extensions.extraProperties.set('easy2seeOfflineAppId', resolvedOfflineId)
   }
-  if (p.path == ':aimodels') {
-    p.pluginManager.withPlugin('com.android.ai-pack') {
-      // Deferred by name: the ai-pack project exposes no androidComponents
-      // property at apply time. If no 'android' extension ever appears the
-      // action simply never runs (GGUF is incompressible either way).
-      p.extensions.configure('android') { ext ->
-        ext.androidResources.noCompress.add('gguf')
-      }
-    }
-  }
   if (p.path != ':app' || !p.file('src/main/java/org/audreyt/easy2see/MainApplication.kt').isFile()) return
   p.pluginManager.withPlugin('com.android.application') {
     def offline = offlineBuild
