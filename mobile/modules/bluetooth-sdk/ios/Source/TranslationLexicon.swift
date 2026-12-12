@@ -62,11 +62,37 @@ struct TranslationLexicon: Equatable {
     }
 
     let entries: [Entry]
+    private let preparedEntries: [PreparedEntry]
 
     static let maxUTF8Bytes = 64 * 1024
 
     init(entries: [Entry] = []) {
         self.entries = entries
+        preparedEntries = entries
+            .map { entry in
+                PreparedEntry(
+                    translation: entry.translation,
+                    words: entry.source.split(separator: " ").map { word in
+                        word.map { $0.lowercased() }
+                    },
+                    characterCount: entry.source.count
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.characterCount != rhs.characterCount {
+                    return lhs.characterCount > rhs.characterCount
+                }
+                return lhs.translation < rhs.translation
+            }
+    }
+
+    static func == (lhs: TranslationLexicon, rhs: TranslationLexicon) -> Bool {
+        lhs.entries == rhs.entries
+    }
+
+    func formattedText() -> String {
+        guard !entries.isEmpty else { return "" }
+        return entries.map { "\($0.source) => \($0.translation)" }.joined(separator: "\n") + "\n"
     }
 
     // MARK: - Parsing
@@ -109,7 +135,11 @@ struct TranslationLexicon: Equatable {
             }
             entries.append(Entry(source: source, translation: translation))
         }
-        return TranslationLexicon(entries: entries)
+        let lexicon = TranslationLexicon(entries: entries)
+        guard Data(lexicon.formattedText().utf8).count <= maxUTF8Bytes else {
+            throw TranslationLexiconError.tooLarge
+        }
+        return lexicon
     }
 
     /// Splits on CRLF, LF or CR. Scalar-based because `"\r\n"` is a single
@@ -158,28 +188,8 @@ struct TranslationLexicon: Equatable {
         let translation: String
     }
 
-    private func preparedEntriesSortedLongestFirst() -> [PreparedEntry] {
-        entries
-            .map { entry in
-                PreparedEntry(
-                    translation: entry.translation,
-                    words: entry.source.split(separator: " ").map { word in
-                        word.map { $0.lowercased() }
-                    },
-                    characterCount: entry.source.count
-                )
-            }
-            .sorted { lhs, rhs in
-                if lhs.characterCount != rhs.characterCount {
-                    return lhs.characterCount > rhs.characterCount
-                }
-                return lhs.translation < rhs.translation
-            }
-    }
-
     private func findMatches(in text: String) -> [NameMatch] {
         let chars = Array(text)
-        let prepared = preparedEntriesSortedLongestFirst()
         func blocksBoundary(_ ch: Character) -> Bool {
             ch.isLetter || ch.isNumber || ch == "_"
         }
@@ -206,7 +216,7 @@ struct TranslationLexicon: Equatable {
                 continue
             }
             var matched: NameMatch?
-            for entry in prepared {
+            for entry in preparedEntries {
                 guard let end = matchEnd(of: entry, at: i) else { continue }
                 if end < chars.count, blocksBoundary(chars[end]) { continue }
                 matched = NameMatch(start: i, end: end, translation: entry.translation)

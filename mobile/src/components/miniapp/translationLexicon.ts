@@ -113,11 +113,19 @@ export function parseTranslationLexicon(text: string): TranslationLexiconParseRe
     entries.push({source, translation, line})
   })
 
-  return {
-    entries,
-    errors,
-    normalizedText: errors.length === 0 ? formatTranslationLexicon(entries) : null,
+  if (errors.length !== 0) {
+    return {entries, errors, normalizedText: null}
   }
+  const normalizedText = formatTranslationLexicon(entries)
+  if (utf8ByteLength(normalizedText) > MAX_TRANSLATION_LEXICON_BYTES) {
+    errors.push({
+      line: 0,
+      code: "too-large",
+      message: "The glossary is larger than 64 KiB. Remove some lines and try again.",
+    })
+    return {entries: [], errors, normalizedText: null}
+  }
+  return {entries, errors, normalizedText}
 }
 
 export function formatTranslationLexicon(entries: readonly TranslationLexiconEntry[]): string {

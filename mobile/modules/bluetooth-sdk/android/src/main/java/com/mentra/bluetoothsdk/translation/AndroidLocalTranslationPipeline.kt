@@ -3,6 +3,7 @@ package com.mentra.bluetoothsdk.translation
 import android.content.Context
 import com.mentra.bluetoothsdk.stt.SherpaOnnxTranscriber
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -14,6 +15,22 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+
+/**
+ * Maps a verbatim BCP-47 wire target to the offline picker/model key. The wire tag itself
+ * is never rewritten for display: events keep [wire] exactly as requested.
+ */
+internal fun normalizeOfflineTarget(wire: String): String {
+  val tag = wire.trim().replace('_', '-').lowercase(Locale.ROOT)
+  return when (val code = tag.substringBefore('-')) {
+    "zh" -> if (LocalTranslationDirection.forTarget(tag) == LocalTranslationDirection.EN_TO_ZH_TW) "zh-TW" else "zh-CN"
+    "nb" -> "no"
+    "fil" -> "tl"
+    "iw" -> "he"
+    "in" -> "id"
+    else -> code
+  }
+}
 
 /** Boundary between [AndroidTranslationSession] and the Android local EN <-> zh-TW pipeline. */
 internal interface LocalTranslationPipelineClient : AutoCloseable {
@@ -27,6 +44,7 @@ internal interface LocalTranslationPipelineClient : AutoCloseable {
    * and NEVER reported via [onUnavailable] so Gemini's reconnect loop stays alive.
    */
   fun start(targetWireTag: String, secondaryFallback: Boolean): Boolean
+  fun updateLexicon(lexicon: TaiwanLexicon) {}
   fun acceptAudio(pcm: ByteArray)
   fun shutdown()
 }
@@ -253,9 +271,10 @@ internal class AndroidLocalTranslationPipeline(
 
   private fun directionFor(target: String): LocalTranslationDirection? {
     if (offlineTargets.isEmpty()) return LocalTranslationDirection.forTarget(target)
-    if (target == "zh-TW") return LocalTranslationDirection.EN_TO_ZH_TW
-    if (target !in offlineTargets) return null
-    return if (target == "en") LocalTranslationDirection.ZH_TO_EN else LocalTranslationDirection.EN_TO_MULTILINGUAL
+    val key = normalizeOfflineTarget(target)
+    if (key == "zh-TW") return LocalTranslationDirection.EN_TO_ZH_TW
+    if (key !in offlineTargets) return null
+    return if (key == "en") LocalTranslationDirection.ZH_TO_EN else LocalTranslationDirection.EN_TO_MULTILINGUAL
   }
 
   override fun probe(targetWireTag: String): GeminiTranslationConfig.ProbeDecision? {
@@ -280,9 +299,10 @@ internal class AndroidLocalTranslationPipeline(
       return false
     }
 
+    val key = normalizeOfflineTarget(targetWireTag)
     val sotto = when {
       direction == LocalTranslationDirection.EN_TO_ZH_TW -> createSotto()
-      offlineTargets.isNotEmpty() -> createMultilingual(offlineTargets.getValue(targetWireTag))
+      offlineTargets.isNotEmpty() -> createMultilingual(offlineTargets.getValue(key))
       else -> null
     }
     if (offlineTargets.isNotEmpty() && sotto == null) return false
@@ -331,6 +351,15 @@ internal class AndroidLocalTranslationPipeline(
       if (generation == gen) prepareJob = job else job.cancel()
     }
     return true
+  }
+
+  override fun updateLexicon(lexicon: TaiwanLexicon) {
+    val sotto = synchronized(stateLock) {
+      lastSubmittedPartialText = ""
+      lastPreviewTranslation = ""
+      activeSotto
+    }
+    sotto?.updateLexicon(lexicon)
   }
 
   override fun acceptAudio(pcm: ByteArray) {

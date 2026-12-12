@@ -19,18 +19,30 @@ import offlineTargetsJson from "./offlineTargets.json"
 /** Sotto special-case target, and the offline-only default. */
 export const OFFLINE_DEFAULT_TARGET_CODE = "zh-TW"
 
+const OFFLINE_LMT_MODEL_NAMES_MAP: ReadonlyMap<string, string> = new Map(Object.entries(offlineTargetsJson))
+
 /** LMT model name per target code, straight from offlineTargets.json. */
-export const OFFLINE_LMT_MODEL_NAMES: Record<string, string> = offlineTargetsJson as unknown as Record<
-  string,
-  string
->
+export const OFFLINE_LMT_MODEL_NAMES: Readonly<Record<string, string>> = Object.fromEntries(
+  OFFLINE_LMT_MODEL_NAMES_MAP,
+)
 
 /** Every offline-supported target code: the LMT inventory plus zh-TW. */
-export const OFFLINE_TARGET_CODES: string[] = [...Object.keys(OFFLINE_LMT_MODEL_NAMES), OFFLINE_DEFAULT_TARGET_CODE]
+export const OFFLINE_TARGET_CODES: string[] = [
+  ...OFFLINE_LMT_MODEL_NAMES_MAP.keys(),
+  OFFLINE_DEFAULT_TARGET_CODE,
+]
 
-const CANONICAL_BY_LOWERCASE_TAG: Record<string, string> = Object.fromEntries(
-  OFFLINE_TARGET_CODES.map((code) => [code.toLowerCase(), code]),
+const CANONICAL_BY_LOWERCASE_TAG: ReadonlyMap<string, string> = new Map(
+  OFFLINE_TARGET_CODES.map((code) => [code.toLowerCase(), code] as const),
 )
+
+/** BCP-47 primary-subtag aliases (mirrors the Kotlin normalization). */
+const PRIMARY_SUBTAG_ALIASES: ReadonlyMap<string, string> = new Map<string, string>([
+  ["nb", "no"],
+  ["fil", "tl"],
+  ["iw", "he"],
+  ["in", "id"],
+])
 
 /**
  * Canonical offline target for a user/stored/picker code, or null when no
@@ -43,13 +55,17 @@ const CANONICAL_BY_LOWERCASE_TAG: Record<string, string> = Object.fromEntries(
 export function normalizeOfflineTarget(code: string | null | undefined): string | null {
   const tag = (code ?? "").trim()
   if (!tag) return null
-  const exact = CANONICAL_BY_LOWERCASE_TAG[tag.toLowerCase()]
+  const dashedTag = tag.replace(/_/g, "-")
+  const exact = CANONICAL_BY_LOWERCASE_TAG.get(dashedTag.toLowerCase())
   if (exact) return exact
-  const script = chineseScript(tag)
+  const script = chineseScript(dashedTag)
   if (script === "hant") return OFFLINE_DEFAULT_TARGET_CODE
   if (script === "hans") return "zh-CN"
-  const primary = tag.split("-")[0].toLowerCase()
-  return OFFLINE_TARGET_CODES.find((candidate) => candidate.split("-")[0].toLowerCase() === primary) ?? null
+  const primary = dashedTag.split("-")[0].toLowerCase()
+  const aliasedPrimary = PRIMARY_SUBTAG_ALIASES.get(primary) ?? primary
+  return (
+    OFFLINE_TARGET_CODES.find((candidate) => candidate.split("-")[0].toLowerCase() === aliasedPrimary) ?? null
+  )
 }
 
 /** True when an on-device model covers this code (after canonicalization). */
@@ -77,5 +93,5 @@ export function offlineSourceLanguage(targetCode: string | null | undefined): st
 export function offlineTargetModelName(code: string | null | undefined): string | null {
   const normalized = normalizeOfflineTarget(code)
   if (!normalized || normalized === OFFLINE_DEFAULT_TARGET_CODE) return null
-  return OFFLINE_LMT_MODEL_NAMES[normalized] ?? null
+  return OFFLINE_LMT_MODEL_NAMES_MAP.get(normalized) ?? null
 }

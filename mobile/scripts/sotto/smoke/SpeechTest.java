@@ -87,8 +87,13 @@ public final class SpeechTest extends Instrumentation {
           }
           return Unit.INSTANCE;
         });
-    boolean mandarin = "en".equals(language);
-    boolean taiwan = "zh-TW".equals(language);
+    // Accept verbatim BCP-47 (fr-FR, en-US, zh-Hant-TW) and short codes (fr, en, zh-TW)
+    // alike; `language` itself stays exact for the targetLanguage equality check below.
+    String normalizedLanguage = language.trim().replace('_', '-').toLowerCase(java.util.Locale.ROOT);
+    String primaryLanguage = normalizedLanguage.split("-", 2)[0];
+    boolean mandarin = "en".equals(primaryLanguage);
+    boolean taiwan = "zh-tw".equals(normalizedLanguage) || "zh-hant-tw".equals(normalizedLanguage);
+    result.putString("requestedTarget", language);
     try (InputStream audio = getContext().getAssets().open(mandarin ? "mandarin.pcm" : "english.pcm")) {
       if (getTargetContext().checkSelfPermission("android.permission.INTERNET")
           == PackageManager.PERMISSION_GRANTED) throw new AssertionError("Network enabled");
@@ -143,7 +148,7 @@ public final class SpeechTest extends Instrumentation {
           target == null || target.isEmpty() || target.equals(source) ||
           (taiwan && !target.matches("(?s).*\\p{IsHan}.*")) ||
           (mandarin && (!source.matches("(?s).*\\p{IsHan}.*") || !target.matches("(?s).*[a-zA-Z].*"))) ||
-          ("es".equals(language) && !target.toLowerCase(java.util.Locale.ROOT).contains("país"))) {
+          ("es".equals(primaryLanguage) && !target.toLowerCase(java.util.Locale.ROOT).contains("país"))) {
         throw new AssertionError("Wrong caption for " + language + ": " + source + " => " + target);
       }
       result.putString(mandarin ? "zh-TW" : "english", source);

@@ -222,6 +222,35 @@ describe("handleTranslationLexiconMessage", () => {
     expect(replyDetail(reply, ANDROID_SCREEN.uiUri).errors).toEqual([expect.objectContaining({code: "save-failed"})])
   })
 
+  it("surfaces refresh failure without leaking the raw error after saving", async () => {
+    const store = {text: ""}
+    const native = makeNative(store)
+    const onLexiconChanged = jest.fn(() => Promise.reject(new Error("native /secret 丹增")))
+    const reply = jest.fn()
+
+    send({action: "set", requestId: "set-refresh-failed", text: "New => 新\n"}, {native, onLexiconChanged, reply})
+    await flushMicrotasks()
+
+    expect(store.text).toBe("New => 新\n")
+    expect(onLexiconChanged).toHaveBeenCalledTimes(1)
+    const script = reply.mock.calls[0][0] as string
+    expect(script).not.toContain("/secret")
+    expect(script).not.toContain("secret")
+    expect(script).not.toContain("丹增")
+    expect(script).not.toContain("native /secret")
+    const detail = replyDetail(reply, ANDROID_SCREEN.uiUri)
+    expect(detail).toMatchObject({
+      action: "set",
+      requestId: "set-refresh-failed",
+      supported: true,
+      ok: false,
+      text: "New => 新\n",
+    })
+    expect(detail.errors).toEqual([expect.objectContaining({code: "refresh-failed"})])
+    expect(JSON.stringify(detail)).not.toContain("secret")
+    expect(JSON.stringify(detail)).not.toContain("丹增")
+  })
+
   it("imports into a preview, then a save/status round-trip persists the normalized file", async () => {
     const store = {text: SEED}
     const native = makeNative(store)

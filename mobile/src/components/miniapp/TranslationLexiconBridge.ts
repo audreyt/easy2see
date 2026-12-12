@@ -136,7 +136,22 @@ export function handleTranslationLexiconMessage({
         try {
           await onLexiconChanged()
         } catch {
-          // The glossary is saved; a refresh failure must not report it lost.
+          emit({
+            action,
+            requestId,
+            supported: true,
+            ok: false,
+            text: parsed.normalizedText,
+            errors: [
+              {
+                line: 0,
+                code: "refresh-failed",
+                message:
+                  "The glossary was saved, but the active translation session could not refresh. Restart translation to apply changes.",
+              },
+            ],
+          })
+          return
         }
         emit({action, requestId, supported: true, ok: true, text: parsed.normalizedText})
         return

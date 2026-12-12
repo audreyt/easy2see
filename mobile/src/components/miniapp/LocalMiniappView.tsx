@@ -41,7 +41,7 @@ import {
   type TranslationLexiconFilePort,
   type TranslationLexiconModule,
 } from "./TranslationLexiconBridge"
-import {TRANSLATION_LEXICON_FILENAME} from "./translationLexicon"
+import {MAX_TRANSLATION_LEXICON_BYTES, TRANSLATION_LEXICON_FILENAME} from "./translationLexicon"
 import {useOldWebStorageReader} from "./OldWebStorageReader"
 
 /**
@@ -71,7 +71,13 @@ const translationLexiconFiles: TranslationLexiconFilePort = {
     })
     if (result.canceled || !result.assets?.length) return {canceled: true}
     const asset = result.assets[0]
-    const bytes = await new File(asset.uri).bytes()
+    if (typeof asset.size === "number" && asset.size > MAX_TRANSLATION_LEXICON_BYTES)
+      return {canceled: false, bytes: new Uint8Array(0), size: asset.size}
+    const file = new File(asset.uri)
+    const fileSize = typeof asset.size === "number" ? asset.size : file.size
+    if (typeof fileSize === "number" && fileSize > MAX_TRANSLATION_LEXICON_BYTES)
+      return {canceled: false, bytes: new Uint8Array(0), size: fileSize}
+    const bytes = await file.bytes()
     return {canceled: false, bytes, size: asset.size}
   },
   async writeShareFile(text: string) {
@@ -331,7 +337,7 @@ function LocalMiniappView({
         screen,
         native: keyModule,
         files: translationLexiconFiles,
-        onLexiconChanged: () => localMiniappRuntime.refreshLocalTranslation(),
+        onLexiconChanged: () => localMiniappRuntime.refreshTranslationLexicon(),
         reply: (script) => {
           if (screenRef.current === screen && webViewRef.current === webView) webView?.injectJavaScript(script)
         },

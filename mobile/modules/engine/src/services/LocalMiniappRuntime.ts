@@ -7314,6 +7314,15 @@ class LocalMiniappRuntime {
     return localTranslationCoordinator.onCredentialChange()
   }
 
+  /**
+   * The validated glossary was saved. Android `setTranslationLexicon` pushes
+   * it directly into the active native `SottoTranslator` and iOS reads the
+   * saved glossary per translation call, so no credential re-probe is needed.
+   */
+  public refreshTranslationLexicon(): Promise<void> {
+    return Promise.resolve()
+  }
+
   /** Outstanding action invocations, keyed by host-generated callId. */
   private actionCalls = new Map<
     string,

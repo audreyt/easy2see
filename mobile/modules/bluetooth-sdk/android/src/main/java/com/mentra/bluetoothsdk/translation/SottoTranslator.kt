@@ -72,7 +72,9 @@ internal class SottoTranslator(
   private var handle = 0L
   private val history = ArrayDeque<String>()
   private var lastPartial: Pair<String, String>? = null
-  private lateinit var lexicon: TaiwanLexicon
+  // Guarded by nativeLock: updateLexicon may race both translate() and an in-flight open().
+  private var lexicon: TaiwanLexicon = TaiwanLexicon.parse("")
+  private var lexiconOverride: TaiwanLexicon? = null
 
   /** Hold the slot until close so a quick restart cannot load two copies of the model. */
   suspend fun run(slot: Mutex) {
@@ -106,11 +108,13 @@ internal class SottoTranslator(
 
   private suspend fun open(): Boolean {
     val coroutine = currentCoroutineContext()
-    val verified = attempt("verify") {
-      if (multilingualTarget == null) lexicon = TaiwanLexicon.parse(readLexicon())
+    val verifiedPair = attempt("verify") {
+      val initial = if (multilingualTarget == null) TaiwanLexicon.parse(readLexicon()) else null
       bundledAsset?.let { model.installBundledModel(it) }
-      model.matchesSha256(expectedSha256) { coroutine.ensureActive() }
+      val verified = model.matchesSha256(expectedSha256) { coroutine.ensureActive() }
+      verified to initial
     } ?: return false
+    val (verified, initial) = verifiedPair
     if (!verified) {
       log("AndroidLocalTranslate: backend=sotto verify failed (sha256-mismatch)")
       return false
@@ -122,10 +126,22 @@ internal class SottoTranslator(
       log("AndroidLocalTranslate: backend=sotto open failed (zero-handle)")
       return false
     }
-    synchronized(nativeLock) { handle = opened }
+    synchronized(nativeLock) {
+      handle = opened
+      if (initial != null) lexicon = lexiconOverride ?: initial
+    }
     log("AndroidLocalTranslate: selected backend=${if (multilingualTarget == null) "sotto" else "lmt"}")
     log("AndroidLocalTranslate: verified model=${model.name}")
     return true
+  }
+
+  fun updateLexicon(newLexicon: TaiwanLexicon) {
+    synchronized(nativeLock) {
+      if (multilingualTarget != null) return
+      lexiconOverride = newLexicon
+      lexicon = newLexicon
+      lastPartial = null
+    }
   }
 
   suspend fun translate(text: String, isFinal: Boolean): String? {

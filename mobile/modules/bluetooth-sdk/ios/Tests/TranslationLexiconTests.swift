@@ -80,6 +80,23 @@ final class TranslationLexiconTests: XCTestCase {
         }
     }
 
+    func testRejectsCanonicalOutputOver64KiB() {
+        let rawAtLimit = "A=>" + String(repeating: "b", count: 65533)
+        XCTAssertEqual(Data(rawAtLimit.utf8).count, TranslationLexicon.maxUTF8Bytes)
+        XCTAssertThrowsError(try TranslationLexicon.parse(rawAtLimit)) { error in
+            XCTAssertEqual(error as? TranslationLexiconError, .tooLarge)
+        }
+    }
+
+    func testAcceptsCanonicalOutputAtExact64KiBBoundary() throws {
+        let canonicalAtLimit = "A=>" + String(repeating: "b", count: 65530)
+        let lexicon = try TranslationLexicon.parse(canonicalAtLimit)
+        let formatted = lexicon.formattedText()
+        XCTAssertEqual(Data(formatted.utf8).count, TranslationLexicon.maxUTF8Bytes)
+        let reparsed = try TranslationLexicon.parse(formatted)
+        XCTAssertEqual(reparsed, lexicon)
+    }
+
     func testBlankAndCommentOnlyParsesAsEmpty() throws {
         XCTAssertEqual(try TranslationLexicon.parse("").entries, [])
         XCTAssertEqual(try TranslationLexicon.parse("# only a comment\n\n  \n").entries, [])

@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -298,6 +299,130 @@ class SottoTranslationTest {
       assertThat(rig.native.prompts.last()).contains("Chinese: 早安\nEnglish:")
       assertThat(rig.events.last()["sourceLanguage"]).isEqualTo("zh-TW")
     }
+  }
+
+  @Test fun `BCP-47 wire tags keep the verbatim targetLanguage through the session pipeline`() {
+    writeModel()
+    val targets = mapOf(
+      "fr" to "French", "es" to "Spanish", "en" to "English", "bo" to "Tibetan",
+      "no" to "Norwegian Bokmål", "tl" to "Tagalog", "zh-CN" to "Chinese",
+    )
+    val rig = PipelineRig(files.root, FIXTURE_SHA256, targets)
+    rig.pipeline.use {
+      val sessionEvents = mutableListOf<Map<String, Any>>()
+      val sessionUnavailable = mutableListOf<String>()
+      val session = AndroidTranslationSession(GeminiApiKeyStore(), { error("Cloud client opened") },
+        sessionEvents::add, sessionUnavailable::add, { rig.pipeline },
+        sottoOnly = true, bundledTargets = targets.keys)
+      // wire tag -> spoken text -> fragment proving the right LMT/Sotto prompt was built.
+      val cases = listOf(
+        Triple("fr-FR", "Hello", "English: Hello\nFrench:"),
+        Triple("es-ES", "Hello", "English: Hello\nSpanish:"),
+        Triple("en-US", "早安", "Chinese: 早安\nEnglish:"),
+        Triple("bo-IN", "Hello", "English: Hello\nTibetan:"),
+        Triple("nb-NO", "Hello", "English: Hello\nNorwegian Bokmål:"),
+        Triple("fil-PH", "Hello", "English: Hello\nTagalog:"),
+        Triple("zh-Hant-TW", "Hello", "CUR:\nHello"),
+        Triple("zh-TW", "Hello", "CUR:\nHello"),
+        Triple("zh-CN", "Hello", "English: Hello\nChinese:"),
+      )
+      for ((wire, spoken, fragment) in cases) {
+        val pairs = listOf(mapOf("target" to wire))
+        assertThat(session.probe(pairs, "local", false)["available"])
+          .describedAs("probe available for $wire").isEqualTo(true)
+        val eventsBefore = sessionEvents.size
+        val promptsBefore = rig.native.prompts.size
+        session.setTranslation(true, pairs, "local")
+        rig.speech.partial(spoken)
+        rig.speech.final(spoken)
+        val newEvents = sessionEvents.drop(eventsBefore)
+        assertThat(newEvents).describedAs("events for $wire").isNotEmpty()
+        assertThat(newEvents.all { it["targetLanguage"] == wire })
+          .describedAs("every event targetLanguage is the verbatim wire tag for $wire").isTrue()
+        assertThat(newEvents.any { it["isFinal"] == false })
+          .describedAs("preview/partial emitted for $wire").isTrue()
+        assertThat(newEvents.any { it["isFinal"] == true })
+          .describedAs("final emitted for $wire").isTrue()
+        val newPrompts = rig.native.prompts.drop(promptsBefore)
+        assertThat(newPrompts.any { it.contains(fragment) })
+          .describedAs("prompt for $wire").isTrue()
+        val isSotto = wire == "zh-TW" || wire == "zh-Hant-TW"
+        assertThat(newPrompts.any { it.contains("Translate the following text") })
+          .describedAs("LMT prompt used only for multilingual $wire").isEqualTo(!isSotto)
+        assertThat(newPrompts.any { it.contains("CTX:\n") })
+          .describedAs("Sotto prompt used only for zh-TW $wire").isEqualTo(isSotto)
+      }
+      assertThat(sessionUnavailable).isEmpty()
+      session.setTranslation(false, emptyList(), null)
+    }
+  }
+
+  @Test fun `live glossary edits reach the active Sotto session without a restart`() {
+    writeModel()
+    val rig = PipelineRig(files.root, FIXTURE_SHA256)
+    rig.pipeline.use {
+      val sessionEvents = mutableListOf<Map<String, Any>>()
+      val sessionUnavailable = mutableListOf<String>()
+      val session = AndroidTranslationSession(GeminiApiKeyStore(), { error("Cloud client opened") },
+        sessionEvents::add, sessionUnavailable::add, { rig.pipeline },
+        sottoOnly = true, bundledTargets = setOf("zh-TW"))
+      session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+
+      // a. The bundled default lexicon substitutes the name on a streaming partial.
+      rig.speech.partial("Tenzin")
+      assertThat(sessionEvents.last()["text"]).isEqualTo("丹增")
+      assertThat(sessionEvents.last()["isFinal"]).isEqualTo(false)
+
+      // b. Same active session, no restart: both an identical partial (not dropped by
+      // partial deduplication) and an identical final must use the new term, proving
+      // cached partial state was invalidated.
+      session.updateLexicon(
+        TaiwanLexicon.save(files.root, "Tenzin => 丹增老師\nTenzin Yangtso => 丹增央措\n"))
+      rig.speech.partial("Tenzin")
+      assertThat(sessionEvents.last()["text"]).isEqualTo("丹增老師")
+      assertThat(sessionEvents.last()["isFinal"]).isEqualTo(false)
+      rig.speech.final("Tenzin")
+      assertThat(sessionEvents.last()["text"]).isEqualTo("丹增老師")
+      assertThat(sessionEvents.last()["isFinal"]).isEqualTo(true)
+
+      // c. A streaming partial corrected to the longer name resolves to the longer term.
+      rig.speech.partial("Tenzin")
+      assertThat(sessionEvents.last()["text"]).isEqualTo("丹增老師")
+      rig.speech.final("Tenzin Yangtso")
+      assertThat(sessionEvents.last()["text"]).isEqualTo("丹增央措")
+      assertThat(sessionEvents.last()["isFinal"]).isEqualTo(true)
+
+      // d. A malformed edit is rejected by save() before it can touch the active session.
+      val malformed = runCatching { TaiwanLexicon.save(files.root, "bad line without arrow") }
+        .exceptionOrNull()
+      assertThat(malformed).isInstanceOf(IllegalArgumentException::class.java)
+      rig.speech.final("Tenzin")
+      assertThat(sessionEvents.last()["text"]).isEqualTo("丹增老師")
+
+      // e. Clearing the glossary on the same session stops substitution immediately:
+      // the model prompt is built again instead of returning the protected term.
+      session.updateLexicon(TaiwanLexicon.save(files.root, ""))
+      rig.speech.partial("Tenzin")
+      assertThat(sessionEvents.last()["text"]).isEqualTo("Sotto output")
+      assertThat(sessionEvents.last()["isFinal"]).isEqualTo(false)
+      assertThat(rig.native.prompts.last()).contains("CUR:\nTenzin")
+
+      session.setTranslation(false, emptyList(), null)
+    }
+  }
+
+  @Test fun `canonical glossary bytes over the 64 KiB limit are rejected even when raw input fits`() {
+    // Raw "A=>" + 65533 b's is exactly 65536 bytes; canonical "A => ...\n" is 65539.
+    val oversized = "A=>" + "b".repeat(65533)
+    assertThat(oversized.toByteArray(Charsets.UTF_8).size).isEqualTo(TaiwanLexicon.MAX_BYTES)
+    assertThatThrownBy { TaiwanLexicon.parse(oversized) }
+      .isInstanceOf(IllegalArgumentException::class.java)
+
+    val exact = TaiwanLexicon.parse("A=>" + "b".repeat(65530))
+    assertThat(exact.canonicalText().toByteArray(Charsets.UTF_8).size)
+      .isEqualTo(TaiwanLexicon.MAX_BYTES)
+    assertThat(exact.canonicalText()).startsWith("A => ")
+    assertThat(TaiwanLexicon.parse("").canonicalText()).isEqualTo("")
   }
 
   @Test fun `missing multilingual pack does not disable Sotto or advertise a network fallback`() {

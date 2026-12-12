@@ -5,25 +5,36 @@ import java.io.File
 import java.util.Locale
 
 /** Protect names in the translation only. Match each complete ASR revision from scratch. */
-internal class TaiwanLexicon private constructor(private val terms: Map<String, String>) {
+internal class TaiwanLexicon private constructor(
+  private val terms: Map<String, String>,
+  private val canonicalEntries: List<Pair<String, String>> = emptyList(),
+) {
   companion object {
+    const val MAX_BYTES = 65536
     private const val FILE = "translation-lexicon.txt"
     private val spaces = Regex("\\s+")
     private val marker = Regex("\\[NAME_(\\d+)]")
 
     fun parse(text: String): TaiwanLexicon {
-      require(text.toByteArray().size <= 65536) { "Glossary exceeds 64 KiB" }
+      require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Glossary exceeds 64 KiB" }
       val entries = mutableMapOf<String, String>()
+      val canonical = mutableListOf<Pair<String, String>>()
       text.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, raw ->
         val line = raw.trim()
         require('\u0000' !in line) { "Line ${index + 1}: invalid character" }
         if (line.isEmpty() || line.startsWith('#')) return@forEachIndexed
         val parts = line.split("=>", limit = 3).map(String::trim)
         require(parts.size == 2 && parts.none(String::isEmpty)) { "Line ${index + 1}: expected source => translation" }
-        val key = spaces.replace(parts[0], " ").lowercase(Locale.ROOT)
+        val source = spaces.replace(parts[0], " ")
+        val key = source.lowercase(Locale.ROOT)
         require(entries.put(key, parts[1]) == null) { "Line ${index + 1}: duplicate source" }
+        canonical.add(source to parts[1])
       }
-      return TaiwanLexicon(entries)
+      val lexicon = TaiwanLexicon(entries, canonical)
+      require(lexicon.canonicalText().toByteArray(Charsets.UTF_8).size <= MAX_BYTES) {
+        "Glossary exceeds 64 KiB"
+      }
+      return lexicon
     }
 
     fun read(dir: File): String {
@@ -31,8 +42,8 @@ internal class TaiwanLexicon private constructor(private val terms: Map<String, 
       return if (file.exists()) file.readText() else BuildConfig.DEFAULT_TRANSLATION_LEXICON
     }
 
-    fun save(dir: File, text: String) {
-      parse(text)
+    fun save(dir: File, text: String): TaiwanLexicon {
+      val lexicon = parse(text)
       val staged = File.createTempFile("lexicon-", ".tmp", dir)
       try {
         staged.writeText(text)
@@ -40,8 +51,12 @@ internal class TaiwanLexicon private constructor(private val terms: Map<String, 
       } finally {
         staged.delete()
       }
+      return lexicon
     }
   }
+
+  fun canonicalText(): String =
+    canonicalEntries.joinToString("") { "${it.first} => ${it.second}\n" }
 
   private val pattern = if (terms.isEmpty()) null else terms.keys.sortedByDescending { it.length }
     .joinToString("|") { name -> name.split(' ').joinToString("\\s+") { Regex.escape(it) } }

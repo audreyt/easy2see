@@ -41,18 +41,26 @@ class AndroidTranslationSessionTest {
     offline.close()
   }
 
-  @Test fun `regional tags from the host resolve to the picker model before probing or starting`() {
-    val local = FakeLocalPipeline(setOf("fr", "bo", "zh-CN"))
+  @Test fun `regional BCP-47 wire tags probe available and reach the local pipeline verbatim`() {
+    // extraTargets/bundledTargets hold normalized picker keys (nb-NO -> no, fil-PH -> tl,
+    // iw-IL -> he, in-ID -> id); the tag handed to the pipeline must stay exactly as sent.
+    val pickerKeys = setOf("fr", "es", "en", "bo", "no", "tl", "he", "id", "zh-CN")
+    val local = FakeLocalPipeline(pickerKeys)
     val offline = AndroidTranslationSession(store, { error("Cloud client opened") }, events::add,
-      unavailable::add, { local }, sottoOnly = true, bundledTargets = setOf("fr", "bo", "en", "zh-CN"))
-    for ((wire, code) in listOf("fr-FR" to "fr", "bo-IN" to "bo", "en-US" to "en",
-      "zh-Hant-TW" to "zh-TW", "zh-CN" to "zh-CN")) {
+      unavailable::add, { local }, sottoOnly = true, bundledTargets = pickerKeys)
+    val wires = listOf("fr-FR", "es-ES", "en-US", "bo-IN", "nb-NO", "fil-PH", "iw-IL", "in-ID",
+      "zh-Hant-TW", "zh-TW", "zh-CN")
+    for (wire in wires) {
       val pairs = listOf(mapOf("target" to wire))
-      assertThat(offline.probe(pairs, "local", false)["available"]).isEqualTo(true)
+      assertThat(offline.probe(pairs, "local", false)["available"])
+        .describedAs("probe available for $wire").isEqualTo(true)
       offline.setTranslation(true, pairs, "local")
-      assertThat(local.starts.last()).isEqualTo(code to false)
+      assertThat(local.starts.last()).describedAs("start tag for $wire").isEqualTo(wire to false)
     }
+    assertThat(local.starts.map { it.first }).containsExactly(*wires.toTypedArray())
     assertThat(unavailable).isEmpty()
+    offline.updateLexicon(TaiwanLexicon.parse("Tenzin => 丹增"))
+    assertThat(local.lexicons.single().canonicalText()).isEqualTo("Tenzin => 丹增\n")
     offline.close()
   }
 
@@ -327,11 +335,15 @@ class AndroidTranslationSessionTest {
     override var onUnavailable: ((String) -> Unit)? = null
     var modelAvailable = true
     val starts = mutableListOf<Pair<String, Boolean>>()
+    val lexicons = mutableListOf<TaiwanLexicon>()
     val audio = mutableListOf<ByteArray>()
     var stops = 0
     var closed = false
     override fun probe(targetWireTag: String): GeminiTranslationConfig.ProbeDecision? {
-      if (targetWireTag !in extraTargets && LocalTranslationDirection.forTarget(targetWireTag) == null) return null
+      // Mirror the real pipeline: normalized picker keys gate availability, while the
+      // verbatim wire tag is what start() records above.
+      if (targetWireTag !in extraTargets && normalizeOfflineTarget(targetWireTag) !in extraTargets &&
+          LocalTranslationDirection.forTarget(targetWireTag) == null) return null
       return if (modelAvailable) GeminiTranslationConfig.ProbeDecision(true, "android-local")
       else GeminiTranslationConfig.ProbeDecision(false, "local-stt-model-missing")
     }
@@ -340,6 +352,7 @@ class AndroidTranslationSessionTest {
       starts.add(targetWireTag to secondaryFallback)
       return true
     }
+    override fun updateLexicon(lexicon: TaiwanLexicon) { lexicons.add(lexicon) }
     override fun acceptAudio(pcm: ByteArray) { audio.add(pcm.copyOf()) }
     override fun shutdown() { stops++ }
     override fun close() { closed = true }

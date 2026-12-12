@@ -41,6 +41,32 @@ describe("host parseTranslationLexicon", () => {
     expect(result.normalizedText).toBeNull()
   })
 
+  it("rejects a raw 64 KiB glossary whose canonical form exceeds 64 KiB", () => {
+    const raw = "A=>" + "b".repeat(65533)
+    expect(utf8ByteLength(raw)).toBe(65536)
+    const result = parseTranslationLexicon(raw)
+    expect(result.normalizedText).toBeNull()
+    expect(result.entries).toEqual([])
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        line: 0,
+        code: "too-large",
+        message: "The glossary is larger than 64 KiB. Remove some lines and try again.",
+      }),
+    ])
+  })
+
+  it("accepts a glossary whose canonical form is exactly 64 KiB and reparses cleanly", () => {
+    const raw = "A=>" + "b".repeat(65530)
+    const result = parseTranslationLexicon(raw)
+    expect(result.errors).toEqual([])
+    expect(result.normalizedText).not.toBeNull()
+    expect(utf8ByteLength(result.normalizedText as string)).toBe(65536)
+    const reparsed = parseTranslationLexicon(result.normalizedText as string)
+    expect(reparsed.errors).toEqual([])
+    expect(reparsed.normalizedText).toBe(result.normalizedText)
+  })
+
   it("accepts exactly 64 KiB of UTF-8 and rejects one byte more", () => {
     const tail = "\nTenzin => 丹增\n"
     const pad = MAX_TRANSLATION_LEXICON_BYTES - utf8ByteLength(tail)

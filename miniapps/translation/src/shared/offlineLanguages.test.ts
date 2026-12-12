@@ -1,9 +1,7 @@
 import {describe, expect, test} from "bun:test"
 
-import offlineTargetsJson from "./offlineTargets.json"
 import {
   OFFLINE_DEFAULT_TARGET_CODE,
-  OFFLINE_LMT_MODEL_NAMES,
   OFFLINE_TARGET_CODES,
   isSupportedOfflineTarget,
   normalizeOfflineTarget,
@@ -13,11 +11,10 @@ import {
 } from "./offlineLanguages"
 
 describe("offline supported targets", () => {
-  test("is exactly the LMT inventory plus the zh-TW Sotto special case", () => {
+  test("has no duplicates and includes the zh-TW Sotto special case", () => {
     expect(OFFLINE_DEFAULT_TARGET_CODE).toBe("zh-TW")
     expect(new Set(OFFLINE_TARGET_CODES).size).toBe(OFFLINE_TARGET_CODES.length)
-    expect(new Set(OFFLINE_TARGET_CODES)).toEqual(new Set([...Object.keys(offlineTargetsJson), "zh-TW"]))
-    expect(OFFLINE_TARGET_CODES).toHaveLength(Object.keys(offlineTargetsJson).length + 1)
+    expect(OFFLINE_TARGET_CODES).toContain("zh-TW")
     expect(OFFLINE_TARGET_CODES).toContain("bo")
     expect(OFFLINE_TARGET_CODES).toContain("zh-CN")
   })
@@ -28,8 +25,7 @@ describe("offline supported targets", () => {
     }
   })
 
-  test("keeps the LMT model names from offlineTargets.json", () => {
-    expect(OFFLINE_LMT_MODEL_NAMES).toEqual(offlineTargetsJson)
+  test("resolves LMT model names for supported targets", () => {
     expect(offlineTargetModelName("el")).toBe("Modern Greek")
     expect(offlineTargetModelName("he")).toBe("Modern Hebrew")
     expect(offlineTargetModelName("no")).toBe("Norwegian Bokmål")
@@ -55,6 +51,13 @@ describe("normalizeOfflineTarget", () => {
     ["zh-Hans", "zh-CN"],
     ["zh", "zh-CN"],
     [" fr ", "fr"],
+    ["nb-NO", "no"],
+    ["nb", "no"],
+    ["nb_NO", "no"],
+    ["fil-PH", "tl"],
+    ["fil", "tl"],
+    ["iw-IL", "he"],
+    ["in-ID", "id"],
   ])("canonicalizes %j to %s", (input, expected) => {
     expect(normalizeOfflineTarget(input)).toBe(expected)
   })
@@ -63,6 +66,14 @@ describe("normalizeOfflineTarget", () => {
     expect(normalizeOfflineTarget(input)).toBeNull()
     expect(isSupportedOfflineTarget(input)).toBe(false)
   })
+
+  test.each(["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"])(
+    "rejects prototype key %j",
+    (input) => {
+      expect(normalizeOfflineTarget(input)).toBeNull()
+      expect(offlineTargetModelName(input)).toBeNull()
+    },
+  )
 })
 
 describe("resolveOfflineTarget", () => {

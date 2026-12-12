@@ -138,7 +138,12 @@ export function useTranslationLexicon() {
         const result = await request("set", {text}, STATUS_TIMEOUT_MS)
         if (result.supported) setSupported(true)
         setLoaded(true)
-        if (result.ok) setSavedText(result.text)
+        if (
+          result.ok ||
+          (result.errors.some((e) => e.code === "refresh-failed") && typeof result.text === "string")
+        ) {
+          setSavedText(result.text)
+        }
         return result
       } finally {
         setSaving(false)

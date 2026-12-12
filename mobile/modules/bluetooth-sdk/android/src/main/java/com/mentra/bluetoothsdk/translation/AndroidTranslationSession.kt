@@ -71,20 +71,10 @@ internal class AndroidTranslationSession(
     }
   }
 
-  private fun firstTarget(pairs: List<Map<String, String>>): String? {
-    val wire = pairs.firstNotNullOfOrNull { it["target"]?.trim()?.takeIf(String::isNotEmpty) } ?: return null
-    if (!sottoOnly) return wire
-    // The host expands picker codes to BCP-47 (e.g. fr-FR, bo-IN, en-US).
-    val tag = wire.replace('_', '-').lowercase()
-    return when (val code = tag.substringBefore('-')) {
-      "zh" -> if (LocalTranslationDirection.forTarget(tag) == LocalTranslationDirection.EN_TO_ZH_TW) "zh-TW" else "zh-CN"
-      "nb" -> "no"
-      "fil" -> "tl"
-      "iw" -> "he"
-      "in" -> "id"
-      else -> code
-    }
-  }
+  // Always the ORIGINAL trimmed wire tag verbatim (e.g. fr-FR, zh-Hant-TW): it is what
+  // local events must emit as targetLanguage. normalizeOfflineTarget is only a lookup key.
+  private fun firstTarget(pairs: List<Map<String, String>>): String? =
+    pairs.firstNotNullOfOrNull { it["target"]?.trim()?.takeIf(String::isNotEmpty) }
 
   fun probe(pairs: List<Map<String, String>>, engine: String?, online: Boolean): Map<String, Any> {
     val verdict = verdict(pairs, TranslationEngineMode.fromWireValue(engine), online)
@@ -97,9 +87,12 @@ internal class AndroidTranslationSession(
     online: Boolean,
   ): GeminiTranslationConfig.ProbeDecision {
     val target = firstTarget(pairs)
-    if (sottoOnly && (engine != TranslationEngineMode.LOCAL || target == null ||
-        (target != "zh-TW" && target !in bundledTargets))) {
-      return GeminiTranslationConfig.ProbeDecision(false, "android-local-translation-unavailable")
+    if (sottoOnly) {
+      val key = target?.let(::normalizeOfflineTarget)
+      if (engine != TranslationEngineMode.LOCAL || key == null ||
+          (key != "zh-TW" && key !in bundledTargets)) {
+        return GeminiTranslationConfig.ProbeDecision(false, "android-local-translation-unavailable")
+      }
     }
     if (engine == TranslationEngineMode.LOCAL) {
       if (target != null) {
@@ -234,6 +227,10 @@ internal class AndroidTranslationSession(
       localPipeline?.onUnavailable = null
       localPipeline?.shutdown()
     }
+  }
+
+  fun updateLexicon(lexicon: TaiwanLexicon) {
+    synchronized(localLock) { localPipeline }?.updateLexicon(lexicon)
   }
 
   fun setKey(raw: String): Map<String, Any> {

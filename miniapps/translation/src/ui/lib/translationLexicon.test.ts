@@ -69,6 +69,21 @@ describe("parseTranslationLexicon", () => {
     expect(parseTranslationLexicon(exact + " ").errors.map((e) => e.code)).toEqual(["too-large"])
   })
 
+  test("rejects when the canonical text exceeds 64 KiB even if the raw text fits", () => {
+    const result = parseTranslationLexicon("A=>" + "b".repeat(65533))
+    expect(result.errors.map((e) => e.code)).toEqual(["too-large"])
+    expect(result.normalizedText).toBeNull()
+  })
+
+  test("accepts a canonical text of exactly 64 KiB and reparses it cleanly", () => {
+    const result = parseTranslationLexicon("A=>" + "b".repeat(65530))
+    expect(result.errors).toEqual([])
+    expect(result.normalizedText).not.toBeNull()
+    expect(utf8ByteLength(result.normalizedText as string)).toBe(65536)
+    const reparsed = parseTranslationLexicon(result.normalizedText as string)
+    expect(reparsed.errors).toEqual([])
+  })
+
   test("normalized text round-trips through the parser", () => {
     const once = parseTranslationLexicon("# c\nBeta => 乙\nAlpha => 甲\n")
     expect(once.normalizedText).not.toBeNull()

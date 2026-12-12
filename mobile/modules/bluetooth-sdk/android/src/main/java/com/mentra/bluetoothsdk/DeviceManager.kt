@@ -51,6 +51,7 @@ import com.mentra.bluetoothsdk.translation.GeminiLiveTranslateClient
 import com.mentra.bluetoothsdk.translation.GeminiNetworkReachability
 import com.mentra.bluetoothsdk.translation.GeminiSessionClient
 import com.mentra.bluetoothsdk.translation.GeminiSpokenOutput
+import com.mentra.bluetoothsdk.translation.TaiwanLexicon
 import com.mentra.bluetoothsdk.translation.isEasy2SeeOfflineApp
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -147,6 +148,11 @@ class DeviceManager internal constructor(initializeHardware: Boolean) {
     @Synchronized
     fun probeLocalTranslation(pairs: List<Map<String, String>>, engine: String?): Map<String, Any> =
         translationSession.value.probe(pairs, engine, translationNetwork.value.also { it.start() }.isOnline)
+
+    @Synchronized
+    internal fun updateTranslationLexicon(lexicon: TaiwanLexicon) {
+        if (translationSession.isInitialized()) translationSession.value.updateLexicon(lexicon)
+    }
 
     // Track last known permissions
     private var lastHadBluetoothPermission = false

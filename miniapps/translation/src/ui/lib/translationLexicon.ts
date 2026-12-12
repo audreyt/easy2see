@@ -124,11 +124,19 @@ export function parseTranslationLexicon(text: string): TranslationLexiconParseRe
     entries.push({source, translation, line})
   })
 
-  return {
-    entries,
-    errors,
-    normalizedText: errors.length === 0 ? formatTranslationLexicon(entries) : null,
+  if (errors.length !== 0) {
+    return {entries, errors, normalizedText: null}
   }
+  const normalizedText = formatTranslationLexicon(entries)
+  if (utf8ByteLength(normalizedText) > MAX_TRANSLATION_LEXICON_BYTES) {
+    errors.push({
+      line: 0,
+      code: "too-large",
+      message: "The glossary is larger than 64 KiB. Remove some lines and try again.",
+    })
+    return {entries: [], errors, normalizedText: null}
+  }
+  return {entries, errors, normalizedText}
 }
 
 export function formatTranslationLexicon(entries: readonly TranslationLexiconEntry[]): string {
@@ -149,10 +157,7 @@ function escapeRegExp(value: string): string {
 export function applyTranslationLexicon(text: string, entries: readonly TranslationLexiconEntry[]): string {
   if (entries.length === 0 || !text) return text
   const byKey = new Map<string, string>()
-  const sorted = [...entries].sort(
-    (a, b) => normalizeLexiconSource(b.source).length - normalizeLexiconSource(a.source).length,
-  )
-  for (const entry of sorted) {
+  for (const entry of entries) {
     const source = normalizeLexiconSource(entry.source)
     if (source) byKey.set(lexiconSourceKey(source), entry.translation)
   }
