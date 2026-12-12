@@ -6,7 +6,7 @@ import {TARGET_LANGUAGES, findLanguage, getFlagEmoji, getLanguageName} from "../
 
 const QUICK_PICK_TARGETS = [
   {code: "bo", flag: "🏔️", label: "བོད་ཡིག Tibetan"},
-  {code: "zh-TW", flag: "🇹🇼", label: "繁體中文"},
+  {code: "zh-TW", flag: "🇹🇼", label: "臺灣華文"},
   {code: "en-US", flag: "🇺🇸", label: "English"},
 ] as const
 

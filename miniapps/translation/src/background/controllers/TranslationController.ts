@@ -40,6 +40,7 @@ import type {
   DisplayPreview,
 } from "../../shared/types"
 import {chineseScript} from "../../shared/languages"
+import {sottoOnly} from "../../shared/release"
 
 /** Primary language subtag, lowercased ("fr-FR" -> "fr", "FR" -> "fr"). */
 function primarySubtag(code: string | undefined): string {
@@ -184,13 +185,13 @@ interface InternalTranslationEntry {
 
 // ── Settings defaults (mirror SettingsManager) ─────────────────────────────
 const DEFAULT_SETTINGS: TranslationSettings = {
-  targetLanguage: "en",
+  targetLanguage: sottoOnly ? "zh-TW" : "en",
   translationEngine: "local",
   displayLines: 3,
   displayWidth: 1, // 0=Narrow, 1=Medium, 2=Wide
   wordBreaking: false,
   showOriginalText: true,
-  glassesDisplayMode: "translation",
+  glassesDisplayMode: sottoOnly ? "both" : "translation",
   saveRecording: false,
 }
 
@@ -473,8 +474,8 @@ export class TranslationController {
         this.session.storage.get(STORAGE_KEYS.recordingSeq),
       ])
 
-      this.settings.targetLanguage = targetLanguage || DEFAULT_SETTINGS.targetLanguage
-      this.settings.translationEngine = isValidTranslationEngine(engineRaw)
+      this.settings.targetLanguage = sottoOnly ? "zh-TW" : targetLanguage || DEFAULT_SETTINGS.targetLanguage
+      this.settings.translationEngine = !sottoOnly && isValidTranslationEngine(engineRaw)
         ? engineRaw
         : DEFAULT_SETTINGS.translationEngine
       // Guardrail: never boot into a bo -> bo loop.
@@ -513,6 +514,7 @@ export class TranslationController {
   }
 
   private async setTargetLanguage(targetLanguage: string): Promise<void> {
+    if (sottoOnly && targetLanguage !== "zh-TW") return
     let engineChanged = false
     // Guardrail: selecting Tibetan target while Tibetan-input mode is active
     // switches engine back to auto (Gemini Live) so you never get bo -> bo.
@@ -537,6 +539,7 @@ export class TranslationController {
   }
 
   private async setTranslationEngine(engine: TranslationEngine): Promise<void> {
+    if (sottoOnly && engine !== "local") return
     if (!isValidTranslationEngine(engine)) return
     let targetChanged = false
     // Guardrail: enabling Tibetan-input mode while target is Tibetan switches
@@ -834,7 +837,7 @@ export class TranslationController {
    */
   private handleUnavailable(reason: string): void {
     console.log(`LocalTranslation: unavailable (${reason}) engine=${this.settings.translationEngine}`)
-    if (reason === ANDROID_LOCAL_UNAVAILABLE && this.settings.translationEngine === "local") {
+    if (!sottoOnly && reason === ANDROID_LOCAL_UNAVAILABLE && this.settings.translationEngine === "local") {
       // On-device translation does not exist on Android: use Gemini Live, which
       // either runs or reports its own reason (no key) for the banner.
       void this.setTranslationEngine("auto")

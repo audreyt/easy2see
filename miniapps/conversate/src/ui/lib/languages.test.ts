@@ -18,8 +18,8 @@ describe("language lookup", () => {
     expect(codes).toContain("zh-CN")
     expect(codes).not.toContain("zh") // bare zh is ambiguous — the registry canonicalizes it to zh-CN
     const traditional = TARGET_LANGUAGES.find((l) => l.code === "zh-TW")
-    expect(traditional?.nativeName).toBe("繁體中文")
-    expect(getLanguageName("zh-TW")).toBe("Chinese (Traditional)")
+    expect(traditional?.nativeName).toBe("臺灣華文")
+    expect(getLanguageName("zh-TW")).toBe("Mandarin (Taiwan)")
     expect(getFlagEmoji("zh-TW")).toBe("🇹🇼")
     expect(getLanguageName("zh-CN")).toBe("Chinese (Simplified)")
     expect(getFlagEmoji("zh-CN")).toBe("🇨🇳")
@@ -30,7 +30,7 @@ describe("language lookup", () => {
     // the Simplified entry.
     expect(getLanguageName("zh-HK")).toBe("Chinese (Traditional)")
     expect(getLanguageName("zh-Hant")).toBe("Chinese (Traditional)")
-    expect(getLanguageName("zh-Hant-TW")).toBe("Chinese (Traditional)")
+    expect(getLanguageName("zh-Hant-TW")).toBe("Mandarin (Taiwan)")
     expect(getLanguageName("zh-Hans")).toBe("Chinese (Simplified)")
     // Bare "zh" canonicalizes to zh-CN in the platform registry.
     expect(getLanguageName("zh")).toBe("Chinese (Simplified)")

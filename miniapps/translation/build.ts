@@ -22,7 +22,9 @@ const distDir = "./dist"
 
 await rm(distDir, {recursive: true, force: true})
 
-const define: Record<string, string> = {}
+const define: Record<string, string> = {
+  __EASY2SEE_SOTTO_ONLY__: JSON.stringify(process.env.EASY2SEE_SOTTO_ONLY === "1"),
+}
 for (const [k, v] of Object.entries(process.env)) {
   if (k.startsWith("MENTRA_PUBLIC_") && typeof v === "string") {
     define[`process.env.${k}`] = JSON.stringify(v)

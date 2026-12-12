@@ -2,8 +2,11 @@ import {getMentraOSGlobals} from "@mentra/miniapp"
 import {useState, useEffect} from "react"
 
 import {GeminiApiKeyStatus} from "../hooks/useGeminiKeyStatus"
+import {sottoOnly} from "../../shared/release"
+import {GeminiSpokenOutputStatus} from "../hooks/useGeminiSpokenOutput"
 import {RecordingNotice, TranslationEngine, TranslationSettings} from "../hooks/useSettings"
 import {DisplayPreview} from "../hooks/useTranslations"
+import {getSpokenOutputPresentation} from "../lib/spokenOutput"
 
 interface SettingsProps {
   settings: TranslationSettings | null
@@ -13,6 +16,9 @@ interface SettingsProps {
   geminiKeySaving?: boolean
   onSaveGeminiKey?: (key: string) => void
   onClearGeminiKey?: () => void
+  geminiSpokenOutput?: GeminiSpokenOutputStatus | null
+  geminiSpokenOutputSaving?: boolean
+  onSetGeminiSpokenOutput?: (enabled: boolean) => void
   accentColor?: string
   accentForeground?: string
   onUpdateTranslationEngine: (engine: TranslationEngine) => Promise<boolean>
@@ -32,6 +38,9 @@ export function Settings({
   geminiKeySaving = false,
   onSaveGeminiKey,
   onClearGeminiKey,
+  geminiSpokenOutput = null,
+  geminiSpokenOutputSaving = false,
+  onSetGeminiSpokenOutput,
   accentColor = "#2089F3",
   accentForeground = "#FFFFFF",
   onUpdateTranslationEngine,
@@ -95,6 +104,14 @@ export function Settings({
     geminiKeyStatus?.source === "keychain"
         ? {label: "Active (Saved)", tone: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"}
         : {label: "Not configured", tone: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"}
+  const spokenOutput = getSpokenOutputPresentation({
+    status: geminiSpokenOutput,
+    translationEngine,
+    geminiKeyConfigured: geminiKeyStatus ? geminiKeyStatus.configured : null,
+  })
+  const spokenOutputBadge = spokenOutput.enabled
+    ? {label: "On", tone: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"}
+    : {label: "Off (Default)", tone: "bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-zinc-300"}
 
   const handleDisplayLinesChange = async (lines: number) => {
     setDisplayLines(lines) // Optimistic update
@@ -185,6 +202,7 @@ export function Settings({
       </div>
 
       {/* Translation Engine */}
+      {!sottoOnly && (
       <div className="space-y-4">
         <h2 className="text-base font-semibold text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
           Translation Engine
@@ -216,12 +234,12 @@ export function Settings({
           <p className="text-xs text-gray-600 dark:text-zinc-400 font-['Red_Hat_Display'] leading-relaxed">
             {translationEngine === "auto"
               ? isAndroid
-                ? "Audio is sent to Gemini cloud processing, with on-device fallback for English ↔ Traditional Chinese."
+                ? "Audio is sent to Gemini cloud processing, with on-device fallback for English ↔ Mandarin (Taiwan)."
                 : "Audio is sent to Gemini cloud processing, with Apple on-device fallback for supported languages."
               : translationEngine === "tibetan_in"
                 ? "Audio is sent to Gemini cloud processing for spoken Tibetan (བོད་སྐད) translation."
                 : isAndroid
-                  ? "Runs on this device for English ↔ Traditional Chinese. Other languages and Tibetan require Gemini Live."
+                  ? "Runs on this device for English ↔ Mandarin (Taiwan). Other languages and Tibetan require Gemini Live."
                   : "Apple speech and translation run on this device. Language models may need downloading."}
           </p>
 
@@ -280,8 +298,63 @@ export function Settings({
               Stored privately in this device&apos;s {keyStoreName}. Required for Gemini Live and Tibetan translation.
             </p>
           </div>
+
+          {spokenOutput.visible && (
+            <>
+              <div className="h-px bg-gray-100 dark:bg-zinc-800 w-full" />
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-gray-900 dark:text-zinc-50 font-['Red_Hat_Display']">
+                    Spoken Gemini 4 Live Translate
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold font-['Red_Hat_Display'] ${spokenOutputBadge.tone}`}>
+                    {spokenOutputBadge.label}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-zinc-800 rounded-xl">
+                  <div className="flex-1 pr-4">
+                    <p className="text-sm text-gray-700 dark:text-zinc-200 font-['Red_Hat_Display']">
+                      {spokenOutput.enabled
+                        ? "Plays spoken Gemini 4 Live Translate audio through MemoMind glasses using Gemini cloud and your API key."
+                        : "Off by default. Turn on to hear spoken Gemini 4 Live Translate audio through MemoMind glasses (uses Gemini cloud with your API key)."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={geminiSpokenOutputSaving}
+                    onClick={() => onSetGeminiSpokenOutput?.(!spokenOutput.enabled)}
+                    className={`relative inline-flex h-7 w-12 flex-shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                      spokenOutput.enabled ? "" : "bg-gray-300 dark:bg-zinc-600"
+                    }`}
+                    style={spokenOutput.enabled ? {backgroundColor: accentColor} : {}}
+                    role="switch"
+                    aria-checked={spokenOutput.enabled}
+                    aria-label="Spoken Gemini 4 Live Translate">
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                        spokenOutput.enabled ? "translate-x-6" : "translate-x-1"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-gray-500 dark:text-zinc-400 font-['Red_Hat_Display'] leading-snug">
+                  {spokenOutput.noticeKind === "on-device"
+                    ? "On-Device mode is selected: translation stays offline and text-only. Switch to Gemini Live (Cloud) above to use spoken audio."
+                    : spokenOutput.noticeKind === "missing-key"
+                      ? "Add your Gemini API key above to use spoken Gemini cloud translation."
+                      : "Uses Gemini cloud audio only while a cloud engine is active. On-Device mode stays offline and text-only."}
+                </p>
+              </div>
+            </>
+          )}
         </div>
       </div>
+
+      )}
 
       {/* Glasses Display Settings */}
       <div className="space-y-4">

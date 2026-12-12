@@ -35,7 +35,6 @@ export const TARGET_LANGUAGES: Language[] = [
   {code: "bg", name: "Bulgarian", nativeName: "Български", flag: "🇧🇬"},
   {code: "ca", name: "Catalan", nativeName: "Català", flag: "🇪🇸"},
   {code: "zh-CN", name: "Chinese (Simplified)", nativeName: "简体中文", flag: "🇨🇳"},
-  {code: "zh-TW", name: "Chinese (Traditional)", nativeName: "繁體中文", flag: "🇹🇼"},
   {code: "hr", name: "Croatian", nativeName: "Hrvatski", flag: "🇭🇷"},
   {code: "cs", name: "Czech", nativeName: "Čeština", flag: "🇨🇿"},
   {code: "da", name: "Danish", nativeName: "Dansk", flag: "🇩🇰"},
@@ -58,6 +57,7 @@ export const TARGET_LANGUAGES: Language[] = [
   {code: "mk", name: "Macedonian", nativeName: "Македонски", flag: "🇲🇰"},
   {code: "ms", name: "Malay", nativeName: "Bahasa Melayu", flag: "🇲🇾"},
   {code: "ml", name: "Malayalam", nativeName: "മലയാളം", flag: "🇮🇳"},
+  {code: "zh-TW", name: "Mandarin (Taiwan)", nativeName: "臺灣華文", flag: "🇹🇼"},
   {code: "mr", name: "Marathi", nativeName: "मराठी", flag: "🇮🇳"},
   {code: "no", name: "Norwegian", nativeName: "Norsk", flag: "🇳🇴"},
   {code: "fa", name: "Persian", nativeName: "فارسی", flag: "🇮🇷"},
@@ -103,6 +103,7 @@ export function findLanguage(code: string): Language | undefined {
 }
 
 export function getLanguageName(code: string): string {
+  if (/^zh-(?:hant-)?(?:hk|mo)$|^zh-hant$/i.test(code)) return "Chinese (Traditional)"
   return findLanguage(code)?.name || code
 }
 

@@ -1,9 +1,9 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "com.mentra.translation",
-  "version": "1.0.31",
+  "version": "1.0.32",
   "name": "Translation",
-  "description": "Real-time translation on your glasses. Translation detects the language being spoken and shows it in yours on your glasses' display, with or without the original words. Needs an internet connection.",
+  "description": "Read translated speech on your phone or glasses, with or without the original words. On-device translation works offline.",
   "type": "standard",
   "port": 3110,
   "entry": {
@@ -32,13 +32,13 @@
   "actions": [
     {
       "id": "start_translation",
-      "description": "Start live translation on the glasses. It listens to ANY spoken language around the user and translates it into one chosen target language, showing the result on the glasses in real time — so the user understands speech in a language they don't speak. Use when the user wants to translate what they're hearing, understand a foreign-language conversation, or 'translate to <language>'. Pass targetLanguage to set the language they want to read; omit it to keep their saved choice.",
+      "description": "Show live translations on the glasses. Omit targetLanguage to use the current language. Available languages depend on the installed translation engine.",
       "parameters": {
         "type": "object",
         "properties": {
           "targetLanguage": {
             "type": "string",
-            "description": "The language the user wants to read the translation in, as a BCP-47 code (e.g. 'en', 'es', 'fr', 'de', 'pt', 'it', 'ja', 'zh', 'zh-TW', 'bo', 'ko', 'ar', 'hi', 'vi'). Use 'zh-TW' for Traditional Chinese; 'bo' for Tibetan; bare 'zh' means Simplified. Omit to keep the user's saved target language."
+            "description": "Target language as a BCP-47 code. Use 'zh-TW' for Mandarin (Taiwan), 臺灣華文."
           }
         }
       },

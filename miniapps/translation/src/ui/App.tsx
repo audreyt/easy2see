@@ -1,5 +1,6 @@
 import {useColorScheme, useHistoryState, useSafeArea} from "@mentra/miniapp/ui"
 
+import {sottoOnly} from "../shared/release"
 import {BottomNav} from "./components/BottomNav"
 import {Header} from "./components/Header"
 import {Settings} from "./components/Settings"
@@ -7,6 +8,7 @@ import {TargetLanguageSelector} from "./components/TargetLanguageSelector"
 import {TranslationList} from "./components/TranslationList"
 import {useDeveloperMode} from "./hooks/useDeveloperMode"
 import {useGeminiKeyStatus} from "./hooks/useGeminiKeyStatus"
+import {useGeminiSpokenOutput} from "./hooks/useGeminiSpokenOutput"
 import {useSettings} from "./hooks/useSettings"
 import {useTranslations} from "./hooks/useTranslations"
 import {availabilityNotice} from "./lib/availability"
@@ -22,7 +24,8 @@ import {availabilityNotice} from "./lib/availability"
  */
 export function App() {
   const [activeTab, setActiveTab] = useHistoryState<"translation" | "settings">("tab", "translation")
-  const [showTargetLanguageSelector, setShowTargetLanguageSelector] = useHistoryState("languageSelector", false)
+  const [selectorOpen, setShowTargetLanguageSelector] = useHistoryState("languageSelector", false)
+  const showTargetLanguageSelector = !sottoOnly && selectorOpen
   const isDark = useColorScheme() === "dark"
   const {insets} = useSafeArea()
   const {developerMode, holdHandlers} = useDeveloperMode()
@@ -32,6 +35,11 @@ export function App() {
     saveKey: saveGeminiKey,
     clearKey: clearGeminiKey,
   } = useGeminiKeyStatus()
+  const {
+    status: geminiSpokenOutput,
+    saving: geminiSpokenOutputSaving,
+    setSpokenOutput: setGeminiSpokenOutput,
+  } = useGeminiSpokenOutput()
   const {
     settings,
     recording,
@@ -123,7 +131,7 @@ export function App() {
           </div>
         )}
 
-        {!showAvailabilityBanner && showTibetanKeyBanner && (
+        {!sottoOnly && !showAvailabilityBanner && showTibetanKeyBanner && (
           <div className="w-full px-3.5 py-2 bg-amber-50 dark:bg-amber-950/90 border-b border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-amber-900 dark:text-amber-100 font-['Red_Hat_Display'] leading-snug">
               Tibetan requires Gemini cloud processing. Add your API key and select a cloud engine in Settings.
@@ -163,6 +171,9 @@ export function App() {
               geminiKeySaving={geminiKeySaving}
               onSaveGeminiKey={saveGeminiKey}
               onClearGeminiKey={clearGeminiKey}
+              geminiSpokenOutput={geminiSpokenOutput}
+              geminiSpokenOutputSaving={geminiSpokenOutputSaving}
+              onSetGeminiSpokenOutput={setGeminiSpokenOutput}
               accentColor={presentation.accentColor}
               accentForeground={presentation.accentForeground}
               onUpdateTranslationEngine={updateTranslationEngine}
@@ -188,7 +199,7 @@ export function App() {
         {/* Bottom Navigation */}
         {!showTargetLanguageSelector && (
           <div className="w-full flex flex-col">
-            {developerMode && (
+            {!sottoOnly && developerMode && (
               <CloudStatusFooter
                 label={presentation.label}
                 detail={presentation.detail}

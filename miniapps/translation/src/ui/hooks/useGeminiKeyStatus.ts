@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from "react"
+import {sottoOnly} from "../../shared/release"
 
 export type GeminiApiKeySource = "keychain" | "none"
 
@@ -46,6 +47,7 @@ export function useGeminiKeyStatus() {
   }, [])
 
   useEffect(() => {
+    if (sottoOnly) return
     const onStatus = (event: Event) => {
       const detail = (event as CustomEvent).detail
       clearSaveTimer()

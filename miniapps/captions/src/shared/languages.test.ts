@@ -81,7 +81,8 @@ describe("local language table", () => {
     const zhTW = LOCAL_LANGUAGES.find((l) => l.code === "zh-TW")
     const zhHK = LOCAL_LANGUAGES.find((l) => l.code === "zh-HK")
     const zhCN = LOCAL_LANGUAGES.find((l) => l.code === "zh-CN")
-    expect(zhTW?.name).toContain("Traditional")
+    expect(zhTW?.name).toBe("Mandarin (Taiwan)")
+    expect(zhTW?.nativeName).toBe("臺灣華文")
     expect(zhHK?.name).toContain("Traditional")
     expect(zhCN?.name).toContain("Simplified")
     // zh-TW/zh-HK need the Apple route (or a host download), never Sherpa.

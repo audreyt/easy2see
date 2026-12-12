@@ -1,5 +1,6 @@
 import {Languages} from "lucide-react"
 
+import {sottoOnly} from "../../shared/release"
 import {TranslationEngine, TranslationSettings} from "../hooks/useSettings"
 import {getLanguageName, getFlagEmoji} from "../lib/languages"
 
@@ -86,7 +87,14 @@ export function Header({
       )}
 
       {/* Target language + 1-tap Tibetan-In control bar - hidden when selector is open */}
-      {!isTargetLanguageSelectorOpen && (
+      {sottoOnly ? (
+        <div className="flex items-center gap-2 px-4 py-3 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-zinc-50 shadow-sm">
+          <span>English</span>
+          <span aria-hidden="true">→</span>
+          <span className="font-semibold" lang="zh-TW">臺灣華文</span>
+          <span className="text-zinc-600 dark:text-zinc-300">{getLanguageName("zh-TW")}</span>
+        </div>
+      ) : !isTargetLanguageSelectorOpen && (
         <div className="w-full px-3 py-2.5 bg-white dark:bg-zinc-900 rounded-bl-2xl rounded-br-2xl backdrop-blur-lg flex items-center justify-between gap-2 shadow-md">
           {settings && (
             <>

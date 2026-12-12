@@ -79,7 +79,7 @@ export function SettingsView(props: SettingsViewProps) {
             className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-sm bg-transparent">
             <option value="auto">Auto</option>
             <option value="en">English</option>
-            <option value="zh-TW">繁體中文</option>
+            <option value="zh-TW">臺灣華文</option>
           </select>
         </Row>
         <Row label="Auto pop-up cues" detail="Off shows “● N new cue” until you tap">

@@ -1,3 +1,5 @@
+import {sottoOnly} from "../../shared/release"
+
 /**
  * Plain-language text for the host's translation-unavailable reasons. Without
  * it the app shows nothing at all: no microphone, no text, no hint why.
@@ -10,13 +12,14 @@ export interface AvailabilityNotice {
 
 export function availabilityNotice(reason: string | null | undefined): AvailabilityNotice | null {
   if (!reason) return null
+  if (sottoOnly) return {message: "On-device translation is unavailable. Reopen Translation to try again.", openSettings: false}
   switch (reason) {
     case "gemini-no-key":
     case "cloud-speech-disabled":
       return {message: "Translation needs your Gemini API key. Add it in Settings.", openSettings: true}
     case "android-local-translation-unavailable":
       return {
-        message: "On-Device translation on Android covers English and Traditional Chinese. Choose Gemini Live in Settings for other languages.",
+        message: "On-Device translation on Android covers English and Mandarin (Taiwan). Choose Gemini Live in Settings for other languages.",
         openSettings: true,
       }
     case "local-stt-model-missing":

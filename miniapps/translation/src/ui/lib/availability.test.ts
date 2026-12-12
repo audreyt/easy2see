@@ -16,7 +16,7 @@ describe("availabilityNotice", () => {
   })
 
   test("Android's unsupported on-device language points to Gemini Live", () => {
-    expect(availabilityNotice("android-local-translation-unavailable")?.message).toContain("English and Traditional Chinese")
+    expect(availabilityNotice("android-local-translation-unavailable")?.message).toContain("English and Mandarin (Taiwan)")
   })
 
   test("missing on-device speech model surfaces download notice", () => {

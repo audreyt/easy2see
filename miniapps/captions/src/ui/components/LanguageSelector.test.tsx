@@ -13,7 +13,7 @@ afterAll(() => GlobalRegistrator.unregister())
 
 test.each([
   {picks: ["Français"], language: "fr-FR", hints: []},
-  {picks: ["Chinese (Traditional)", "English"], language: "zh-TW", hints: ["en-US"]},
+  {picks: ["Mandarin (Taiwan)", "English"], language: "zh-TW", hints: ["en-US"]},
 ])("a resent copy of the saved settings keeps $language and hints until Save", async ({picks, language, hints}) => {
   const onSave = mock(async (_language: string, _hints: string[]) => {})
   const root = createRoot(document.body.appendChild(document.createElement("div")))
@@ -48,6 +48,7 @@ test("on Android the picker lists only Sherpa languages and no Traditional Chine
     expect(labels.some((text) => text.includes("Français"))).toBe(true)
     expect(labels.some((text) => text.includes("Chinese (Simplified)"))).toBe(true)
     expect(labels.some((text) => text.includes("Chinese (Traditional)"))).toBe(false)
+    expect(labels.some((text) => text.includes("Mandarin (Taiwan)"))).toBe(false)
     expect(labels.some((text) => text.includes("日本語"))).toBe(false)
   } finally {
     await act(() => root.unmount())

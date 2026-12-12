@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@mentra/miniapp-cli/schema/miniapp.schema.json",
   "packageName": "org.audreyt.conversate",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "name": "Easy2Say",
   "description": "On-device conversation assistant: live transcription, AI cues (concepts, bios, answers, suggestions) on the glasses, optional translation, and a post-conversation review — all computed on the phone, nothing leaves the device.",
   "type": "standard",
@@ -40,7 +40,7 @@
         "properties": {
           "language": {
             "type": "string",
-            "description": "The conversation's spoken language as a BCP-47 code (e.g. 'en', 'zh-TW', 'ja'). Use 'zh-TW' for Traditional Chinese; bare 'zh' means Simplified. Omit to keep the saved language."
+            "description": "The conversation's spoken language as a BCP-47 code (e.g. 'en', 'zh-TW', 'ja'). Use 'zh-TW' for Mandarin (Taiwan), 臺灣華文; bare 'zh' means Simplified. Omit to keep the saved language."
           },
           "targetLanguage": {
             "type": "string",
