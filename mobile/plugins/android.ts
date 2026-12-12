@@ -535,7 +535,11 @@ function withAndroidManifestModifications(config: any) {
       // build-time-only (~/.gradle/gradle.properties) and never reaches the
       // manifest. Fail loudly in CI/EAS; warn in local dev.
       // See issues/mapbox-navigation-migration.md.
-      if (!isChinaBuild) {
+      if (isEasy2See) {
+        app["meta-data"] = app["meta-data"].filter(
+          (entry: {$: {"android:name": string}}) => entry.$["android:name"] !== "com.mapbox.token",
+        )
+      } else if (!isChinaBuild) {
         const mapboxToken = process.env.EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN ?? ""
         if (!mapboxToken) {
           const isCiOrEas =

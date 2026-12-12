@@ -41,8 +41,8 @@ async function applyManifest(easy2see, manifest) {
   const region = process.env.EXPO_PUBLIC_DEPLOYMENT_REGION
   if (easy2see) process.env.EASY2SEE = "1"
   else delete process.env.EASY2SEE
-  // Avoid requiring an unrelated Mapbox build token for this manifest test.
-  process.env.EXPO_PUBLIC_DEPLOYMENT_REGION = "china"
+  if (easy2see) delete process.env.EXPO_PUBLIC_DEPLOYMENT_REGION
+  else process.env.EXPO_PUBLIC_DEPLOYMENT_REGION = "china"
   try {
     const config = withAndroid({name: "Test", slug: "test", android: {package: "org.example.test"}})
     const result = await config.mods.android.manifest({
@@ -124,6 +124,18 @@ for (const easy2see of [true, false]) {
     )
   })
 }
+
+test("Easy2See drops stale navigation metadata when regenerating a production manifest", async () => {
+  const input = await fixture()
+  input.application[0]["meta-data"] = [
+    {$: {"android:name": "com.mapbox.token", "android:value": "old"}},
+    {$: {"android:name": "org.example.preserve", "android:value": "yes"}},
+  ]
+  const result = await applyManifest(true, input)
+  const names = result.application[0]["meta-data"].map((entry) => entry.$["android:name"])
+  assert.ok(!names.includes("com.mapbox.token"))
+  assert.ok(names.includes("org.example.preserve"))
+})
 
 test("Easy2See manifest trimming is idempotent after prebuild regeneration", async () => {
   const once = await applyManifest(true, await fixture())
