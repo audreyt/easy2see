@@ -7,7 +7,9 @@ def stageRoot = (gradle.startParameter.projectProperties['sottoStage'] ?: System
 // GGUF models ship in an install-time AI pack: a split on Play, fused into
 // the universal APK for direct distribution. Same pack either way.
 gradle.settingsEvaluated { settings ->
-  if (offlineBuild && stageRoot) {
+  // Included builds (react-native gradle-plugin) share init scripts; only the
+  // root app build gets the pack, otherwise a phantom :gradle-plugin:aimodels appears.
+  if (offlineBuild && stageRoot && gradle.parent == null) {
     settings.include(':aimodels')
     settings.project(':aimodels').projectDir = new File(stageRoot, 'packs/aimodels')
   }
