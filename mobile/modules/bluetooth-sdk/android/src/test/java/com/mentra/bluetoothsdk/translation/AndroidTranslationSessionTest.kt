@@ -11,6 +11,23 @@ class AndroidTranslationSessionTest {
   private val unavailable = mutableListOf<String>()
   private val session = AndroidTranslationSession(store, { fake }, events::add, unavailable::add)
 
+  @Test fun `Sotto release only starts English to Taiwan Mandarin even with a legacy cloud preference`() {
+    val local = FakeLocalPipeline()
+    val offline = AndroidTranslationSession(store, { error("Cloud client opened") }, events::add,
+      unavailable::add, { local }, sottoOnly = true)
+    store.setKey("previous-key")
+    assertThat(offline.setKey("ignored")["configured"]).isEqualTo(false)
+    assertThat(store.resolveKey()).isEqualTo("previous-key")
+    offline.setTranslation(true, pairs, "auto")
+    offline.setTranslation(true, pairs, "tibetan_in")
+    offline.setTranslation(true, listOf(mapOf("target" to "en")), "local")
+    assertThat(local.starts).isEmpty()
+    assertThat(unavailable).hasSize(3)
+    offline.setTranslation(true, pairs, "local")
+    assertThat(local.starts).containsExactly("zh-TW" to false)
+    offline.close()
+  }
+
   @Test fun `probe resolves Android engine key language and network combinations`() {
     data class Case(val engine: String, val key: Boolean, val online: Boolean, val target: String,
       val available: Boolean, val reason: String)

@@ -23,6 +23,7 @@ enum class DeviceModel(val deviceType: String) {
     Z100(DeviceTypes.Z100),
     FRAME(DeviceTypes.FRAME),
     NIMO(DeviceTypes.NIMO),
+    MEMOMIND_ONE(DeviceTypes.MEMOMIND_ONE),
     AR99(DeviceTypes.AR99),
     SIMULATED(DeviceTypes.SIMULATED),
     R1(ControllerTypes.R1);

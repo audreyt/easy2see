@@ -50,6 +50,7 @@ internal class AndroidTranslationSession(
   private val onUnavailable: (String) -> Unit,
   private val createLocalPipeline: (() -> LocalTranslationPipelineClient)? = null,
   private val log: (String) -> Unit = {},
+  private val sottoOnly: Boolean = false,
 ) : AutoCloseable {
   private var client: TranslationSessionClient? = null
   @Volatile private var localPipeline: LocalTranslationPipelineClient? = null
@@ -83,6 +84,10 @@ internal class AndroidTranslationSession(
     online: Boolean,
   ): GeminiTranslationConfig.ProbeDecision {
     val target = firstTarget(pairs)
+    if (sottoOnly && (engine != TranslationEngineMode.LOCAL || target == null ||
+        LocalTranslationDirection.forTarget(target) != LocalTranslationDirection.EN_TO_ZH_TW)) {
+      return GeminiTranslationConfig.ProbeDecision(false, "android-local-translation-unavailable")
+    }
     if (engine == TranslationEngineMode.LOCAL) {
       if (target != null) {
         localOrNull()?.probe(target)?.let { return it }
@@ -219,6 +224,7 @@ internal class AndroidTranslationSession(
   }
 
   fun setKey(raw: String): Map<String, Any> {
+    if (sottoOnly) return keyStatus()
     val status = keyStore.setKey(raw)
     if (requested && engine != TranslationEngineMode.LOCAL && pairs.isNotEmpty()) {
       setTranslation(true, pairs, engine.wireValue)
@@ -226,7 +232,8 @@ internal class AndroidTranslationSession(
     return statusDictionary(status)
   }
 
-  fun keyStatus(): Map<String, Any> = statusDictionary(keyStore.status())
+  fun keyStatus(): Map<String, Any> =
+    if (sottoOnly) mapOf("configured" to false, "source" to "none") else statusDictionary(keyStore.status())
 
   // The existing JS contract calls the platform secure key store "keychain".
   // Android still stores the credential in Keystore; the wire client is unchanged.

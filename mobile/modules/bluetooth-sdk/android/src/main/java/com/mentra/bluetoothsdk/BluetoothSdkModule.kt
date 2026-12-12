@@ -458,6 +458,7 @@ class BluetoothSdkModule : Module() {
         }
 
         OnDestroy {
+            deviceManager?.setGeminiSpokenOutput(false)
             BleTraceLogger.logLifecycle(
                     appContext.reactContext ?: appContext.currentActivity,
                     "BluetoothSdkModule",
@@ -989,6 +990,14 @@ class BluetoothSdkModule : Module() {
             withContext(Dispatchers.IO) {
                 requireNotNull(deviceManager).getGeminiApiKeyStatus()
             }
+        }
+
+        AsyncFunction("getGeminiSpokenOutput") {
+            requireNotNull(deviceManager).getGeminiSpokenOutput()
+        }
+
+        AsyncFunction("setGeminiSpokenOutput") { enabled: Boolean ->
+            requireNotNull(deviceManager).setGeminiSpokenOutput(enabled)
         }
 
         // Contract A transcribe-only Apple Speech route is iOS-only. Accept

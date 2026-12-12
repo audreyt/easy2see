@@ -353,6 +353,19 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
   setGeminiApiKey(key: string): Promise<GeminiApiKeyStatus>
 
   /**
+   * Read whether optional spoken Gemini 4 Live Translate audio output is enabled.
+   * Supported only on the Android cloud-capable variant (`org.audreyt.easy2see.live`).
+   */
+  getGeminiSpokenOutput(): Promise<boolean>
+
+  /**
+   * Enable or disable optional spoken Gemini 4 Live Translate audio output
+   * (defaults to off). Supported only on the Android cloud-capable variant
+   * (`org.audreyt.easy2see.live`). Returns the persisted boolean state.
+   */
+  setGeminiSpokenOutput(enabled: boolean): Promise<boolean>
+
+  /**
    * Toggle the transcribe-only Apple Speech pipeline (Contract A). `locales`
    * are BCP-47 wire tags ("auto"/"*" expands to preferred languages);
    * ignored when `active` is false. Emits `local_transcription` events with

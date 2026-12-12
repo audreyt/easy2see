@@ -17,6 +17,13 @@ import java.nio.ByteOrder
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
+/** Optional second pass owned by the recognizer worker, never the audio callback. */
+internal interface SpeechFinalPass : AutoCloseable {
+    /** A non-null return ends the current stream. Null keeps partials flowing. */
+    fun accept(pcm: ByteArray, endpoint: Boolean): CompletableFuture<String>?
+    fun reset()
+}
+
 /**
  * Real-time on-device transcription with Sherpa-ONNX.
  *
@@ -72,6 +79,7 @@ constructor(
     private sealed class Item {
         class Audio(val pcm: ByteArray) : Item()
         class Finish(val result: CompletableFuture<String?>) : Item()
+        class Correction(val result: CompletableFuture<String>) : Item()
         object Reset : Item()
         object Close : Item()
     }
@@ -80,6 +88,7 @@ constructor(
     @Volatile private var transcriptListener: TranscriptListener? = null
     @Volatile private var session: Session? = null
     private val lifecycleLock = Any()
+    internal var finalPassFactory: (() -> SpeechFinalPass)? = null
 
     /** One loaded model and its worker. */
     private inner class Session(
@@ -92,11 +101,14 @@ constructor(
         val casing: SttTextFormatter.Casing,
         private val recognizer: OnlineRecognizer,
         private var stream: OnlineStream,
+        private val finalPass: SpeechFinalPass?,
     ) {
         private val queue = BoundedAudioQueue<Item>(QUEUE_CAPACITY) { it is Item.Audio }
         @Volatile var closed = false
             private set
         private var lastPartialResult = ""
+        private var correction: Item.Correction? = null
+        private var pendingText = ""
         private var lastDropLogAt = 0L
         private val worker = Thread({ runLoop() }, "SherpaOnnxProcessor").apply { isDaemon = true }
 
@@ -142,6 +154,7 @@ constructor(
                     when (val item = queue.poll(1_000) ?: continue) {
                         is Item.Audio -> decode(item.pcm)
                         is Item.Finish -> finishStream(item.result)
+                        is Item.Correction -> if (correction === item) commitCorrection()
                         Item.Reset -> resetStream()
                         Item.Close -> return
                     }
@@ -153,6 +166,7 @@ constructor(
                 try {
                     stream.release()
                     recognizer.release()
+                    finalPass?.close()
                 } catch (e: Exception) {
                     Log.e(TAG, "Error releasing Sherpa resources", e)
                 }
@@ -160,16 +174,42 @@ constructor(
             }
         }
 
+        // If new speech overtakes the second pass, commit the streaming
+        // transcript first. A late callback must not replace the next turn.
+        private fun commitCorrection() {
+            val pending = correction ?: return
+            correction = null
+            val text = pending.result.getNow("").ifBlank { pendingText }
+            pendingText = ""
+            if (text.isNotEmpty()) deliver(this, text, isFinal = true, onDelivered = null)
+        }
+
         private fun decode(pcm: ByteArray) {
+            if (closed) return
             try {
                 stream.acceptWaveform(toFloatArray(pcm), SAMPLE_RATE)
                 while (recognizer.isReady(stream)) {
                     recognizer.decode(stream)
                 }
-                val text = recognizer.getResult(stream).text.trim()
-                if (recognizer.isEndpoint(stream)) {
-                    if (text.isNotEmpty()) deliver(this, text, isFinal = true, onDelivered = null)
-                    recognizer.reset(stream) // Start new utterance
+                val endpoint = recognizer.isEndpoint(stream)
+                val refining = finalPass?.accept(pcm, endpoint)
+                // VAD can end before Zipformer has decoded its last window.
+                // A plain reset leaves those frames for the following utterance.
+                val text = if (refining != null) finishTransducer() else recognizer.getResult(stream).text.trim()
+                if (text.isNotEmpty() || refining != null) commitCorrection()
+                if (refining != null) {
+                    if (text.isNotEmpty() && text != lastPartialResult) {
+                        deliver(this, text, isFinal = false, onDelivered = null)
+                    }
+                    pendingText = text.ifBlank { lastPartialResult }
+                    val item = Item.Correction(refining)
+                    correction = item
+                    refining.thenRun { if (!closed) queue.offer(item) }
+                } else if (endpoint && text.isNotEmpty()) {
+                    deliver(this, text, isFinal = true, onDelivered = null)
+                }
+                if (endpoint || refining != null) {
+                    if (refining == null) recognizer.reset(stream)
                     lastPartialResult = ""
                 } else if (text.isNotEmpty() && text != lastPartialResult) {
                     deliver(this, text, isFinal = false, onDelivered = null)
@@ -181,6 +221,18 @@ constructor(
             }
         }
 
+        private fun finishTransducer(): String {
+            val current = stream
+            // Synthetic right context for the last window, decoded without a wall-clock wait.
+            current.acceptWaveform(FloatArray(SAMPLE_RATE * 66 / 100), SAMPLE_RATE)
+            current.inputFinished()
+            while (recognizer.isReady(current)) recognizer.decode(current)
+            val text = recognizer.getResult(current).text.trim()
+            stream = recognizer.createStream("")
+            current.release()
+            return text
+        }
+
         private fun finishStream(result: CompletableFuture<String?>) {
             if (modelType != ModelType.TRANSDUCER) {
                 result.complete(null)
@@ -188,16 +240,8 @@ constructor(
             }
             try {
                 val startedAt = System.currentTimeMillis()
-                val current = stream
-                // Sherpa's streaming file decoder uses 660 ms of padding before inputFinished.
-                // This is synthetic context, decoded immediately; it is not a wall-clock wait.
-                current.acceptWaveform(FloatArray(SAMPLE_RATE * 66 / 100), SAMPLE_RATE)
-                current.inputFinished()
-                while (recognizer.isReady(current)) recognizer.decode(current)
-                val text = recognizer.getResult(current).text.trim()
-                // An ended stream cannot accept new samples. Keep the model, replace the stream.
-                stream = recognizer.createStream("")
-                current.release()
+                val text = finishTransducer()
+                finalPass?.reset()
                 lastPartialResult = ""
                 Bridge.log(
                     "STT_FINISH elapsedMs=${System.currentTimeMillis() - startedAt} characters=${text.length}"
@@ -216,8 +260,11 @@ constructor(
         }
 
         private fun resetStream() {
+            correction = null
+            pendingText = ""
             try {
                 recognizer.reset(stream)
+                finalPass?.reset()
                 lastPartialResult = ""
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to reset stream", e)
@@ -317,6 +364,13 @@ constructor(
                 recognizer.release()
                 throw e
             }
+        val finalPass = try {
+            finalPassFactory?.invoke()
+        } catch (error: Throwable) {
+            stream.release()
+            recognizer.release()
+            throw error
+        }
         return Session(
             requestedPath = requestedPath,
             modelPath = modelPath,
@@ -325,6 +379,7 @@ constructor(
             casing = SttTextFormatter.casingForModel(modelDir),
             recognizer = recognizer,
             stream = stream,
+            finalPass = finalPass,
         )
     }
 

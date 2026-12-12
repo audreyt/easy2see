@@ -52,6 +52,10 @@ class GeminiLiveTranslateClient(
     onReady = { onWebSocketReady?.invoke() }
     onRejected = { this@GeminiLiveTranslateClient.onRejected?.invoke() }
   }
+  internal var spokenOutput: GeminiSpokenOutput?
+    get() = live.spokenOutput
+    set(value) { live.spokenOutput = value }
+
   private var active = false
   private var fallback = false
   private var engine = TranslationEngineMode.AUTO

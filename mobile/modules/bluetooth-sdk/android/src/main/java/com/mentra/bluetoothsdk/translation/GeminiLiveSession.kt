@@ -22,6 +22,7 @@ internal class GeminiLiveSession(
   var onRejected: () -> Unit = {}
   var onRotation: (String?, String?) -> Unit = { _, _ -> }
   var onReady: () -> Unit = {}
+  var spokenOutput: GeminiSpokenOutput? = null
   var ready = false
     private set
   var resumeHandle: String? = null
@@ -52,6 +53,7 @@ internal class GeminiLiveSession(
   }
 
   fun stop() {
+    spokenOutput?.flush()
     generation++
     running = false
     reconnect?.cancel(false); reconnect = null
@@ -70,8 +72,10 @@ internal class GeminiLiveSession(
     val wasOnline = online
     online = satisfied
     if (!running) return
-    if (!satisfied) setFallback(true)
-    else if (!wasOnline) {
+    if (!satisfied) {
+      spokenOutput?.flush()
+      setFallback(true)
+    } else if (!wasOnline) {
       attempt = 0
       reconnect?.cancel(false); reconnect = null
       if (!ready) connect()
@@ -79,7 +83,6 @@ internal class GeminiLiveSession(
   }
 
   private fun setFallback(enabled: Boolean) {
-    // Android has no local translation fallback. Notify unavailable for every target.
     if (fallback == enabled) return
     fallback = enabled
     onFallback(enabled)
@@ -192,6 +195,7 @@ internal class GeminiLiveSession(
     if (obj.has("setupComplete")) {
       if (fromStandby) {
         val promoted = standby ?: return
+        spokenOutput?.flush()
         val old = active
         active = promoted
         standby = null
@@ -219,6 +223,8 @@ internal class GeminiLiveSession(
     }
     if (fromStandby) return
     val content = obj.optJSONObject("serverContent") ?: return
+    val interrupted = content.opt("interrupted") == true
+    if (interrupted) spokenOutput?.flush()
     content.optJSONObject("inputTranscription")?.let {
       accumulator.appendInput(it.opt("text") as? String ?: "", it.opt("languageCode") as? String)
         ?.let { emission -> onEvent(emission.toEventDictionary()) }
@@ -228,9 +234,11 @@ internal class GeminiLiveSession(
         onEvent(emission.toEventDictionary())
       }
     }
-    if (content.opt("turnComplete") == true || content.opt("interrupted") == true) {
+    if (content.opt("turnComplete") == true || interrupted) {
       accumulator.completeTurn()?.let { onEvent(it.toEventDictionary()) }
     }
+    // turnComplete may contain the last samples; only an interruption discards them.
+    if (ready && online && !interrupted) spokenOutput?.offer(content)
   }
 
   private fun failure(socket: WebSocket) {
@@ -240,6 +248,7 @@ internal class GeminiLiveSession(
       if (active == null) disconnect()
     } else if (socket === active) {
       if (standby != null) {
+        spokenOutput?.flush()
         ready = false
         active = null
         socket.cancel()
@@ -249,6 +258,7 @@ internal class GeminiLiveSession(
   }
 
   private fun disconnect(immediate: Boolean = false) {
+    spokenOutput?.flush()
     ready = false
     active?.cancel(); active = null
     accumulator.completeTurn()?.let { onEvent(it.toEventDictionary()) }

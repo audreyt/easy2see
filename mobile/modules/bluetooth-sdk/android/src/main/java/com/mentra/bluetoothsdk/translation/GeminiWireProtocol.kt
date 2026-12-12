@@ -10,8 +10,7 @@ import org.json.JSONObject
 internal object GeminiWireProtocol {
   fun setup(target: String, handle: String?): String = JSONObject().put("setup", JSONObject()
     .put("model", GeminiTranslationConfig.liveModel)
-    // models/gemini-4-live-translate accepts AUDIO only; outputAudioTranscription delivers the text
-    // and raw modelTurn audio frames are ignored.
+    // Live Translate returns audio and independent input/output transcription events.
     .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
       .put("translationConfig", JSONObject()
         .put("targetLanguageCode", GeminiTranslationConfig.normalizeApiTargetLanguage(target))
@@ -27,6 +26,26 @@ internal object GeminiWireProtocol {
       .put("data", Base64.getEncoder().encodeToString(pcm)))).toString()
 
   const val audioStreamEnd = """{"realtimeInput":{"audioStreamEnd":true}}"""
+
+  const val outputRate = 24000
+  private val pcmType = Regex("""audio/pcm(?:\s*;\s*rate=$outputRate)?""", RegexOption.IGNORE_CASE)
+
+  /** One malformed part must not discard the other audio parts or either transcript. */
+  fun forEachPcm(content: JSONObject, consume: (ByteArray) -> Unit) {
+    val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts") ?: return
+    for (index in 0 until parts.length()) {
+      val inline = parts.optJSONObject(index)?.optJSONObject("inlineData") ?: continue
+      val type = inline.opt("mimeType") as? String ?: continue
+      if (!pcmType.matches(type.trim())) continue
+      val data = inline.opt("data") as? String ?: continue
+      val pcm = try {
+        Base64.getDecoder().decode(data)
+      } catch (_: IllegalArgumentException) {
+        continue
+      }
+      if (pcm.isNotEmpty() && pcm.size % 2 == 0) consume(pcm)
+    }
+  }
 
   fun restBody(wav: ByteArray, target: String): String {
     val prompt = "Transcribe this spoken Tibetan (bo) audio accurately into Tibetan Unicode script and translate it into ${GeminiTranslationConfig.targetPromptDescription(target)}. If the audio contains only silence or non-speech background noise, return empty strings for both fields. Return strictly valid JSON with keys \"bo\" and \"translation\"."
