@@ -129,6 +129,9 @@ def expected_for(path):
         if kind and model_dir == "en-zipformer-320":
             return (pins.get(f"ZIPFORMER_{kind}_SHA256"), pins.get("ZIPFORMER_BASE"),
                     pins.get("ZIPFORMER_REV"))
+        if kind and model_dir == "zh":
+            return (pins.get(f"ZH_{kind}_SHA256"), pins.get("ZH_BASE"),
+                    pins.get("ZH_REV"))
         if kind and model_dir == "en-kroko":
             version = None
             m = re.search(r"-(\d{4}-\d{2}-\d{2})\.tar\.bz2$", pins.get("KROKO_ARCHIVE", ""))
@@ -140,6 +143,8 @@ def expected_for(path):
         return (pins.get("SOTTO_SHA256"), pins.get("SOTTO_URL"), "d781691879b9c6bcc8c2fba56ca60160913c95eb")
     if base == pins.get("NANO_FILE"):
         return (pins.get("NANO_SHA256"), pins.get("NANO_URL"), "e964315c3683c5c767418452ccce0819f455ac11")
+    if base == pins.get("LMT_FILE"):
+        return (pins.get("LMT_SHA256"), pins.get("LMT_URL"), pins.get("LMT_REV"))
     return (None, None, None)
 
 mismatches, missing_pins = [], []
@@ -156,7 +161,7 @@ if mismatches:
     fail("shipped file hash mismatch(es):\n  " + "\n  ".join(mismatches))
 if missing_pins:
     fail("unrecognized models: " + ", ".join(missing_pins))
-for key in ("SOTTO_FILE", "NANO_FILE"):
+for key in ("SOTTO_FILE", "NANO_FILE", "LMT_FILE"):
     name = pins[key]
     locations = [path for path, _ in shipped if path.split("/")[-1] == name]
     if len(locations) != 1:
@@ -165,6 +170,12 @@ for key in ("SOTTO_FILE", "NANO_FILE"):
         prefix = "aimodels/" if artifact.endswith(".aab") else ""
         if locations[0] != prefix + "assets/models/" + name:
             fail(f"wrong model location: {locations[0]}")
+# Every Mandarin transducer file must be present exactly once (offline base).
+for zh_name in ("encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"):
+    suffix = f"stt_models/zh/{zh_name}"
+    locations = [path for path, _ in shipped if path.endswith(suffix)]
+    if len(locations) != 1:
+        fail(f"expected exactly one {suffix}: {locations}")
 for lib in ("libsotto.so", "libnano_asr.so"):
     if lib not in model_names_found:
         fail(f"missing native library: {lib}")
@@ -231,7 +242,7 @@ for path, digest in shipped:
         version=version,
         download=url or "NOASSERTION",
         checksums=[{"algorithm": "SHA256", "checksumValue": digest}],
-        license_="Apache-2.0" if base in (pins["SOTTO_FILE"], pins["NANO_FILE"]) else None,
+        license_="Apache-2.0" if base in (pins.get("SOTTO_FILE"), pins.get("NANO_FILE"), pins.get("LMT_FILE")) or "sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30" in (url or "") else None,
     ))
 
 # --- pinned native sources ---------------------------------------------------

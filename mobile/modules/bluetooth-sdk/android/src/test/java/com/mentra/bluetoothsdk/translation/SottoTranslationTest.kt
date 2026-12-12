@@ -70,6 +70,52 @@ class SottoTranslationTest {
     }
   }
 
+  @Test fun `a longer name supersedes its streaming prefix without changing the English line`() {
+    writeModel()
+    val rig = PipelineRig(files.root, FIXTURE_SHA256)
+    rig.pipeline.use { pipeline ->
+      assertThat(pipeline.start("zh-TW", false)).isTrue()
+      rig.speech.partial("tenzin")
+      assertThat(rig.events.last()["text"]).isEqualTo("丹增")
+      rig.speech.partial("Tenzin Yangtso")
+      rig.speech.final("Tenzin Yangtso")
+      val caption = rig.events.last()
+      assertThat(caption["text"]).isEqualTo("丹增央措")
+      assertThat(caption["originalText"]).isEqualTo("Tenzin Yangtso")
+      assertThat(caption["isFinal"]).isEqualTo(true)
+      assertThat(rig.events.map { it["utteranceId"] }.distinct()).hasSize(1)
+      assertThat(rig.native.prompts).isEmpty()
+    }
+  }
+
+  @Test fun `the glossary preserves both names in a sentence and ignores partial words`() {
+    val glossary = TaiwanLexicon.parse(TaiwanLexicon.read(files.root))
+    val result = glossary.translate("Tenzin and TENZIN   YANGTSO met Tenzing.") { source ->
+      assertThat(source).isEqualTo("[NAME_0] and [NAME_1] met Tenzing.")
+      "[NAME_0]和[NAME_1]見到了滕辛。"
+    }
+    assertThat(result).isEqualTo("丹增和丹增央措見到了滕辛。")
+    assertThat(glossary.translate("My name is Tenzin Yangtso") {
+      if (it == "My name is") "我叫" else "[NAME_0][NAME_0]"
+    }).isEqualTo("我叫丹增央措")
+  }
+
+  @Test fun `plain text edits persist and a malformed import never replaces the last good file`() {
+    val text = "\uFEFF# Custom\r\nDr. A+B => 甲醫師\r\nTenzin => 丹增老師\r\n"
+    TaiwanLexicon.save(files.root, text)
+    for (bad in listOf("bad", "Tenzin => ", "=> 名", "A => B => C", "a\u0000 => b", "TENZIN => 乙")) {
+      val error = runCatching { TaiwanLexicon.save(files.root, "Tenzin => 甲\n$bad") }.exceptionOrNull()
+      assertThat(error).isInstanceOf(IllegalArgumentException::class.java).hasMessageContaining("Line 2:")
+    }
+    assertThat(TaiwanLexicon.read(files.root)).isEqualTo(text)
+    val edited = TaiwanLexicon.parse(TaiwanLexicon.read(files.root))
+    assertThat(edited.translate("DR. a+b") { error("literal punctuation") }).isEqualTo("甲醫師")
+    assertThat(edited.translate("Tenzin") { error("custom name") }).isEqualTo("丹增老師")
+    TaiwanLexicon.save(files.root, "")
+    assertThat(TaiwanLexicon.parse(TaiwanLexicon.read(files.root)).translate("Tenzin") { "ordinary" })
+      .isEqualTo("ordinary")
+  }
+
   @Test fun `Nano only refines speech at a boundary and keeps a bounded lead in`() {
     var voiced = false
     var released = false
@@ -237,7 +283,37 @@ class SottoTranslationTest {
     return File(models, "Sotto-EN-ZH-TW-1.7B-Q5_K_M.gguf").apply { writeText("abc") }
   }
 
-  private class PipelineRig(modelRoot: File, fixtureSha256: String? = null) {
+  @Test fun `local LMT selects the target and does not apply Taiwan terms or call legacy engines`() {
+    writeModel()
+    val rig = PipelineRig(files.root, FIXTURE_SHA256, mapOf("es" to "Spanish", "en" to "English"))
+    rig.pipeline.use { pipeline ->
+      assertThat(pipeline.probe("xx")).isNull()
+      assertThat(pipeline.start("es", false)).isTrue()
+      rig.speech.final("Tenzin Yangtso")
+      assertThat(rig.native.prompts.single()).contains("English: Tenzin Yangtso\nSpanish:")
+      assertThat(rig.events.last()["targetLanguage"]).isEqualTo("es")
+      pipeline.shutdown()
+      assertThat(pipeline.start("en", false)).isTrue()
+      rig.speech.final("早安")
+      assertThat(rig.native.prompts.last()).contains("Chinese: 早安\nEnglish:")
+      assertThat(rig.events.last()["sourceLanguage"]).isEqualTo("zh-TW")
+    }
+  }
+
+  @Test fun `missing multilingual pack does not disable Sotto or advertise a network fallback`() {
+    val rig = PipelineRig(files.root, FIXTURE_SHA256, mapOf("es" to "Spanish")) { it != SottoTranslator.LMT }
+    rig.pipeline.use { pipeline ->
+      assertThat(pipeline.probe("es")?.reason).isEqualTo("local-translation-model-missing")
+      assertThat(pipeline.probe("zh-TW")?.available).isTrue()
+    }
+  }
+
+  private class PipelineRig(
+    modelRoot: File,
+    fixtureSha256: String? = null,
+    targets: Map<String, String> = emptyMap(),
+    present: (String) -> Boolean = { true },
+  ) {
     val native = FakeNative()
     val speech = FakeSpeech()
     val events = mutableListOf<Map<String, Any>>()
@@ -253,6 +329,12 @@ class SottoTranslationTest {
       },
       dispatcher = Dispatchers.Unconfined,
       log = logs::add,
+      offlineTargets = targets,
+      bundledModelPresent = present,
+      createMultilingual = { target ->
+        SottoTranslator(requireNotNull(SottoTranslator.locateModel(modelRoot)), logs::add, FIXTURE_SHA256,
+          multilingualTarget = target, bindings = { native })
+      },
       createSotto = {
         SottoTranslator.locateModel(modelRoot)?.let {
           if (fixtureSha256 != null) SottoTranslator(it, logs::add, fixtureSha256) { native }

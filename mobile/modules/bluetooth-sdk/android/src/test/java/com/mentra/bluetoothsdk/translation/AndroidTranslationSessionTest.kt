@@ -11,10 +11,10 @@ class AndroidTranslationSessionTest {
   private val unavailable = mutableListOf<String>()
   private val session = AndroidTranslationSession(store, { fake }, events::add, unavailable::add)
 
-  @Test fun `Sotto release only starts English to Taiwan Mandarin even with a legacy cloud preference`() {
+  @Test fun `a Sotto installation without additional models only starts English to Taiwan Mandarin`() {
     val local = FakeLocalPipeline()
     val offline = AndroidTranslationSession(store, { error("Cloud client opened") }, events::add,
-      unavailable::add, { local }, sottoOnly = true)
+      unavailable::add, { local }, sottoOnly = true, bundledTargets = emptySet())
     store.setKey("previous-key")
     assertThat(offline.setKey("ignored")["configured"]).isEqualTo(false)
     assertThat(store.resolveKey()).isEqualTo("previous-key")
@@ -25,6 +25,34 @@ class AndroidTranslationSessionTest {
     assertThat(unavailable).hasSize(3)
     offline.setTranslation(true, pairs, "local")
     assertThat(local.starts).containsExactly("zh-TW" to false)
+    offline.close()
+  }
+
+  @Test fun `bundled Mandarin speech permits local English output and never opens cloud`() {
+    val local = FakeLocalPipeline()
+    val offline = AndroidTranslationSession(store, { error("Cloud client opened") }, events::add,
+      unavailable::add, { local }, sottoOnly = true, bundledTargets = setOf("en"))
+    val english = listOf(mapOf("target" to "en"))
+    offline.setTranslation(true, english, "auto")
+    offline.setTranslation(true, listOf(mapOf("target" to "xx")), "local")
+    assertThat(local.starts).isEmpty()
+    offline.setTranslation(true, english, "local")
+    assertThat(local.starts).containsExactly("en" to false)
+    offline.close()
+  }
+
+  @Test fun `regional tags from the host resolve to the picker model before probing or starting`() {
+    val local = FakeLocalPipeline(setOf("fr", "bo", "zh-CN"))
+    val offline = AndroidTranslationSession(store, { error("Cloud client opened") }, events::add,
+      unavailable::add, { local }, sottoOnly = true, bundledTargets = setOf("fr", "bo", "en", "zh-CN"))
+    for ((wire, code) in listOf("fr-FR" to "fr", "bo-IN" to "bo", "en-US" to "en",
+      "zh-Hant-TW" to "zh-TW", "zh-CN" to "zh-CN")) {
+      val pairs = listOf(mapOf("target" to wire))
+      assertThat(offline.probe(pairs, "local", false)["available"]).isEqualTo(true)
+      offline.setTranslation(true, pairs, "local")
+      assertThat(local.starts.last()).isEqualTo(code to false)
+    }
+    assertThat(unavailable).isEmpty()
     offline.close()
   }
 
@@ -294,7 +322,7 @@ class AndroidTranslationSessionTest {
     override fun close() { closed = true }
   }
 
-  private class FakeLocalPipeline : LocalTranslationPipelineClient {
+  private class FakeLocalPipeline(private val extraTargets: Set<String> = emptySet()) : LocalTranslationPipelineClient {
     override var onEvent: ((Map<String, Any>) -> Unit)? = null
     override var onUnavailable: ((String) -> Unit)? = null
     var modelAvailable = true
@@ -303,12 +331,12 @@ class AndroidTranslationSessionTest {
     var stops = 0
     var closed = false
     override fun probe(targetWireTag: String): GeminiTranslationConfig.ProbeDecision? {
-      LocalTranslationDirection.forTarget(targetWireTag) ?: return null
+      if (targetWireTag !in extraTargets && LocalTranslationDirection.forTarget(targetWireTag) == null) return null
       return if (modelAvailable) GeminiTranslationConfig.ProbeDecision(true, "android-local")
       else GeminiTranslationConfig.ProbeDecision(false, "local-stt-model-missing")
     }
     override fun start(targetWireTag: String, secondaryFallback: Boolean): Boolean {
-      if (LocalTranslationDirection.forTarget(targetWireTag) == null || !modelAvailable) return false
+      if (probe(targetWireTag)?.available != true) return false
       starts.add(targetWireTag to secondaryFallback)
       return true
     }

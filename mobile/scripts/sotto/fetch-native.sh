@@ -13,6 +13,7 @@ DOWNLOAD_DIR="$WORK_DIR/downloads"
 mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR/jniLibs/arm64-v8a" \
   "$STAGE_DIR/assets/stt_models/en-zipformer-320" \
   "$STAGE_DIR/assets/stt_models/en-kroko" \
+  "$STAGE_DIR/offline/assets/stt_models/zh" \
   "$STAGE_DIR/packs/aimodels/src/main/assets/models" \
   "$STAGE_DIR/offline/assets/licenses"
 
@@ -31,6 +32,13 @@ NANO_FILE="cohere-transcribe-2.0-nano-Q8_0.gguf"
 NANO_URL="https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/$NANO_FILE"
 NANO_SHA256="2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89"
 
+# LMT-60 GGUF (mradermacher conversion of NiuTrans/LMT-60-0.6B
+# @dd189845cdc73346cef33c7a94f4b8bd8efdd4eb, Apache-2.0).
+LMT_REV="86942b9f925bfccd4196d4982578b46413a1f73f"
+LMT_FILE="LMT-60-0.6B.Q4_K_M.gguf"
+LMT_URL="https://huggingface.co/mradermacher/LMT-60-0.6B-GGUF/resolve/$LMT_REV/$LMT_FILE"
+LMT_SHA256="743c6cdc13294b5c470ec0e89e79d64f96ef0cab94ce1285c78da4dc0f56be5c"
+
 ZIPFORMER_REV="672fbf1b30579d6585301139bb363f42a0ad4a24"
 ZIPFORMER_BASE="https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/$ZIPFORMER_REV"
 ZIPFORMER_ENCODER_SHA256="563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1"
@@ -45,6 +53,17 @@ KROKO_ENCODER_SHA256="d4881c57449d581e0770fd53fa66c2fdc6cd167d92ece7c715e603defc
 KROKO_DECODER_SHA256="455ba38466fce8d5a57e7db68a323b684079ca4d9e1dd93a740d9b2429aae3b1"
 KROKO_JOINER_SHA256="d406f616736350e2a7df3e39398b78eb2fc1a2ca6973a19d3853fa3227e25b52"
 KROKO_TOKENS_SHA256="396dbeb5f4858875690716084f54e90d339679d0ba3e6b5b584f3d7589254d2d"
+
+# Mandarin streaming Zipformer (int8), converted from
+# yuekai/icefall-asr-multi-zh-hans-zipformer-large (k2-fsa/icefall).
+# Upstream names encoder.int8.onnx/joiner.int8.onnx are normalized to
+# encoder.onnx/joiner.onnx in the staged stt_models/zh directory.
+ZH_REV="a65c41b60ff6b0a4da38b0e64eabf038861c2318"
+ZH_BASE="https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/$ZH_REV"
+ZH_ENCODER_SHA256="5ac51e27981bb4dab01bb9be4958453ba50c3b61c063ddda0eab23fd3671aa4f"
+ZH_DECODER_SHA256="06522ad63cec0fdf6809f4e1db9bb4f7d710c34582e3b35db62ac60eccafac7e"
+ZH_JOINER_SHA256="b34584dc6f561089e1d747fedebb3765f2caa72c927ef54d7ca55e5ae40a814b"
+ZH_TOKENS_SHA256="6193c7ea1c96d0d9a1e9652789b40d13a8a913b434a5451e93158f5a09fd6652"
 
 APACHE_SHA256="cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 
@@ -100,8 +119,10 @@ fetch_git "$TRANSCRIBE_REPO" "$TRANSCRIBE_SHA" "$WORK_DIR/transcribe.cpp"
 # --- Models -------------------------------------------------------------------
 fetch_file "$SOTTO_URL" "$DOWNLOAD_DIR/$SOTTO_FILE" "$SOTTO_SHA256"
 fetch_file "$NANO_URL" "$DOWNLOAD_DIR/$NANO_FILE" "$NANO_SHA256"
+fetch_file "$LMT_URL" "$DOWNLOAD_DIR/$LMT_FILE" "$LMT_SHA256"
 cp "$DOWNLOAD_DIR/$SOTTO_FILE" "$STAGE_DIR/packs/aimodels/src/main/assets/models/$SOTTO_FILE"
 cp "$DOWNLOAD_DIR/$NANO_FILE" "$STAGE_DIR/packs/aimodels/src/main/assets/models/$NANO_FILE"
+cp "$DOWNLOAD_DIR/$LMT_FILE" "$STAGE_DIR/packs/aimodels/src/main/assets/models/$LMT_FILE"
 
 # --- Streaming Zipformer (320 ms chunks) --------------------------------------
 ZIPFORMER_DIR="$STAGE_DIR/assets/stt_models/en-zipformer-320"
@@ -125,6 +146,15 @@ verify_sha256 "$KROKO_DIR/decoder.onnx" "$KROKO_DECODER_SHA256"
 verify_sha256 "$KROKO_DIR/joiner.onnx" "$KROKO_JOINER_SHA256"
 verify_sha256 "$KROKO_DIR/tokens.txt" "$KROKO_TOKENS_SHA256"
 
+# --- Mandarin streaming Zipformer (offline base assets only) ------------------
+# Staged under offline/assets (not assets/) so the zh transducer ships in the
+# offline base APK only; Live builds never see it.
+ZH_DIR="$STAGE_DIR/offline/assets/stt_models/zh"
+fetch_file "$ZH_BASE/encoder.int8.onnx" "$ZH_DIR/encoder.onnx" "$ZH_ENCODER_SHA256"
+fetch_file "$ZH_BASE/decoder.onnx" "$ZH_DIR/decoder.onnx" "$ZH_DECODER_SHA256"
+fetch_file "$ZH_BASE/joiner.int8.onnx" "$ZH_DIR/joiner.onnx" "$ZH_JOINER_SHA256"
+fetch_file "$ZH_BASE/tokens.txt" "$ZH_DIR/tokens.txt" "$ZH_TOKENS_SHA256"
+
 # --- Licenses -------------------------------------------------------------------
 LICENSE_DIR="$STAGE_DIR/offline/assets/licenses"
 cp "$WORK_DIR/transcribe.cpp/LICENSE" "$LICENSE_DIR/transcribe.cpp.txt"
@@ -138,6 +168,8 @@ cat > "$LICENSE_DIR/models.txt" <<EOF
 Sotto-EN-ZH-TW-0.6B Q5_K_M — Aiden1020/Sotto-EN-ZH-TW-0.6B, revision d781691879b9c6bcc8c2fba56ca60160913c95eb. Apache-2.0; see Sotto-NOTICE.txt.
 Cohere Transcribe 2 Nano Q8_0 — CohereLabs/cohere-transcribe-2.0-nano, converted by handy-computer, revision e964315c3683c5c767418452ccce0819f455ac11. Apache-2.0.
 Streaming Zipformer EN — csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26, revision $ZIPFORMER_REV. Apache-2.0.
+LMT-60-0.6B Q4_K_M — mradermacher/LMT-60-0.6B-GGUF, revision $LMT_REV, quantized by mradermacher from NiuTrans/LMT-60-0.6B (revision dd189845cdc73346cef33c7a94f4b8bd8efdd4eb) and NiuTrans/LMT-60-sft-data. Upstream NiuTrans/LMT-60-0.6B is Apache-2.0; see Apache-2.0.txt.
+Streaming Zipformer ZH (Mandarin, int8) — csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30, revision $ZH_REV, converted from yuekai/icefall-asr-multi-zh-hans-zipformer-large (training code: k2-fsa/icefall). Apache-2.0; see Apache-2.0.txt.
 EOF
 
 echo "FETCH_OK work=$WORK_DIR stage=$STAGE_DIR"

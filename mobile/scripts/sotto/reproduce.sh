@@ -18,7 +18,7 @@ for pass in first second; do
   bash "$dir/mobile/scripts/sotto/release.sh" "$work/cache" "$dir/build" "$dir/out"
   (cd "$dir/out" && shasum -a 256 -c SHA256SUMS.txt)
 done
-for artifact in Easy2See-unsigned.apk easy2see-3.7.0-play.aab SHA256SUMS.txt; do
+for artifact in Easy2See-unsigned.apk easy2see-3.7.1-play.aab SHA256SUMS.txt; do
   cmp "$work/first/out/$artifact" "$work/second/out/$artifact"
 done
 cp "$work/first/out/"* "$out/"

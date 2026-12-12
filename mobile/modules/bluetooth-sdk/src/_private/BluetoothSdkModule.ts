@@ -344,6 +344,8 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
    * Never returns the secret key string itself.
    */
   getGeminiApiKeyStatus(): Promise<GeminiApiKeyStatus>
+  getTranslationLexicon(): Promise<string>
+  setTranslationLexicon(text: string): Promise<void>
 
   /**
    * Save (trimmed non-empty) or clear (empty string) the runtime Gemini API

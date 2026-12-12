@@ -25,10 +25,12 @@ import kotlin.Unit;
 /** Exercise the release pipeline with a bundled public 16 kHz mono s16le sample, never a live mic. */
 public final class SpeechTest extends Instrumentation {
   private boolean testMemo;
+  private String language = "zh-TW";
 
   @Override public void onCreate(Bundle args) {
     super.onCreate(args);
     testMemo = args != null && "true".equals(args.getString("memo"));
+    if (args != null) language = args.getString("target", "zh-TW");
     start();
   }
 
@@ -69,7 +71,9 @@ public final class SpeechTest extends Instrumentation {
             result.putString("backend", message);
             loaded.countDown();
           }
-          if (message.contains("selected backend=sotto")) loaded.countDown();
+          if (message.contains("selected backend=sotto") || message.contains("selected backend=lmt")) {
+            loaded.countDown();
+          }
           if (message.equals("AndroidLocalTranslate: speech ready")) speechReady.countDown();
           if (message.startsWith("AndroidLocalTranslate: verified speech model=")) {
             result.putString("speechModel", message.substring(message.indexOf('=') + 1));
@@ -83,7 +87,9 @@ public final class SpeechTest extends Instrumentation {
           }
           return Unit.INSTANCE;
         });
-    try (InputStream audio = getContext().getAssets().open("english.pcm")) {
+    boolean mandarin = "en".equals(language);
+    boolean taiwan = "zh-TW".equals(language);
+    try (InputStream audio = getContext().getAssets().open(mandarin ? "mandarin.pcm" : "english.pcm")) {
       if (getTargetContext().checkSelfPermission("android.permission.INTERNET")
           == PackageManager.PERMISSION_GRANTED) throw new AssertionError("Network enabled");
       MemoMindOne memo = testMemo ? connectMemo() : null;
@@ -100,14 +106,15 @@ public final class SpeechTest extends Instrumentation {
         return Unit.INSTANCE;
       });
       start = SystemClock.elapsedRealtime();
-      if (!pipeline.start("zh-TW", false)) throw new AssertionError("Speech model unavailable");
-      if (!loaded.await(45, TimeUnit.SECONDS)) throw new AssertionError("Sotto did not load");
-      if (result.containsKey("backend")) throw new AssertionError("Sotto initialization failed");
+      if (!pipeline.start(language, false)) throw new AssertionError("Speech model unavailable");
+      if (!loaded.await(45, TimeUnit.SECONDS)) throw new AssertionError("Translator did not load");
+      if (result.containsKey("backend")) throw new AssertionError("Translator initialization failed");
       result.putLong("loadMs", SystemClock.elapsedRealtime() - start);
       if (!speechReady.await(45, TimeUnit.SECONDS)) throw new AssertionError("Sherpa did not initialize");
-      File model = new File(getTargetContext().getFilesDir(), "models/Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf");
+      File model = new File(getTargetContext().getFilesDir(), taiwan ?
+          "models/Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf" : "models/LMT-60-0.6B.Q4_K_M.gguf");
       if (!model.getName().equals(result.getString("selectedModel")) || !model.canRead()) {
-        throw new AssertionError("Bundled Sotto was not selected");
+        throw new AssertionError("Expected model was not selected: " + model.getName());
       }
       result.putLong("modelBytes", model.length());
       result.putLong("readyMs", SystemClock.elapsedRealtime() - start);
@@ -131,15 +138,18 @@ public final class SpeechTest extends Instrumentation {
       if (nanoFinal.get() != 0) result.putLong("correctionMs", nanoFinal.get() - endOfSpeech);
       String source = (String) caption.get("originalText");
       String target = (String) caption.get("text");
-      if (!"zh-TW".equals(caption.get("targetLanguage")) ||
+      if (!language.equals(caption.get("targetLanguage")) ||
           !"android-local".equals(caption.get("provider")) || source == null || source.isEmpty() ||
-          target == null || !target.matches("(?s).*\\p{IsHan}.*")) {
-        throw new AssertionError("Expected an English and zh-TW caption pair");
+          target == null || target.isEmpty() || target.equals(source) ||
+          (taiwan && !target.matches("(?s).*\\p{IsHan}.*")) ||
+          (mandarin && (!source.matches("(?s).*\\p{IsHan}.*") || !target.matches("(?s).*[a-zA-Z].*"))) ||
+          ("es".equals(language) && !target.toLowerCase(java.util.Locale.ROOT).contains("país"))) {
+        throw new AssertionError("Wrong caption for " + language + ": " + source + " => " + target);
       }
-      result.putString("english", source);
-      result.putString("zh-TW", target);
-      if (nanoFinal.get() == 0) throw new AssertionError("No Nano final pass");
-      if (!source.toLowerCase(java.util.Locale.ROOT).replaceAll("[.?!]+$", "").endsWith("your country")) {
+      result.putString(mandarin ? "zh-TW" : "english", source);
+      result.putString(language, target);
+      if (!mandarin && nanoFinal.get() == 0) throw new AssertionError("No Nano final pass");
+      if (!mandarin && !source.toLowerCase(java.util.Locale.ROOT).replaceAll("[.?!]+$", "").endsWith("your country")) {
         throw new AssertionError("Final word split across turns");
       }
       if (memo != null) {

@@ -7,7 +7,7 @@ out="${3:?missing output directory}"
 stage="$build/stage"
 cd "$(dirname "$0")/../.."
 export CI=1 EASY2SEE=1 EASY2SEE_SOTTO_ONLY=1 EXPO_NO_DOTENV=1 EXPO_NO_TELEMETRY=1
-export MENTRAOS_PINNED_BUILD_NUMBER=307000001 SENTRY_DISABLE_AUTO_UPLOAD=true
+export MENTRAOS_PINNED_BUILD_NUMBER=307010001 SENTRY_DISABLE_AUTO_UPLOAD=true
 export TZ=UTC SOURCE_DATE_EPOCH=1704067200
 unset NODE_ENV MENTRA_MOBILE_FINGERPRINT
 mkdir -p "$out" "$build"
@@ -27,9 +27,9 @@ bash scripts/sotto/build-native.sh "$cache" "$stage" "$build/native"
 cd android
 gradle=(./gradlew --no-daemon --no-build-cache --console plain --max-workers=8
   -I ../scripts/sotto/local.gradle -PsottoStage="$stage" -PsottoVersionCode="$MENTRAOS_PINNED_BUILD_NUMBER"
-  -PsottoVersionName=3.7.0 -PreactNativeArchitectures=arm64-v8a)
+  -PsottoVersionName=3.7.1 -PreactNativeArchitectures=arm64-v8a)
 "${gradle[@]}" -Peasy2seeOfflineAppId=app.easy2see :app:assembleRelease
 cp app/build/outputs/apk/release/app-release-unsigned.apk "$out/Easy2See-unsigned.apk"
 "${gradle[@]}" -Peasy2seeOfflineAppId=org.audreyt.easy2see :app:clean :app:bundleRelease
-cp app/build/outputs/bundle/release/app-release.aab "$out/easy2see-3.7.0-play.aab"
-(cd "$out" && shasum -a 256 Easy2See-unsigned.apk easy2see-3.7.0-play.aab > SHA256SUMS.txt)
+cp app/build/outputs/bundle/release/app-release.aab "$out/easy2see-3.7.1-play.aab"
+(cd "$out" && shasum -a 256 Easy2See-unsigned.apk easy2see-3.7.1-play.aab > SHA256SUMS.txt)

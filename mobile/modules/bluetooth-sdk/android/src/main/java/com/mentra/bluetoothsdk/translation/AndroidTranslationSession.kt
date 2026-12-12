@@ -51,6 +51,7 @@ internal class AndroidTranslationSession(
   private val createLocalPipeline: (() -> LocalTranslationPipelineClient)? = null,
   private val log: (String) -> Unit = {},
   private val sottoOnly: Boolean = false,
+  private val bundledTargets: Set<String> = SottoTranslator.targets.keys,
 ) : AutoCloseable {
   private var client: TranslationSessionClient? = null
   @Volatile private var localPipeline: LocalTranslationPipelineClient? = null
@@ -70,8 +71,20 @@ internal class AndroidTranslationSession(
     }
   }
 
-  private fun firstTarget(pairs: List<Map<String, String>>): String? =
-    pairs.firstNotNullOfOrNull { it["target"]?.trim()?.takeIf(String::isNotEmpty) }
+  private fun firstTarget(pairs: List<Map<String, String>>): String? {
+    val wire = pairs.firstNotNullOfOrNull { it["target"]?.trim()?.takeIf(String::isNotEmpty) } ?: return null
+    if (!sottoOnly) return wire
+    // The host expands picker codes to BCP-47 (e.g. fr-FR, bo-IN, en-US).
+    val tag = wire.replace('_', '-').lowercase()
+    return when (val code = tag.substringBefore('-')) {
+      "zh" -> if (LocalTranslationDirection.forTarget(tag) == LocalTranslationDirection.EN_TO_ZH_TW) "zh-TW" else "zh-CN"
+      "nb" -> "no"
+      "fil" -> "tl"
+      "iw" -> "he"
+      "in" -> "id"
+      else -> code
+    }
+  }
 
   fun probe(pairs: List<Map<String, String>>, engine: String?, online: Boolean): Map<String, Any> {
     val verdict = verdict(pairs, TranslationEngineMode.fromWireValue(engine), online)
@@ -85,7 +98,7 @@ internal class AndroidTranslationSession(
   ): GeminiTranslationConfig.ProbeDecision {
     val target = firstTarget(pairs)
     if (sottoOnly && (engine != TranslationEngineMode.LOCAL || target == null ||
-        LocalTranslationDirection.forTarget(target) != LocalTranslationDirection.EN_TO_ZH_TW)) {
+        (target != "zh-TW" && target !in bundledTargets))) {
       return GeminiTranslationConfig.ProbeDecision(false, "android-local-translation-unavailable")
     }
     if (engine == TranslationEngineMode.LOCAL) {

@@ -23,7 +23,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Supported Android on-device translation directions (EN <-> zh-TW). */
+/** The multilingual GGUF uses the same English recognizer as Sotto. */
 internal enum class LocalTranslationDirection(
   val sourceTag: String,
   val targetTag: String,
@@ -33,6 +33,7 @@ internal enum class LocalTranslationDirection(
   val legacySttModelCode: String? = null,
 ) {
   EN_TO_ZH_TW("en-US", "zh-TW", sttModelCode = "en-kroko", legacySttModelCode = "en"),
+  EN_TO_MULTILINGUAL("en-US", "", sttModelCode = "en-kroko", legacySttModelCode = "en"),
   ZH_TO_EN("zh-TW", "en", sttModelCode = "zh"),
   ;
 
@@ -170,6 +171,7 @@ internal class GeminiNanoTranslator(
         "Translate the following English speech transcript into natural Taiwan Traditional Chinese (繁體中文). Output ONLY the translation without quotes or explanation.\n\n$text"
       LocalTranslationDirection.ZH_TO_EN ->
         "Translate the following Mandarin Chinese speech transcript into natural English. Output ONLY the translation without quotes or explanation.\n\n$text"
+      LocalTranslationDirection.EN_TO_MULTILINGUAL -> error("Multilingual targets require the bundled translator")
     }
 
     internal fun cleanModelOutput(raw: String, direction: LocalTranslationDirection): String? {
@@ -208,6 +210,7 @@ internal class MlKitLocalTranslator(
     val (src, dst) = when (direction) {
       LocalTranslationDirection.EN_TO_ZH_TW -> TranslateLanguage.ENGLISH to TranslateLanguage.CHINESE
       LocalTranslationDirection.ZH_TO_EN -> TranslateLanguage.CHINESE to TranslateLanguage.ENGLISH
+      LocalTranslationDirection.EN_TO_MULTILINGUAL -> return null
     }
     try {
       Translation.getClient(

@@ -986,6 +986,18 @@ class BluetoothSdkModule : Module() {
             }
         }
 
+        AsyncFunction("getTranslationLexicon") Coroutine { ->
+            withContext(Dispatchers.IO) {
+                com.mentra.bluetoothsdk.translation.TaiwanLexicon.read(Bridge.getContext().filesDir)
+            }
+        }
+
+        AsyncFunction("setTranslationLexicon") Coroutine { text: String ->
+            withContext(Dispatchers.IO) {
+                com.mentra.bluetoothsdk.translation.TaiwanLexicon.save(Bridge.getContext().filesDir, text)
+            }
+        }
+
         AsyncFunction("getGeminiApiKeyStatus") Coroutine { ->
             withContext(Dispatchers.IO) {
                 requireNotNull(deviceManager).getGeminiApiKeyStatus()

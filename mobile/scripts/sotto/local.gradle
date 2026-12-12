@@ -71,6 +71,11 @@ gradle.beforeProject { p ->
         def packAssets = new File(stage, 'packs/aimodels/src/main/assets/models')
         assert new File(packAssets, 'Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf').isFile() : 'AI pack is missing the Sotto model; run fetch-native.sh into this stage'
         assert new File(packAssets, 'cohere-transcribe-2.0-nano-Q8_0.gguf').isFile() : 'AI pack is missing the Nano model; run fetch-native.sh into this stage'
+        assert new File(packAssets, 'LMT-60-0.6B.Q4_K_M.gguf').isFile() : 'AI pack is missing the LMT model; run fetch-native.sh into this stage'
+        // Mandarin transducer ships in the offline base assets only (never Live).
+        ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'].each { filename ->
+          assert new File(stage, "offline/assets/stt_models/zh/${filename}").isFile() : 'Offline base is missing the Mandarin speech model; run fetch-native.sh into this stage'
+        }
         assert !new File(stage, 'offline/assets/models').exists() : 'Stale base models found'
         if (playBundle) {
           android.assetPacks = [':aimodels']

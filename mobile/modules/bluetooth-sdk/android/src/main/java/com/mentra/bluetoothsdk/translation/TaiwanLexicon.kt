@@ -1,0 +1,82 @@
+package com.mentra.bluetoothsdk.translation
+
+import com.mentra.bluetoothsdk.BuildConfig
+import java.io.File
+import java.util.Locale
+
+/** Protect names in the translation only. Match each complete ASR revision from scratch. */
+internal class TaiwanLexicon private constructor(private val terms: Map<String, String>) {
+  companion object {
+    private const val FILE = "translation-lexicon.txt"
+    private val spaces = Regex("\\s+")
+    private val marker = Regex("\\[NAME_(\\d+)]")
+
+    fun parse(text: String): TaiwanLexicon {
+      require(text.toByteArray().size <= 65536) { "Glossary exceeds 64 KiB" }
+      val entries = mutableMapOf<String, String>()
+      text.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, raw ->
+        val line = raw.trim()
+        require('\u0000' !in line) { "Line ${index + 1}: invalid character" }
+        if (line.isEmpty() || line.startsWith('#')) return@forEachIndexed
+        val parts = line.split("=>", limit = 3).map(String::trim)
+        require(parts.size == 2 && parts.none(String::isEmpty)) { "Line ${index + 1}: expected source => translation" }
+        val key = spaces.replace(parts[0], " ").lowercase(Locale.ROOT)
+        require(entries.put(key, parts[1]) == null) { "Line ${index + 1}: duplicate source" }
+      }
+      return TaiwanLexicon(entries)
+    }
+
+    fun read(dir: File): String {
+      val file = File(dir, FILE)
+      return if (file.exists()) file.readText() else BuildConfig.DEFAULT_TRANSLATION_LEXICON
+    }
+
+    fun save(dir: File, text: String) {
+      parse(text)
+      val staged = File.createTempFile("lexicon-", ".tmp", dir)
+      try {
+        staged.writeText(text)
+        check(staged.renameTo(File(dir, FILE))) { "Could not save glossary" }
+      } finally {
+        staged.delete()
+      }
+    }
+  }
+
+  private val pattern = if (terms.isEmpty()) null else terms.keys.sortedByDescending { it.length }
+    .joinToString("|") { name -> name.split(' ').joinToString("\\s+") { Regex.escape(it) } }
+    .let { Regex("(?<![\\p{L}\\p{N}_])(?:$it)(?![\\p{L}\\p{N}_])", RegexOption.IGNORE_CASE) }
+
+  fun translate(text: String, infer: (String) -> String?): String? {
+    if (pattern == null) return infer(text)
+    val matches = pattern.findAll(text).toList()
+    if (matches.isEmpty()) return infer(text)
+    val names = matches.map { match ->
+      terms.getValue(spaces.replace(match.value, " ").lowercase(Locale.ROOT))
+    }
+    if (matches.singleOrNull()?.value == text) return names.single()
+
+    // Keep the sentence intact for natural word order. Never expose a lost,
+    // duplicated or invented placeholder if the model rewrites the markup.
+    if (!marker.containsMatchIn(text)) {
+      var index = 0
+      val masked = pattern.replace(text) { "[NAME_${index++}]" }
+      val result = infer(masked) ?: return null
+      val ids = marker.findAll(result).map { it.groupValues[1].toIntOrNull() }.toList()
+      if (ids.size == names.size && ids.toSet() == names.indices.toSet()) {
+        return marker.replace(result) { names[it.groupValues[1].toInt()] }
+      }
+    }
+    val result = StringBuilder()
+    var start = 0
+    for ((i, match) in matches.withIndex()) {
+      val before = text.substring(start, match.range.first).trim()
+      if (before.isNotEmpty()) result.append(infer(before) ?: return null)
+      result.append(names[i])
+      start = match.range.last + 1
+    }
+    val tail = text.substring(start).trim()
+    if (tail.isNotEmpty()) result.append(infer(tail) ?: return null)
+    return result.toString()
+  }
+}

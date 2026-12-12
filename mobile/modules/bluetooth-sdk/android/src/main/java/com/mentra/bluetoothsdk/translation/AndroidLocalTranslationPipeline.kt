@@ -51,7 +51,7 @@ internal class AndroidLocalModelLocator(
   constructor(context: Context) : this(File(context.applicationContext.filesDir, "stt_models"))
 
   fun resolveModelDir(direction: LocalTranslationDirection): File? {
-    if (direction == LocalTranslationDirection.EN_TO_ZH_TW) {
+    if (direction != LocalTranslationDirection.ZH_TO_EN) {
       val fast = File(modelsRoot, "en-zipformer-320")
       if (isValidSherpaDir(fast)) return fast
     }
@@ -117,7 +117,7 @@ internal class SherpaLocalSpeechInput(
     )
     val nano = File(context.filesDir, "models/${NanoFinalPass.NAME}")
     val bundled = context.isEasy2SeeOfflineApp()
-    if (direction == LocalTranslationDirection.EN_TO_ZH_TW && (bundled || nano.isFile)) {
+    if (direction != LocalTranslationDirection.ZH_TO_EN && (bundled || nano.isFile)) {
       next.finalPassFactory = {
         if (bundled) nano.installBundledModel { context.openBundledModel("models/${nano.name}") }
         NanoFinalPass.open(context, nano, log)
@@ -189,6 +189,9 @@ internal class AndroidLocalTranslationPipeline(
   private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val log: (String) -> Unit = {},
   private val createSotto: () -> SottoTranslator? = { null },
+  private val offlineTargets: Map<String, String> = emptyMap(),
+  private val createMultilingual: (String) -> SottoTranslator? = { null },
+  private val bundledModelPresent: (String) -> Boolean = { true },
 ) : LocalTranslationPipelineClient {
 
   constructor(context: Context, log: (String) -> Unit = {}) : this(
@@ -200,6 +203,15 @@ internal class AndroidLocalTranslationPipeline(
     ),
     log = log,
     createSotto = { SottoTranslator.forApp(context.applicationContext, log) },
+    offlineTargets = if (context.isEasy2SeeOfflineApp()) SottoTranslator.targets else emptyMap(),
+    createMultilingual = { target -> SottoTranslator.multilingual(context.applicationContext, target, log) },
+    bundledModelPresent = { name ->
+      !context.isEasy2SeeOfflineApp() || try {
+        context.openBundledModel("models/$name").use { true }
+      } catch (_: java.io.IOException) {
+        false
+      }
+    },
   )
 
   override var onEvent: ((Map<String, Any>) -> Unit)? = null
@@ -239,22 +251,41 @@ internal class AndroidLocalTranslationPipeline(
 
   private fun nextUtteranceId(): String = "al-${utteranceCounter.incrementAndGet()}"
 
+  private fun directionFor(target: String): LocalTranslationDirection? {
+    if (offlineTargets.isEmpty()) return LocalTranslationDirection.forTarget(target)
+    if (target == "zh-TW") return LocalTranslationDirection.EN_TO_ZH_TW
+    if (target !in offlineTargets) return null
+    return if (target == "en") LocalTranslationDirection.ZH_TO_EN else LocalTranslationDirection.EN_TO_MULTILINGUAL
+  }
+
   override fun probe(targetWireTag: String): GeminiTranslationConfig.ProbeDecision? {
-    val direction = LocalTranslationDirection.forTarget(targetWireTag) ?: return null
+    val direction = directionFor(targetWireTag) ?: return null
     if (!speech.hasModel(direction)) {
       return GeminiTranslationConfig.ProbeDecision(false, "local-stt-model-missing")
+    }
+    if (offlineTargets.isNotEmpty()) {
+      val model = if (direction == LocalTranslationDirection.EN_TO_ZH_TW) SottoTranslator.SOTTO else SottoTranslator.LMT
+      if (!bundledModelPresent(model) ||
+          (direction != LocalTranslationDirection.ZH_TO_EN && !bundledModelPresent(NanoFinalPass.NAME))) {
+        return GeminiTranslationConfig.ProbeDecision(false, "local-translation-model-missing")
+      }
     }
     return GeminiTranslationConfig.ProbeDecision(true, "android-local")
   }
 
   override fun start(targetWireTag: String, secondaryFallback: Boolean): Boolean {
-    val direction = LocalTranslationDirection.forTarget(targetWireTag) ?: return false
+    val direction = directionFor(targetWireTag) ?: return false
     if (!speech.hasModel(direction)) {
       log("AndroidLocalTranslate: missing Sherpa model ${direction.sttModelCode} for target=$targetWireTag secondary=$secondaryFallback")
       return false
     }
 
-    val sotto = if (direction == LocalTranslationDirection.EN_TO_ZH_TW) createSotto() else null
+    val sotto = when {
+      direction == LocalTranslationDirection.EN_TO_ZH_TW -> createSotto()
+      offlineTargets.isNotEmpty() -> createMultilingual(offlineTargets.getValue(targetWireTag))
+      else -> null
+    }
+    if (offlineTargets.isNotEmpty() && sotto == null) return false
     val gen: Long
     synchronized(stateLock) {
       resetStateLocked()

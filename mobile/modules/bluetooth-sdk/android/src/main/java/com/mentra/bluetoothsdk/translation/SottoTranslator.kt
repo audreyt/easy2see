@@ -63,6 +63,8 @@ internal class SottoTranslator(
   private val log: (String) -> Unit,
   private val expectedSha256: String = MODELS.getValue(model.name),
   private val bundledAsset: (() -> InputStream)? = null,
+  private val readLexicon: () -> String = { BuildConfig.DEFAULT_TRANSLATION_LEXICON },
+  private val multilingualTarget: String? = null,
   private val bindings: () -> SottoBindings = { SottoNative },
 ) {
   private val ready = CompletableDeferred<Boolean>()
@@ -70,6 +72,7 @@ internal class SottoTranslator(
   private var handle = 0L
   private val history = ArrayDeque<String>()
   private var lastPartial: Pair<String, String>? = null
+  private lateinit var lexicon: TaiwanLexicon
 
   /** Hold the slot until close so a quick restart cannot load two copies of the model. */
   suspend fun run(slot: Mutex) {
@@ -104,6 +107,7 @@ internal class SottoTranslator(
   private suspend fun open(): Boolean {
     val coroutine = currentCoroutineContext()
     val verified = attempt("verify") {
+      if (multilingualTarget == null) lexicon = TaiwanLexicon.parse(readLexicon())
       bundledAsset?.let { model.installBundledModel(it) }
       model.matchesSha256(expectedSha256) { coroutine.ensureActive() }
     } ?: return false
@@ -119,7 +123,7 @@ internal class SottoTranslator(
       return false
     }
     synchronized(nativeLock) { handle = opened }
-    log("AndroidLocalTranslate: selected backend=sotto")
+    log("AndroidLocalTranslate: selected backend=${if (multilingualTarget == null) "sotto" else "lmt"}")
     log("AndroidLocalTranslate: verified model=${model.name}")
     return true
   }
@@ -128,16 +132,24 @@ internal class SottoTranslator(
     if (!ready.await()) return null
     return synchronized(nativeLock) {
       if (handle == 0L) return@synchronized null
-      val prompt = "<|im_start|>user\nCTX:\n" + history.joinToString("\n") +
-        "\n\nCUR:\n" + text + "<|im_end|>\n<|im_start|>assistant\n"
-      if (isFinal) {
+      val translated = lastPartial?.takeIf { it.first == text }?.second ?: if (multilingualTarget != null) {
+        val source = if (multilingualTarget == "English") "Chinese" else "English"
+        val prompt = "<|im_start|>user\nTranslate the following text from $source into $multilingualTarget:\n" +
+          "$source: $text\n$multilingualTarget:<|im_end|>\n<|im_start|>assistant\n"
+        attempt("translate") { bindings().translate(handle, prompt).trim() }
+      } else {
+        lexicon.translate(text) { source ->
+          val prompt = "<|im_start|>user\nCTX:\n" + history.joinToString("\n") +
+            "\n\nCUR:\n" + source + "<|im_end|>\n<|im_start|>assistant\n"
+          attempt("translate") { bindings().translate(handle, prompt).trim() }
+        }
+      }
+      if (multilingualTarget == null && isFinal) {
         if (history.size == MAX_CONTEXT_LINES) history.removeFirst()
         history.addLast(text)
       }
       // The final speech pass often confirms the very last partial verbatim.
-      val translated = lastPartial?.takeIf { it.first == prompt }?.second
-        ?: attempt("translate") { bindings().translate(handle, prompt).trim() }
-      lastPartial = if (!isFinal && !translated.isNullOrEmpty()) prompt to translated else null
+      lastPartial = if (!isFinal && !translated.isNullOrEmpty()) text to translated else null
       if (translated?.isEmpty() == true) {
         log("AndroidLocalTranslate: backend=sotto translate failed (empty-output)")
       }
@@ -158,20 +170,33 @@ internal class SottoTranslator(
   }
 
   companion object {
+    const val SOTTO = "Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf"
+    const val LMT = "LMT-60-0.6B.Q4_K_M.gguf"
+    val targets = BuildConfig.OFFLINE_TARGETS.associate { it[0] to it[1] }
     private const val MAX_CONTEXT_LINES = 3
     // Prefer the low-latency model when provisioned. Only the selected file is
     // opened and verified; a failed check must not silently switch models.
     private val MODELS = linkedMapOf(
-      "Sotto-EN-ZH-TW-0.6B-Q5_K_M.gguf" to "4c4fc4dc1eb08ddf1e2c27b329c48882071dfd53150bba04846fdc4e17bc671a",
+      SOTTO to "4c4fc4dc1eb08ddf1e2c27b329c48882071dfd53150bba04846fdc4e17bc671a",
       "Sotto-EN-ZH-TW-1.7B-Q5_K_M.gguf" to "f7e5c35d2dbb8674badd3321545bc21bb99a3f3443c49ae68a06dde0fe8762e6",
     )
+
+    fun multilingual(context: Context, target: String, log: (String) -> Unit): SottoTranslator {
+      val asset = "models/$LMT"
+      return SottoTranslator(File(context.filesDir, asset), log,
+        expectedSha256 = "743c6cdc13294b5c470ec0e89e79d64f96ef0cab94ce1285c78da4dc0f56be5c",
+        bundledAsset = { context.openBundledModel(asset) }, multilingualTarget = target)
+    }
 
     fun forApp(context: Context, log: (String) -> Unit): SottoTranslator? {
       if (context.isEasy2SeeOfflineApp()) {
         val asset = "models/${MODELS.keys.first()}"
-        return SottoTranslator(File(context.filesDir, asset), log, bundledAsset = { context.openBundledModel(asset) })
+        return SottoTranslator(File(context.filesDir, asset), log, bundledAsset = { context.openBundledModel(asset) },
+          readLexicon = { TaiwanLexicon.read(context.filesDir) })
       }
-      return locateModel(context.getExternalFilesDir(null))?.let { SottoTranslator(it, log) }
+      return locateModel(context.getExternalFilesDir(null))?.let {
+        SottoTranslator(it, log, readLexicon = { TaiwanLexicon.read(context.filesDir) })
+      }
     }
 
     fun locateModel(externalFilesDir: File?): File? {
