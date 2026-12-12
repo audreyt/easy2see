@@ -345,6 +345,11 @@ declare class BluetoothSdkNativeModule extends NativeModule<BluetoothSdkModuleEv
    */
   getGeminiApiKeyStatus(): Promise<GeminiApiKeyStatus>
   getTranslationLexicon(): Promise<string>
+  /**
+   * Persist the validated glossary and publish it into any active Android local
+   * translation session. Rejects with `code === "LEXICON_REFRESH_FAILED"` when
+   * persistence succeeded but live publication failed.
+   */
   setTranslationLexicon(text: string): Promise<void>
 
   /**

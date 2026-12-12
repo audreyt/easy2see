@@ -92,6 +92,10 @@ export function TranslationGlossary({
       dirtyRef.current = false
       setNotice("Saved on this device. 已儲存到此裝置，下一次翻譯生效。")
     } else {
+      if (result.errors.some((error) => error.code === "refresh-failed") && typeof result.text === "string") {
+        dirtyRef.current = false
+        setDraft(result.text)
+      }
       setRemoteErrors(
         result.errors.length > 0
           ? result.errors

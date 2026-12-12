@@ -8,6 +8,7 @@ jest.mock("@mentra/engine-host-internal", () => ({
 
 import {
   handleTranslationLexiconMessage,
+  TRANSLATION_LEXICON_REFRESH_FAILED_CODE,
   type TranslationLexiconFilePort,
   type TranslationLexiconModule,
 } from "@/components/miniapp/TranslationLexiconBridge"
@@ -83,7 +84,6 @@ function send(
   {
     native = makeNative(),
     files = makeFiles() as TranslationLexiconFilePort | null,
-    onLexiconChanged = jest.fn(() => Promise.resolve()),
     reply = jest.fn(),
     screen = ANDROID_SCREEN,
     documentUrl = ANDROID_SCREEN.uiOrigin,
@@ -91,7 +91,6 @@ function send(
   }: {
     native?: Partial<TranslationLexiconModule> | null
     files?: TranslationLexiconFilePort | null
-    onLexiconChanged?: jest.Mock
     reply?: jest.Mock
     screen?: MiniappScreen | null
     documentUrl?: string | undefined
@@ -105,7 +104,6 @@ function send(
     screen,
     native,
     files,
-    onLexiconChanged,
     reply,
   })
 }
@@ -138,20 +136,9 @@ describe("handleTranslationLexiconMessage", () => {
     expect(replyDetail(iosReply, IOS_SCREEN.uiUri)).toMatchObject({requestId: 7, supported: true, text: SEED})
   })
 
-  it("saves normalized text, then refreshes local translation, without logging entries", async () => {
+  it("saves normalized text through native storage without logging entries", async () => {
     const store = {text: ""}
-    const order: string[] = []
-    const native = makeNative(store, {
-      setTranslationLexicon: jest.fn((text: string) => {
-        order.push("set")
-        store.text = text
-        return Promise.resolve()
-      }),
-    })
-    const onLexiconChanged = jest.fn(() => {
-      order.push("refresh")
-      return Promise.resolve()
-    })
+    const native = makeNative(store)
     const logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined)
     const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined)
     const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined)
@@ -159,12 +146,12 @@ describe("handleTranslationLexiconMessage", () => {
 
     send(
       {action: "set", requestId: "set-1", text: "\uFEFF# c\r\nTenzin   Yangtso => 丹增央措\r\nTenzin => 丹增\r\n"},
-      {native, onLexiconChanged, reply},
+      {native, reply},
     )
     await flushMicrotasks()
 
     expect(store.text).toBe("Tenzin Yangtso => 丹增央措\nTenzin => 丹增\n")
-    expect(order).toEqual(["set", "refresh"])
+    expect(native.setTranslationLexicon).toHaveBeenCalledWith("Tenzin Yangtso => 丹增央措\nTenzin => 丹增\n")
     expect(replyDetail(reply, ANDROID_SCREEN.uiUri)).toMatchObject({
       action: "set",
       supported: true,
@@ -180,20 +167,18 @@ describe("handleTranslationLexiconMessage", () => {
     errorSpy.mockRestore()
   })
 
-  it("rejects invalid text at the host without touching native storage or refresh", async () => {
+  it("rejects invalid text at the host without touching native storage", async () => {
     const store = {text: SEED}
     const native = makeNative(store)
-    const onLexiconChanged = jest.fn(() => Promise.resolve())
     const reply = jest.fn()
 
     send(
       {action: "set", text: "Ok => 好\nno delimiter\nTENZIN => 丹增\nTenzin => 丹增\n"},
-      {native, onLexiconChanged, reply},
+      {native, reply},
     )
     await flushMicrotasks()
 
     expect(native.setTranslationLexicon).not.toHaveBeenCalled()
-    expect(onLexiconChanged).not.toHaveBeenCalled()
     expect(store.text).toBe(SEED)
     const detail = replyDetail(reply, ANDROID_SCREEN.uiUri)
     expect(detail).toMatchObject({action: "set", supported: true, ok: false})
@@ -203,52 +188,77 @@ describe("handleTranslationLexiconMessage", () => {
     ])
   })
 
-  it("keeps the previous glossary and hides native error text when saving fails", async () => {
+  it("keeps the previous glossary and hides native error text when persistence fails", async () => {
     const store = {text: SEED}
     const native = makeNative(store, {
       setTranslationLexicon: jest.fn(() => Promise.reject(new Error("disk /private/path 丹增 secret"))),
     })
-    const onLexiconChanged = jest.fn(() => Promise.resolve())
     const reply = jest.fn()
 
-    send({action: "set", text: "New => 新\n"}, {native, onLexiconChanged, reply})
+    send({action: "set", text: "After => saved\n"}, {native, reply})
     await flushMicrotasks()
 
     expect(store.text).toBe(SEED)
-    expect(onLexiconChanged).not.toHaveBeenCalled()
     const script = reply.mock.calls[0][0] as string
     expect(script).not.toContain("secret")
     expect(script).not.toContain("/private/path")
-    expect(replyDetail(reply, ANDROID_SCREEN.uiUri).errors).toEqual([expect.objectContaining({code: "save-failed"})])
+    const detail = replyDetail(reply, ANDROID_SCREEN.uiUri)
+    expect(detail.ok).toBe(false)
+    expect(detail.text).toBeUndefined()
+    expect(detail.errors).toEqual([
+      expect.objectContaining({
+        code: "save-failed",
+        message: "Could not save the glossary on this device. Your previous glossary is unchanged.",
+      }),
+    ])
   })
 
-  it("surfaces refresh failure without leaking the raw error after saving", async () => {
-    const store = {text: ""}
-    const native = makeNative(store)
-    const onLexiconChanged = jest.fn(() => Promise.reject(new Error("native /secret 丹增")))
+  it("distinguishes post-save native refresh failure from save failure and returns canonical saved text", async () => {
+    const store = {text: SEED}
+    const native = makeNative(store, {
+      setTranslationLexicon: jest.fn((text: string) => {
+        store.text = text
+        const error = Object.assign(new Error("native /secret 丹增"), {
+          code: TRANSLATION_LEXICON_REFRESH_FAILED_CODE,
+        })
+        return Promise.reject(error)
+      }),
+    })
     const reply = jest.fn()
 
-    send({action: "set", requestId: "set-refresh-failed", text: "New => 新\n"}, {native, onLexiconChanged, reply})
+    send({action: "set", requestId: "set-refresh-failed", text: "After   =>  saved\r\n"}, {native, reply})
     await flushMicrotasks()
 
-    expect(store.text).toBe("New => 新\n")
-    expect(onLexiconChanged).toHaveBeenCalledTimes(1)
+    expect(store.text).toBe("After => saved\n")
     const script = reply.mock.calls[0][0] as string
     expect(script).not.toContain("/secret")
     expect(script).not.toContain("secret")
     expect(script).not.toContain("丹增")
-    expect(script).not.toContain("native /secret")
     const detail = replyDetail(reply, ANDROID_SCREEN.uiUri)
     expect(detail).toMatchObject({
       action: "set",
       requestId: "set-refresh-failed",
       supported: true,
       ok: false,
-      text: "New => 新\n",
+      text: "After => saved\n",
     })
-    expect(detail.errors).toEqual([expect.objectContaining({code: "refresh-failed"})])
+    expect(detail.errors).toEqual([
+      expect.objectContaining({
+        code: "refresh-failed",
+        message:
+          "The glossary was saved, but the active translation session could not refresh. Restart translation to apply changes.",
+      }),
+    ])
     expect(JSON.stringify(detail)).not.toContain("secret")
     expect(JSON.stringify(detail)).not.toContain("丹增")
+
+    const statusReply = jest.fn()
+    send({action: "status", requestId: "after-refresh-failed"}, {native, reply: statusReply})
+    await flushMicrotasks()
+    expect(replyDetail(statusReply, ANDROID_SCREEN.uiUri)).toMatchObject({
+      ok: true,
+      text: "After => saved\n",
+    })
   })
 
   it("imports into a preview, then a save/status round-trip persists the normalized file", async () => {
@@ -393,27 +403,25 @@ describe("handleTranslationLexiconMessage", () => {
     const native = makeNative()
     const files = makeFiles()
     const reply = jest.fn()
-    const onLexiconChanged = jest.fn(() => Promise.resolve())
     const cases: Array<Parameters<typeof send>[1]> = [
-      {native, files, reply, onLexiconChanged, packageName: "com.mentra.captions"},
-      {native, files, reply, onLexiconChanged, screen: {...ANDROID_SCREEN, devBuild: true} as MiniappScreen},
-      {native, files, reply, onLexiconChanged, documentUrl: "https://example.invalid"},
-      {native, files, reply, onLexiconChanged, screen: null},
+      {native, files, reply, packageName: "com.mentra.captions"},
+      {native, files, reply, screen: {...ANDROID_SCREEN, devBuild: true} as MiniappScreen},
+      {native, files, reply, documentUrl: "https://example.invalid"},
+      {native, files, reply, screen: null},
     ]
     for (const options of cases) {
       expect(send({action: "set", text: SEED}, options)).toBe(true)
       expect(send({action: "import"}, options)).toBe(true)
       expect(send({action: "export", text: SEED}, options)).toBe(true)
     }
-    expect(send({action: "unknown"}, {native, files, reply, onLexiconChanged})).toBe(true)
-    expect(send({action: "set"}, {native, files, reply, onLexiconChanged})).toBe(true)
+    expect(send({action: "unknown"}, {native, files, reply})).toBe(true)
+    expect(send({action: "set"}, {native, files, reply})).toBe(true)
     await flushMicrotasks()
     expect(native.getTranslationLexicon).not.toHaveBeenCalled()
     expect(native.setTranslationLexicon).not.toHaveBeenCalled()
     expect(files.pickTextFile).not.toHaveBeenCalled()
     expect(files.writeShareFile).not.toHaveBeenCalled()
     expect(files.shareFile).not.toHaveBeenCalled()
-    expect(onLexiconChanged).not.toHaveBeenCalled()
     expect(reply).toHaveBeenCalledTimes(1)
     expect(replyDetail(reply, ANDROID_SCREEN.uiUri).errors).toEqual([
       expect.objectContaining({code: "invalid-payload"}),
@@ -429,7 +437,6 @@ describe("handleTranslationLexiconMessage", () => {
         screen: ANDROID_SCREEN,
         native: makeNative(),
         files: makeFiles(),
-        onLexiconChanged: jest.fn(() => Promise.resolve()),
         reply: jest.fn(),
       }),
     ).toBe(false)
@@ -441,7 +448,6 @@ describe("handleTranslationLexiconMessage", () => {
         screen: ANDROID_SCREEN,
         native: makeNative(),
         files: makeFiles(),
-        onLexiconChanged: jest.fn(() => Promise.resolve()),
         reply: jest.fn(),
       }),
     ).toBe(false)

@@ -67,14 +67,28 @@ internal class SottoTranslator(
   private val multilingualTarget: String? = null,
   private val bindings: () -> SottoBindings = { SottoNative },
 ) {
+  internal data class TranslationResult(
+    val text: String,
+    val lexiconRevision: Long,
+  )
+
+  private data class PendingLexicon(
+    val revision: Long,
+    val lexicon: TaiwanLexicon,
+  )
+
   private val ready = CompletableDeferred<Boolean>()
   private val nativeLock = Any()
+  private val lexiconLock = Any()
   private var handle = 0L
   private val history = ArrayDeque<String>()
   private var lastPartial: Pair<String, String>? = null
-  // Guarded by nativeLock: updateLexicon may race both translate() and an in-flight open().
+  // Guarded by nativeLock; pendingLexicon is guarded by leaf lexiconLock so updateLexicon
+  // can publish atomically with the pipeline's stateLock without blocking on inference.
   private var lexicon: TaiwanLexicon = TaiwanLexicon.parse("")
   private var lexiconOverride: TaiwanLexicon? = null
+  private var pendingLexicon: PendingLexicon? = null
+  private var appliedLexiconRevision: Long = 0L
 
   /** Hold the slot until close so a quick restart cannot load two copies of the model. */
   suspend fun run(slot: Mutex) {
@@ -128,26 +142,44 @@ internal class SottoTranslator(
     }
     synchronized(nativeLock) {
       handle = opened
-      if (initial != null) lexicon = lexiconOverride ?: initial
+      if (initial != null) lexicon = initial
+      if (multilingualTarget == null) syncLexiconLocked()
     }
     log("AndroidLocalTranslate: selected backend=${if (multilingualTarget == null) "sotto" else "lmt"}")
     log("AndroidLocalTranslate: verified model=${model.name}")
     return true
   }
 
-  fun updateLexicon(newLexicon: TaiwanLexicon) {
-    synchronized(nativeLock) {
-      if (multilingualTarget != null) return
-      lexiconOverride = newLexicon
-      lexicon = newLexicon
+  private fun syncLexiconLocked() {
+    val latest = synchronized(lexiconLock) { pendingLexicon } ?: return
+    if (latest.revision != appliedLexiconRevision || lexiconOverride !== latest.lexicon) {
+      lexiconOverride = latest.lexicon
+      lexicon = latest.lexicon
+      appliedLexiconRevision = latest.revision
       lastPartial = null
     }
   }
 
-  suspend fun translate(text: String, isFinal: Boolean): String? {
+  fun updateLexicon(newLexicon: TaiwanLexicon, revision: Long = 0L) {
+    if (multilingualTarget != null) return
+    synchronized(lexiconLock) {
+      val nextRevision = if (revision > 0L) revision else (pendingLexicon?.revision ?: 0L) + 1L
+      val current = pendingLexicon
+      if (current == null || nextRevision >= current.revision) {
+        pendingLexicon = PendingLexicon(nextRevision, newLexicon)
+      }
+    }
+  }
+
+  suspend fun translate(text: String, isFinal: Boolean): String? =
+    translateWithRevision(text, isFinal)?.text
+
+  internal suspend fun translateWithRevision(text: String, isFinal: Boolean): TranslationResult? {
     if (!ready.await()) return null
     return synchronized(nativeLock) {
       if (handle == 0L) return@synchronized null
+      if (multilingualTarget == null) syncLexiconLocked()
+      val revision = appliedLexiconRevision
       val translated = lastPartial?.takeIf { it.first == text }?.second ?: if (multilingualTarget != null) {
         val source = if (multilingualTarget == "English") "Chinese" else "English"
         val prompt = "<|im_start|>user\nTranslate the following text from $source into $multilingualTarget:\n" +
@@ -165,11 +197,14 @@ internal class SottoTranslator(
         history.addLast(text)
       }
       // The final speech pass often confirms the very last partial verbatim.
-      lastPartial = if (!isFinal && !translated.isNullOrEmpty()) text to translated else null
+      // Never cache a partial computed before a newer glossary revision arrived.
+      val stillCurrent = multilingualTarget != null ||
+        synchronized(lexiconLock) { (pendingLexicon?.revision ?: revision) == revision }
+      lastPartial = if (!isFinal && !translated.isNullOrEmpty() && stillCurrent) text to translated else null
       if (translated?.isEmpty() == true) {
         log("AndroidLocalTranslate: backend=sotto translate failed (empty-output)")
       }
-      translated?.takeIf(String::isNotEmpty)
+      translated?.takeIf(String::isNotEmpty)?.let { TranslationResult(it, revision) }
     }
   }
 

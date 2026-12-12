@@ -2,10 +2,14 @@ package com.mentra.bluetoothsdk.translation
 
 import com.mentra.bluetoothsdk.stt.SpeechFrameClassifier
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -279,8 +283,8 @@ class SottoTranslationTest {
     }
   }
 
-  private fun writeModel(): File {
-    val models = files.newFolder("models")
+  private fun writeModel(root: File = files.root): File {
+    val models = File(root, "models").apply { mkdirs() }
     return File(models, "Sotto-EN-ZH-TW-1.7B-Q5_K_M.gguf").apply { writeText("abc") }
   }
 
@@ -411,6 +415,157 @@ class SottoTranslationTest {
     }
   }
 
+  @Test fun `in-flight pre-edit partial never repopulates preview after live glossary save`() {
+    for (postEditPartial in listOf("Hello Tenzin", "Hello Tenzin Yangtso")) {
+      val expectedPostEdit = if (postEditPartial.endsWith("Yangtso")) "你好 丹增央措" else "你好 丹增老師"
+      val dir = files.newFolder()
+      writeModel(dir)
+      val executor = Executors.newFixedThreadPool(2)
+      val dispatcher = executor.asCoroutineDispatcher()
+      try {
+        val preEditStarted = CountDownLatch(1)
+        val releasePreEdit = CountDownLatch(1)
+        val postEditPreview = CountDownLatch(1)
+        val finalDone = CountDownLatch(1)
+        val rig = PipelineRig(dir, FIXTURE_SHA256, dispatcher = dispatcher)
+        rig.native.onTranslate = { prompt, callNumber ->
+          if (callNumber == 1) {
+            preEditStarted.countDown()
+            check(releasePreEdit.await(5, TimeUnit.SECONDS)) { "Timed out waiting to release pre-edit translation" }
+          }
+          // Echo masked placeholder so TaiwanLexicon restores whichever glossary was active for this call.
+          if (prompt.contains("[NAME_0]")) "你好 [NAME_0]" else "Sotto output"
+        }
+
+        val sessionEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+        val sessionUnavailable = Collections.synchronizedList(mutableListOf<String>())
+        val session = AndroidTranslationSession(
+          GeminiApiKeyStore(),
+          { error("Cloud client opened") },
+          { event ->
+            sessionEvents.add(event)
+            if (event["text"] == expectedPostEdit && event["isFinal"] == false) postEditPreview.countDown()
+            if (event["text"] == expectedPostEdit && event["isFinal"] == true) finalDone.countDown()
+          },
+          sessionUnavailable::add,
+          { rig.pipeline },
+          sottoOnly = true,
+          bundledTargets = setOf("zh-TW"),
+        )
+        rig.pipeline.use {
+          session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+          // Trigger an in-flight partial using the default glossary (Tenzin => 丹增).
+          rig.speech.partial("Hello Tenzin")
+          assertThat(preEditStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+          // Save the updated glossary while the pre-edit translation is still in flight.
+          session.updateLexicon(
+            TaiwanLexicon.save(dir, "Tenzin => 丹增老師\nTenzin Yangtso => 丹增央措\n"),
+          )
+          val eventsBeforePostEdit = sessionEvents.size
+
+          // Same or extended partial arrives before the pre-edit job finishes.
+          rig.speech.partial(postEditPartial)
+          releasePreEdit.countDown()
+
+          assertThat(postEditPreview.await(5, TimeUnit.SECONDS))
+            .describedAs("post-edit preview for '$postEditPartial'").isTrue()
+
+          // Every single preview emitted after the edit must be free of the stale pre-edit term.
+          val postEditEvents = synchronized(sessionEvents) { sessionEvents.drop(eventsBeforePostEdit) }
+          assertThat(postEditEvents).isNotEmpty()
+          assertThat(postEditEvents.map { it["text"].toString() })
+            .describedAs("all post-edit events for '$postEditPartial'")
+            .doesNotContain("你好 丹增")
+          assertThat(postEditEvents.last()["text"]).isEqualTo(expectedPostEdit)
+
+          // Pending speech keeps draining cleanly on the same speech session without a restart.
+          rig.speech.final(postEditPartial)
+          assertThat(finalDone.await(5, TimeUnit.SECONDS))
+            .describedAs("final drained for '$postEditPartial'").isTrue()
+          assertThat(rig.speech.startCount).isEqualTo(1)
+          assertThat(sessionUnavailable).isEmpty()
+          session.setTranslation(false, emptyList(), null)
+        }
+      } finally {
+        dispatcher.close()
+        executor.shutdownNow()
+      }
+    }
+  }
+
+  @Test fun `saveAndPublish distinguishes pre-save persistence failure from post-save publication failure`() {
+    val dir = files.newFolder()
+    TaiwanLexicon.save(dir, "Before => 舊詞\n")
+
+    // Pre-save failure (malformed or unwritable dir): previous glossary on disk is untouched,
+    // and the exception is NOT TranslationLexiconRefreshException.
+    val preSaveErr = runCatching {
+      TaiwanLexicon.saveAndPublish(dir, "missing arrow") { error("publish should not run") }
+    }.exceptionOrNull()
+    assertThat(preSaveErr).isInstanceOf(IllegalArgumentException::class.java)
+    assertThat(preSaveErr).isNotInstanceOf(TranslationLexiconRefreshException::class.java)
+    assertThat(TaiwanLexicon.read(dir)).isEqualTo("Before => 舊詞\n")
+
+    val notADir = File(dir, "not-a-dir").apply { writeText("x") }
+    val ioErr = runCatching {
+      TaiwanLexicon.saveAndPublish(notADir, "After => saved\n") { error("publish should not run") }
+    }.exceptionOrNull()
+    assertThat(ioErr).isNotNull()
+    assertThat(ioErr).isNotInstanceOf(TranslationLexiconRefreshException::class.java)
+
+    // Post-save publication failure: new glossary IS persisted on disk, and the exception
+    // IS TranslationLexiconRefreshException so the bridge surfaces refresh-failed + saved text.
+    val postSaveErr = runCatching {
+      TaiwanLexicon.saveAndPublish(dir, "After => saved\n") {
+        throw IllegalStateException("secret /data/path 丹增")
+      }
+    }.exceptionOrNull()
+    assertThat(postSaveErr).isInstanceOf(TranslationLexiconRefreshException::class.java)
+    assertThat(TaiwanLexicon.read(dir)).isEqualTo("After => saved\n")
+  }
+
+  @Test fun `saveAndPublishForBridge returns Unit on success and maps save vs refresh errors to sanitized BluetoothSdkException`() {
+    val dir = files.newFolder()
+    var published: TaiwanLexicon? = null
+    val okResult: Any = TaiwanLexicon.saveAndPublishForBridge(dir, "Before => 舊詞\n") {
+      published = it
+    }
+    assertThat(okResult).isSameAs(Unit)
+    assertThat(published?.canonicalText()).isEqualTo("Before => 舊詞\n")
+    assertThat(TaiwanLexicon.read(dir)).isEqualTo("Before => 舊詞\n")
+
+    val notADir = File(dir, "not-a-dir").apply { writeText("x") }
+    val saveErr = runCatching {
+      TaiwanLexicon.saveAndPublishForBridge(notADir, "Secret => 密詞\n") {
+        error("publish should not run")
+      }
+    }.exceptionOrNull() as? com.mentra.bluetoothsdk.BluetoothSdkException
+    assertThat(saveErr).isNotNull()
+    assertThat(saveErr?.code).isEqualTo(TaiwanLexicon.SAVE_FAILED_ERROR_CODE)
+    assertThat(saveErr?.cause).isNull()
+    assertThat(saveErr?.message).doesNotContain("not-a-dir").doesNotContain("Secret").doesNotContain("密詞")
+    assertThat(TaiwanLexicon.read(dir)).isEqualTo("Before => 舊詞\n")
+
+    val refreshErr = runCatching {
+      TaiwanLexicon.saveAndPublishForBridge(dir, "After => saved\n") {
+        throw IllegalStateException("secret /data/path 丹增")
+      }
+    }.exceptionOrNull() as? com.mentra.bluetoothsdk.BluetoothSdkException
+    assertThat(refreshErr).isNotNull()
+    assertThat(refreshErr?.code).isEqualTo(TaiwanLexicon.REFRESH_FAILED_ERROR_CODE)
+    assertThat(refreshErr?.cause).isNull()
+    assertThat(refreshErr?.message).doesNotContain("/data/path").doesNotContain("secret").doesNotContain("丹增")
+    assertThat(TaiwanLexicon.read(dir)).isEqualTo("After => saved\n")
+
+    val cancelErr = runCatching {
+      TaiwanLexicon.saveAndPublishForBridge(dir, "Cancel => 取消\n") {
+        throw kotlinx.coroutines.CancellationException("cancelled")
+      }
+    }.exceptionOrNull()
+    assertThat(cancelErr).isInstanceOf(kotlinx.coroutines.CancellationException::class.java)
+  }
+
   @Test fun `canonical glossary bytes over the 64 KiB limit are rejected even when raw input fits`() {
     // Raw "A=>" + 65533 b's is exactly 65536 bytes; canonical "A => ...\n" is 65539.
     val oversized = "A=>" + "b".repeat(65533)
@@ -437,6 +592,7 @@ class SottoTranslationTest {
     modelRoot: File,
     fixtureSha256: String? = null,
     targets: Map<String, String> = emptyMap(),
+    dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
     present: (String) -> Boolean = { true },
   ) {
     val native = FakeNative()
@@ -452,7 +608,7 @@ class SottoTranslationTest {
         override suspend fun translate(text: String, direction: LocalTranslationDirection) = "Legacy ${direction.targetTag}"
         override fun close() {}
       },
-      dispatcher = Dispatchers.Unconfined,
+      dispatcher = dispatcher,
       log = logs::add,
       offlineTargets = targets,
       bundledModelPresent = present,
@@ -474,10 +630,11 @@ class SottoTranslationTest {
 
   private class FakeNative : SottoBindings {
     val openedPaths = mutableListOf<String>()
-    val prompts = mutableListOf<String>()
+    val prompts = Collections.synchronizedList(mutableListOf<String>())
     val closedHandles = mutableListOf<Long>()
     var openFailure: LinkageError? = null
     var onFirstTranslate: (() -> Unit)? = null
+    var onTranslate: ((prompt: String, callNumber: Int) -> String)? = null
 
     override fun open(path: String): Long {
       openFailure?.let { throw it }
@@ -485,9 +642,12 @@ class SottoTranslationTest {
       return 7L
     }
     override fun translate(handle: Long, prompt: String): String {
-      prompts.add(prompt)
-      if (prompts.size == 1) onFirstTranslate?.invoke()
-      return "Sotto output"
+      val callNumber = synchronized(prompts) {
+        prompts.add(prompt)
+        prompts.size
+      }
+      if (callNumber == 1) onFirstTranslate?.invoke()
+      return onTranslate?.invoke(prompt, callNumber) ?: "Sotto output"
     }
     override fun close(handle: Long) {
       closedHandles.add(handle)
@@ -496,8 +656,11 @@ class SottoTranslationTest {
 
   private class FakeSpeech : LocalSpeechInput {
     private var listener: LocalSpeechInput.Listener? = null
+    var startCount = 0
+      private set
     override fun hasModel(direction: LocalTranslationDirection) = true
     override fun start(direction: LocalTranslationDirection, listener: LocalSpeechInput.Listener): Boolean {
+      startCount++
       this.listener = listener
       return true
     }

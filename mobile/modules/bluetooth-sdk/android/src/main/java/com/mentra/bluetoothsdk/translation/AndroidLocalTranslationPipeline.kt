@@ -255,6 +255,7 @@ internal class AndroidLocalTranslationPipeline(
   private var prepareJob: Job? = null
   private var lastSubmittedPartialText = ""
   private var lastPreviewTranslation = ""
+  private var lexiconRevision = 0L
 
   private data class TranslationJob(
     val sourceText: String,
@@ -354,12 +355,14 @@ internal class AndroidLocalTranslationPipeline(
   }
 
   override fun updateLexicon(lexicon: TaiwanLexicon) {
-    val sotto = synchronized(stateLock) {
+    synchronized(stateLock) {
+      if (!active || activeDirection != LocalTranslationDirection.EN_TO_ZH_TW) return
+      val nextRevision = ++lexiconRevision
       lastSubmittedPartialText = ""
       lastPreviewTranslation = ""
-      activeSotto
+      pendingPartial = null
+      activeSotto?.updateLexicon(lexicon, nextRevision)
     }
-    sotto?.updateLexicon(lexicon)
   }
 
   override fun acceptAudio(pcm: ByteArray) {
@@ -397,6 +400,7 @@ internal class AndroidLocalTranslationPipeline(
     prepareJob = null
     lastSubmittedPartialText = ""
     lastPreviewTranslation = ""
+    lexiconRevision = 0L
     inFlight = false
   }
 
@@ -489,17 +493,22 @@ internal class AndroidLocalTranslationPipeline(
 
     scope.launch {
       try {
-        val result = if (next.sotto != null) {
-          next.sotto.translate(next.sourceText, next.isFinal)
+        val outcome = if (next.sotto != null) {
+          next.sotto.translateWithRevision(next.sourceText, next.isFinal)
         } else {
-          translator.translate(next.sourceText, next.direction)
+          translator.translate(next.sourceText, next.direction)?.let {
+            SottoTranslator.TranslationResult(it, 0L)
+          }
         }
-        val translated = result?.trim().orEmpty()
+        val translated = outcome?.text?.trim().orEmpty()
         val event = synchronized(stateLock) {
           if (!active || generation != next.generation || translated.isEmpty()) return@launch
           if (next.sotto != null && !next.isFinal) {
-            // A late translation must never rewind English or undo a correction.
+            // A late or pre-glossary-edit translation must never rewind English or repopulate a stale preview.
+            val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
+              outcome!!.lexiconRevision != lexiconRevision
             if (next.utteranceId != currentUtteranceId ||
+              staleLexicon ||
               !lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)) return@launch
             lastPreviewTranslation = translated
             next.event(translated, lastSubmittedPartialText, false)

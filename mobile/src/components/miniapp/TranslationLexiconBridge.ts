@@ -8,6 +8,8 @@ import {
   type TranslationLexiconError,
 } from "./translationLexicon"
 
+export const TRANSLATION_LEXICON_REFRESH_FAILED_CODE = "LEXICON_REFRESH_FAILED"
+
 export interface TranslationLexiconModule {
   getTranslationLexicon(): Promise<string>
   setTranslationLexicon(text: string): Promise<void>
@@ -35,6 +37,15 @@ function isShareCancellation(error: unknown): boolean {
   return error instanceof Error && /did not share|dismiss|cancel/i.test(error.message)
 }
 
+function isLexiconRefreshFailedError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as {code?: unknown}).code === TRANSLATION_LEXICON_REFRESH_FAILED_CODE
+  )
+}
+
 /**
  * The installed Translation screen may read/edit the on-device glossary
  * (translation-lexicon.txt) through BluetoothSdk only. Import/export are
@@ -48,7 +59,6 @@ export function handleTranslationLexiconMessage({
   screen,
   native,
   files,
-  onLexiconChanged,
   reply,
 }: {
   readonly data: string
@@ -57,7 +67,6 @@ export function handleTranslationLexiconMessage({
   readonly screen: MiniappScreen | null
   readonly native: Partial<TranslationLexiconModule> | null
   readonly files: TranslationLexiconFilePort | null
-  readonly onLexiconChanged: () => Promise<void>
   readonly reply: (script: string) => void
 }): boolean {
   let message: unknown
@@ -132,26 +141,28 @@ export function handleTranslationLexiconMessage({
           emit({action, requestId, supported: true, ok: false, errors: parsed.errors})
           return
         }
-        await lexiconNative.setTranslationLexicon(parsed.normalizedText)
         try {
-          await onLexiconChanged()
-        } catch {
-          emit({
-            action,
-            requestId,
-            supported: true,
-            ok: false,
-            text: parsed.normalizedText,
-            errors: [
-              {
-                line: 0,
-                code: "refresh-failed",
-                message:
-                  "The glossary was saved, but the active translation session could not refresh. Restart translation to apply changes.",
-              },
-            ],
-          })
-          return
+          await lexiconNative.setTranslationLexicon(parsed.normalizedText)
+        } catch (error) {
+          if (isLexiconRefreshFailedError(error)) {
+            emit({
+              action,
+              requestId,
+              supported: true,
+              ok: false,
+              text: parsed.normalizedText,
+              errors: [
+                {
+                  line: 0,
+                  code: "refresh-failed",
+                  message:
+                    "The glossary was saved, but the active translation session could not refresh. Restart translation to apply changes.",
+                },
+              ],
+            })
+            return
+          }
+          throw error
         }
         emit({action, requestId, supported: true, ok: true, text: parsed.normalizedText})
         return

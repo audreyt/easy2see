@@ -993,9 +993,17 @@ class BluetoothSdkModule : Module() {
         }
 
         AsyncFunction("setTranslationLexicon") Coroutine { text: String ->
-            withContext(Dispatchers.IO) {
-                val lexicon = com.mentra.bluetoothsdk.translation.TaiwanLexicon.save(Bridge.getContext().filesDir, text)
-                deviceManager?.updateTranslationLexicon(lexicon)
+            withContext<Unit>(Dispatchers.IO) {
+                try {
+                    com.mentra.bluetoothsdk.translation.TaiwanLexicon.saveAndPublishForBridge(
+                        Bridge.getContext().filesDir,
+                        text,
+                    ) { lexicon ->
+                        deviceManager?.updateTranslationLexicon(lexicon)
+                    }
+                } catch (error: BluetoothSdkException) {
+                    throw CodedException(error.code, error.message ?: error.code, null)
+                }
             }
         }
 

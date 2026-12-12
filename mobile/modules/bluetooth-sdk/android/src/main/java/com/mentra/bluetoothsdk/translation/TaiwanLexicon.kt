@@ -1,8 +1,14 @@
 package com.mentra.bluetoothsdk.translation
 
+import com.mentra.bluetoothsdk.BluetoothSdkException
 import com.mentra.bluetoothsdk.BuildConfig
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+
+/** Thrown when a validated glossary was persisted to disk, but live session publication failed. */
+internal class TranslationLexiconRefreshException(cause: Throwable) :
+  RuntimeException("Saved glossary could not be published to active translation session.", cause)
 
 /** Protect names in the translation only. Match each complete ASR revision from scratch. */
 internal class TaiwanLexicon private constructor(
@@ -11,6 +17,8 @@ internal class TaiwanLexicon private constructor(
 ) {
   companion object {
     const val MAX_BYTES = 65536
+    const val REFRESH_FAILED_ERROR_CODE = "LEXICON_REFRESH_FAILED"
+    const val SAVE_FAILED_ERROR_CODE = "LEXICON_SAVE_FAILED"
     private const val FILE = "translation-lexicon.txt"
     private val spaces = Regex("\\s+")
     private val marker = Regex("\\[NAME_(\\d+)]")
@@ -52,6 +60,54 @@ internal class TaiwanLexicon private constructor(
         staged.delete()
       }
       return lexicon
+    }
+
+    /**
+     * Persist first, then publish into the active session. Distinguishes persistence
+     * failures (previous glossary unchanged) from post-save publication failures.
+     */
+    internal fun saveAndPublish(
+      dir: File,
+      text: String,
+      publish: (TaiwanLexicon) -> Unit,
+    ): TaiwanLexicon {
+      val lexicon = save(dir, text)
+      try {
+        publish(lexicon)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        throw TranslationLexiconRefreshException(t)
+      }
+      return lexicon
+    }
+
+    /**
+     * Persist and publish the glossary for native module bridges. Always returns [Unit]
+     * (never an unbridged object) and maps failures to sanitized [BluetoothSdkException]
+     * codes with no filesystem paths, glossary terms, or raw causes attached.
+     */
+    internal fun saveAndPublishForBridge(
+      dir: File,
+      text: String,
+      publish: (TaiwanLexicon) -> Unit,
+    ) {
+      try {
+        saveAndPublish(dir, text, publish)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: TranslationLexiconRefreshException) {
+        // Sanitized: never include filesystem paths or glossary terms in bridge errors.
+        throw BluetoothSdkException(
+          REFRESH_FAILED_ERROR_CODE,
+          "Saved glossary could not refresh the active translation session.",
+        )
+      } catch (_: Throwable) {
+        throw BluetoothSdkException(
+          SAVE_FAILED_ERROR_CODE,
+          "Could not save the glossary on this device.",
+        )
+      }
     }
   }
 

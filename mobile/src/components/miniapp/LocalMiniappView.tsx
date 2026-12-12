@@ -337,7 +337,6 @@ function LocalMiniappView({
         screen,
         native: keyModule,
         files: translationLexiconFiles,
-        onLexiconChanged: () => localMiniappRuntime.refreshTranslationLexicon(),
         reply: (script) => {
           if (screenRef.current === screen && webViewRef.current === webView) webView?.injectJavaScript(script)
         },
