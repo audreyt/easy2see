@@ -28,7 +28,9 @@ export EXPO_NO_DOTENV=1 NODE_ENV=production SENTRY_DISABLE_AUTO_UPLOAD=true
 
 echo "== fetch pinned inputs =="
 bash "$SCRIPT_DIR/fetch-native.sh" "$WORK_DIR" "$STAGE_DIR"
-cp -n "$SCRIPT_DIR/ai-pack/build.gradle" "$STAGE_DIR/packs/aimodels/build.gradle"
+if [ ! -f "$STAGE_DIR/packs/aimodels/build.gradle" ]; then
+  cp "$SCRIPT_DIR/ai-pack/build.gradle" "$STAGE_DIR/packs/aimodels/build.gradle"
+fi
 
 echo "== build native libraries =="
 bash "$SCRIPT_DIR/build-native.sh" "$WORK_DIR" "$STAGE_DIR" "$BUILD_ROOT"
