@@ -1,6 +1,8 @@
 package com.mentra.bluetoothsdk.translation
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.mentra.bluetoothsdk.stt.SherpaOnnxTranscriber
 import java.io.File
 import java.util.Locale
@@ -210,6 +212,7 @@ internal class AndroidLocalTranslationPipeline(
   private val offlineTargets: Map<String, String> = emptyMap(),
   private val createMultilingual: (String) -> SottoTranslator? = { null },
   private val bundledModelPresent: (String) -> Boolean = { true },
+  private val deliverOnMain: (() -> Unit) -> Unit = { it() },
 ) : LocalTranslationPipelineClient {
 
   constructor(context: Context, log: (String) -> Unit = {}) : this(
@@ -230,6 +233,7 @@ internal class AndroidLocalTranslationPipeline(
         false
       }
     },
+    deliverOnMain = mainThreadDeliverer(),
   )
 
   override var onEvent: ((Map<String, Any>) -> Unit)? = null
@@ -414,7 +418,12 @@ internal class AndroidLocalTranslationPipeline(
   private fun onSpeechText(rawText: String, isFinal: Boolean, expectedGen: Long) {
     val trimmed = rawText.trim()
     if (trimmed.isEmpty()) return
+    deliverOnMain {
+      handleSpeechText(trimmed, isFinal, expectedGen)
+    }
+  }
 
+  private fun handleSpeechText(trimmed: String, isFinal: Boolean, expectedGen: Long) {
     val debounceMs: Long
     synchronized(deliveryLock) {
       val preview: Map<String, Any>?
@@ -511,26 +520,59 @@ internal class AndroidLocalTranslationPipeline(
           }
         }
         val translated = outcome?.text?.trim().orEmpty()
-        if (translated.isNotEmpty()) {
-          synchronized(deliveryLock) {
-            val event = synchronized(stateLock) {
-              if (!active || generation != next.generation) return@synchronized null
-              if (next.sotto != null && !next.isFinal) {
-                // A late or pre-glossary-edit translation must never rewind English or repopulate a stale preview.
-                val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
-                  outcome!!.lexiconRevision != lexiconRevision
-                if (next.utteranceId != currentUtteranceId ||
-                  staleLexicon ||
-                  !lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)) {
-                  return@synchronized null
+        val shouldDeliver = synchronized(stateLock) {
+          if (generation == next.generation && inFlightPartial === next) {
+            inFlightPartial = null
+          }
+          if (translated.isEmpty() || !active || generation != next.generation) {
+            false
+          } else if (next.sotto != null && !next.isFinal) {
+            val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
+              outcome!!.lexiconRevision != lexiconRevision
+            next.utteranceId == currentUtteranceId &&
+              !staleLexicon &&
+              lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)
+          } else {
+            true
+          }
+        }
+        if (shouldDeliver) {
+          deliverOnMain {
+            var requeued = false
+            synchronized(deliveryLock) {
+              val event = synchronized(stateLock) {
+                if (!active || generation != next.generation) return@synchronized null
+                if (next.sotto != null && !next.isFinal) {
+                  // Re-validate on the main delivery thread right before inline SDK listener
+                  // dispatch so a pre-edit worker result queued behind a recognizer callback
+                  // can never cross glossary publication or rewind a newer preview.
+                  val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
+                    outcome!!.lexiconRevision != lexiconRevision
+                  if (next.utteranceId != currentUtteranceId ||
+                    staleLexicon ||
+                    !lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)) {
+                    if (staleLexicon &&
+                      next.utteranceId == currentUtteranceId &&
+                      pendingPartial == null &&
+                      inFlightPartial == null &&
+                      pendingFinals.isEmpty() &&
+                      lastSubmittedPartialText.isEmpty()
+                    ) {
+                      pendingPartial = next
+                      lastSubmittedPartialText = next.sourceText
+                      requeued = true
+                    }
+                    return@synchronized null
+                  }
+                  lastPreviewTranslation = translated
+                  next.event(translated, lastSubmittedPartialText, false)
+                } else {
+                  next.event(translated, next.displayOriginal, next.isFinal)
                 }
-                lastPreviewTranslation = translated
-                next.event(translated, lastSubmittedPartialText, false)
-              } else {
-                next.event(translated, next.displayOriginal, next.isFinal)
               }
+              if (event != null) onEvent?.invoke(event)
             }
-            if (event != null) onEvent?.invoke(event)
+            if (requeued) drain()
           }
         }
       } catch (e: CancellationException) {
@@ -541,7 +583,7 @@ internal class AndroidLocalTranslationPipeline(
         val shouldContinue = synchronized(stateLock) {
           if (generation == next.generation) {
             inFlight = false
-            inFlightPartial = null
+            if (inFlightPartial === next) inFlightPartial = null
             active && (pendingFinals.isNotEmpty() || (pendingPartial != null && partialDebounceJob == null))
           } else {
             false
@@ -549,6 +591,18 @@ internal class AndroidLocalTranslationPipeline(
         }
         if (shouldContinue) drain()
       }
+    }
+  }
+}
+
+private fun mainThreadDeliverer(): (() -> Unit) -> Unit {
+  val mainLooper = Looper.getMainLooper()
+  val mainHandler = Handler(mainLooper)
+  return { block ->
+    if (Looper.myLooper() == mainLooper) {
+      block()
+    } else {
+      mainHandler.post(block)
     }
   }
 }

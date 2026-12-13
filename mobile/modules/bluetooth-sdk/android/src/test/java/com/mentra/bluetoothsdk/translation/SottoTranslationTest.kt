@@ -8,6 +8,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -893,6 +894,305 @@ class SottoTranslationTest {
     assertThat(TaiwanLexicon.parse("").canonicalText()).isEqualTo("")
   }
 
+  @Test fun `delayed main queue with B queued ahead of worker A never delivers stale A after glossary save`() {
+    val dir = files.newFolder()
+    writeModel(dir)
+    val executor = Executors.newFixedThreadPool(2)
+    val dispatcher = executor.asCoroutineDispatcher()
+    FakeMainThreadQueue().use { mainQueue ->
+      try {
+        val workerAStarted = CountDownLatch(1)
+        val releaseWorkerA = CountDownLatch(1)
+        val workerBStarted = CountDownLatch(1)
+        val releaseWorkerB = CountDownLatch(1)
+        val initialAPreview = CountDownLatch(1)
+        val postEditPreview = CountDownLatch(1)
+        val finalDone = CountDownLatch(1)
+        val offMainDispatches = AtomicInteger(0)
+
+        val rig = PipelineRig(
+          dir,
+          FIXTURE_SHA256,
+          dispatcher = dispatcher,
+          deliverOnMain = mainQueue::deliverOrPost,
+        )
+        rig.native.onTranslate = { prompt, callNumber ->
+          when (callNumber) {
+            1 -> {
+              workerAStarted.countDown()
+              check(releaseWorkerA.await(5, TimeUnit.SECONDS)) { "Timed out releasing worker A" }
+            }
+            2 -> {
+              workerBStarted.countDown()
+              check(releaseWorkerB.await(5, TimeUnit.SECONDS)) { "Timed out releasing worker B" }
+            }
+          }
+          if (prompt.contains("[NAME_0]")) "你好 [NAME_0]" else "Sotto output"
+        }
+
+        val sdkEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+        val sessionUnavailable = Collections.synchronizedList(mutableListOf<String>())
+        val session = AndroidTranslationSession(
+          GeminiApiKeyStore(),
+          { error("Cloud client opened") },
+          { event ->
+            // Mirror MentraBluetoothSdk.dispatchToListeners (deliverCallbacksOnMainThread = true):
+            // inline on main, posted to mainHandler when called off-main.
+            val deliver = {
+              sdkEvents.add(event)
+              if (event["originalText"] == "Hello Tenzin" && event["text"] == "" && event["isFinal"] == false) {
+                initialAPreview.countDown()
+              }
+              if (event["text"] == "你好 丹增央措" && event["isFinal"] == false) postEditPreview.countDown()
+              if (event["text"] == "你好 丹增央措" && event["isFinal"] == true) finalDone.countDown()
+            }
+            if (!mainQueue.isOnMainThread()) {
+              offMainDispatches.incrementAndGet()
+              mainQueue.post(deliver)
+            } else {
+              deliver()
+            }
+          },
+          sessionUnavailable::add,
+          { rig.pipeline },
+          sottoOnly = true,
+          bundledTargets = setOf("zh-TW"),
+        )
+        rig.pipeline.use {
+          session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+          // Sherpa delivers partials on the main thread; start worker A on "Hello Tenzin".
+          mainQueue.post { rig.speech.partial("Hello Tenzin") }
+          assertThat(initialAPreview.await(5, TimeUnit.SECONDS)).isTrue()
+          assertThat(workerAStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+          // Hold the main queue so Sherpa's extended revision B waits ahead of worker A's post.
+          mainQueue.pause()
+          mainQueue.post { rig.speech.partial("Hello Tenzin Yangtso") }
+          releaseWorkerA.countDown()
+          mainQueue.awaitQueuedCount(2)
+
+          // Save completes on its own IO thread without blocking on the paused main queue.
+          val saveCompleted = CountDownLatch(1)
+          val updated = TaiwanLexicon.save(dir, "Tenzin => 丹增老師\nTenzin Yangtso => 丹增央措\n")
+          val saveThread = Thread {
+            session.updateLexicon(updated)
+            saveCompleted.countDown()
+          }
+          saveThread.start()
+          assertThat(saveCompleted.await(5, TimeUnit.SECONDS))
+            .describedAs("updateLexicon must not block on the main thread")
+            .isTrue()
+          saveThread.join(5_000)
+          assertThat(saveThread.isAlive).isFalse()
+
+          val eventsAtSaveReturn = synchronized(sdkEvents) { sdkEvents.size }
+          assertThat(eventsAtSaveReturn).isEqualTo(1)
+
+          // Drain [B, deliverA] BEFORE worker B finishes translating.
+          mainQueue.runNext() // B runs on main, emits post-save blank preview, launches worker B.
+          assertThat(workerBStarted.await(5, TimeUnit.SECONDS)).isTrue()
+          mainQueue.runNext() // Queued pre-edit deliverA runs on main and must be dropped.
+
+          val postSaveBeforeWorkerB = synchronized(sdkEvents) { sdkEvents.drop(eventsAtSaveReturn) }
+          assertThat(postSaveBeforeWorkerB).hasSize(1)
+          assertThat(postSaveBeforeWorkerB.single()["originalText"]).isEqualTo("Hello Tenzin Yangtso")
+          assertThat(postSaveBeforeWorkerB.single()["text"]).isEqualTo("")
+          assertThat(postSaveBeforeWorkerB.single()["isFinal"]).isEqualTo(false)
+
+          // Release worker B and resume main queue; verify new-glossary preview and final.
+          releaseWorkerB.countDown()
+          mainQueue.resume()
+          assertThat(postEditPreview.await(5, TimeUnit.SECONDS)).isTrue()
+
+          mainQueue.post { rig.speech.final("Hello Tenzin Yangtso") }
+          assertThat(finalDone.await(5, TimeUnit.SECONDS)).isTrue()
+
+          val allPostSaveEvents = synchronized(sdkEvents) { sdkEvents.drop(eventsAtSaveReturn) }
+          assertThat(allPostSaveEvents.map { it["text"].toString() }).doesNotContain("你好 丹增")
+          assertThat(allPostSaveEvents.map { it["originalText"].toString() }).doesNotContain("Hello Tenzin")
+          assertThat(allPostSaveEvents.any { it["text"] == "你好 丹增央措" && it["isFinal"] == false }).isTrue()
+          assertThat(allPostSaveEvents.last()["text"]).isEqualTo("你好 丹增央措")
+          assertThat(allPostSaveEvents.last()["originalText"]).isEqualTo("Hello Tenzin Yangtso")
+          assertThat(allPostSaveEvents.last()["isFinal"]).isEqualTo(true)
+          assertThat(offMainDispatches.get()).isEqualTo(0)
+          assertThat(rig.speech.startCount).isEqualTo(1)
+          assertThat(sessionUnavailable).isEmpty()
+          session.setTranslation(false, emptyList(), null)
+        }
+      } finally {
+        dispatcher.close()
+        executor.shutdownNow()
+      }
+    }
+  }
+
+  @Test fun `delayed main queue without newer speech drops queued stale A and retranslates under new glossary`() {
+    val dir = files.newFolder()
+    writeModel(dir)
+    val executor = Executors.newFixedThreadPool(2)
+    val dispatcher = executor.asCoroutineDispatcher()
+    FakeMainThreadQueue().use { mainQueue ->
+      try {
+        val workerAStarted = CountDownLatch(1)
+        val releaseWorkerA = CountDownLatch(1)
+        val initialAPreview = CountDownLatch(1)
+        val postEditPreview = CountDownLatch(1)
+        val finalDone = CountDownLatch(1)
+        val offMainDispatches = AtomicInteger(0)
+
+        val rig = PipelineRig(
+          dir,
+          FIXTURE_SHA256,
+          dispatcher = dispatcher,
+          deliverOnMain = mainQueue::deliverOrPost,
+        )
+        rig.native.onTranslate = { prompt, callNumber ->
+          if (callNumber == 1) {
+            workerAStarted.countDown()
+            check(releaseWorkerA.await(5, TimeUnit.SECONDS)) { "Timed out releasing worker A" }
+          }
+          if (prompt.contains("[NAME_0]")) "你好 [NAME_0]" else "Sotto output"
+        }
+
+        val sdkEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+        val sessionUnavailable = Collections.synchronizedList(mutableListOf<String>())
+        val session = AndroidTranslationSession(
+          GeminiApiKeyStore(),
+          { error("Cloud client opened") },
+          { event ->
+            val deliver = {
+              sdkEvents.add(event)
+              if (event["originalText"] == "Hello Tenzin" && event["text"] == "" && event["isFinal"] == false) {
+                initialAPreview.countDown()
+              }
+              if (event["text"] == "你好 丹增老師" && event["isFinal"] == false) postEditPreview.countDown()
+              if (event["text"] == "你好 丹增老師" && event["isFinal"] == true) finalDone.countDown()
+            }
+            if (!mainQueue.isOnMainThread()) {
+              offMainDispatches.incrementAndGet()
+              mainQueue.post(deliver)
+            } else {
+              deliver()
+            }
+          },
+          sessionUnavailable::add,
+          { rig.pipeline },
+          sottoOnly = true,
+          bundledTargets = setOf("zh-TW"),
+        )
+        rig.pipeline.use {
+          session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+          mainQueue.post { rig.speech.partial("Hello Tenzin") }
+          assertThat(initialAPreview.await(5, TimeUnit.SECONDS)).isTrue()
+          assertThat(workerAStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+          // Pause main queue with NO newer speech; worker A posts its rev-0 result to main.
+          mainQueue.pause()
+          releaseWorkerA.countDown()
+          mainQueue.awaitQueuedCount(1)
+
+          // Glossary save completes while deliverA is still queued on main.
+          session.updateLexicon(TaiwanLexicon.save(dir, "Tenzin => 丹增老師\n"))
+
+          // Resume main queue: stale rev-0 deliverA is dropped and A retranslates under rev 1.
+          mainQueue.resume()
+          assertThat(postEditPreview.await(5, TimeUnit.SECONDS)).isTrue()
+
+          mainQueue.post { rig.speech.final("Hello Tenzin") }
+          assertThat(finalDone.await(5, TimeUnit.SECONDS)).isTrue()
+
+          val snapshot = synchronized(sdkEvents) { sdkEvents.toList() }
+          assertThat(snapshot.map { it["text"].toString() }).doesNotContain("你好 丹增")
+          assertThat(snapshot.any { it["text"] == "你好 丹增老師" && it["isFinal"] == false }).isTrue()
+          assertThat(snapshot.last()["text"]).isEqualTo("你好 丹增老師")
+          assertThat(snapshot.last()["isFinal"]).isEqualTo(true)
+          assertThat(offMainDispatches.get()).isEqualTo(0)
+          assertThat(rig.speech.startCount).isEqualTo(1)
+          assertThat(sessionUnavailable).isEmpty()
+          session.setTranslation(false, emptyList(), null)
+        }
+      } finally {
+        dispatcher.close()
+        executor.shutdownNow()
+      }
+    }
+  }
+
+  @Test fun `pre-save worker preview that completes on main before glossary save remains allowed`() {
+    val dir = files.newFolder()
+    writeModel(dir)
+    val executor = Executors.newFixedThreadPool(2)
+    val dispatcher = executor.asCoroutineDispatcher()
+    FakeMainThreadQueue().use { mainQueue ->
+      try {
+        val preSaveWorkerPreview = CountDownLatch(1)
+        val postEditPreview = CountDownLatch(1)
+        val finalDone = CountDownLatch(1)
+        val offMainDispatches = AtomicInteger(0)
+
+        val rig = PipelineRig(
+          dir,
+          FIXTURE_SHA256,
+          dispatcher = dispatcher,
+          deliverOnMain = mainQueue::deliverOrPost,
+        )
+        rig.native.onTranslate = { prompt, _ ->
+          if (prompt.contains("[NAME_0]")) "你好 [NAME_0]" else "Sotto output"
+        }
+
+        val sdkEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+        val session = AndroidTranslationSession(
+          GeminiApiKeyStore(),
+          { error("Cloud client opened") },
+          { event ->
+            val deliver = {
+              sdkEvents.add(event)
+              if (event["text"] == "你好 丹增" && event["isFinal"] == false) preSaveWorkerPreview.countDown()
+              if (event["text"] == "你好 丹增老師" && event["isFinal"] == false) postEditPreview.countDown()
+              if (event["text"] == "你好 丹增老師" && event["isFinal"] == true) finalDone.countDown()
+            }
+            if (!mainQueue.isOnMainThread()) {
+              offMainDispatches.incrementAndGet()
+              mainQueue.post(deliver)
+            } else {
+              deliver()
+            }
+          },
+          {},
+          { rig.pipeline },
+          sottoOnly = true,
+          bundledTargets = setOf("zh-TW"),
+        )
+        rig.pipeline.use {
+          session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+          mainQueue.post { rig.speech.partial("Hello Tenzin") }
+          assertThat(preSaveWorkerPreview.await(5, TimeUnit.SECONDS)).isTrue()
+
+          val eventsAtSave = synchronized(sdkEvents) { sdkEvents.size }
+          session.updateLexicon(TaiwanLexicon.save(dir, "Tenzin => 丹增老師\n"))
+
+          mainQueue.post { rig.speech.partial("Hello Tenzin") }
+          assertThat(postEditPreview.await(5, TimeUnit.SECONDS)).isTrue()
+          mainQueue.post { rig.speech.final("Hello Tenzin") }
+          assertThat(finalDone.await(5, TimeUnit.SECONDS)).isTrue()
+
+          val preSaveEvents = synchronized(sdkEvents) { sdkEvents.take(eventsAtSave) }
+          val postSaveEvents = synchronized(sdkEvents) { sdkEvents.drop(eventsAtSave) }
+          assertThat(preSaveEvents.map { it["text"].toString() }).contains("你好 丹增")
+          assertThat(postSaveEvents.map { it["text"].toString() }).doesNotContain("你好 丹增")
+          assertThat(postSaveEvents.last()["text"]).isEqualTo("你好 丹增老師")
+          assertThat(postSaveEvents.last()["isFinal"]).isEqualTo(true)
+          assertThat(offMainDispatches.get()).isEqualTo(0)
+          assertThat(rig.speech.startCount).isEqualTo(1)
+          session.setTranslation(false, emptyList(), null)
+        }
+      } finally {
+        dispatcher.close()
+        executor.shutdownNow()
+      }
+    }
+  }
+
   @Test fun `missing multilingual pack does not disable Sotto or advertise a network fallback`() {
     val rig = PipelineRig(files.root, FIXTURE_SHA256, mapOf("es" to "Spanish")) { it != SottoTranslator.LMT }
     rig.pipeline.use { pipeline ->
@@ -906,6 +1206,7 @@ class SottoTranslationTest {
     fixtureSha256: String? = null,
     targets: Map<String, String> = emptyMap(),
     dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+    deliverOnMain: (() -> Unit) -> Unit = { it() },
     present: (String) -> Boolean = { true },
   ) {
     val native = FakeNative()
@@ -925,6 +1226,7 @@ class SottoTranslationTest {
       log = logs::add,
       offlineTargets = targets,
       bundledModelPresent = present,
+      deliverOnMain = deliverOnMain,
       createMultilingual = { target ->
         SottoTranslator(requireNotNull(SottoTranslator.locateModel(modelRoot)), logs::add, FIXTURE_SHA256,
           multilingualTarget = target, bindings = { native })
@@ -938,6 +1240,148 @@ class SottoTranslationTest {
     ).also {
       it.onEvent = events::add
       it.onUnavailable = unavailable::add
+    }
+  }
+
+  private class FakeMainThreadQueue : AutoCloseable {
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+    private val pending = ArrayDeque<Runnable>()
+    private var paused = false
+    private var permits = 0
+    private var running = false
+    private var closed = false
+    @Volatile private var failure: Throwable? = null
+
+    private val mainThread = Thread({
+      while (true) {
+        val task: Runnable? = run {
+          lock.lock()
+          try {
+            while (!closed && (pending.isEmpty() || (paused && permits == 0))) {
+              changed.await()
+            }
+            if (closed) {
+              null
+            } else {
+              if (paused) permits--
+              running = true
+              pending.removeFirst()
+            }
+          } finally {
+            lock.unlock()
+          }
+        }
+        if (task == null) break
+        try {
+          task.run()
+        } catch (t: Throwable) {
+          failure = t
+        } finally {
+          lock.lock()
+          try {
+            running = false
+            changed.signalAll()
+          } finally {
+            lock.unlock()
+          }
+        }
+      }
+    }, "FakeMainLooper").apply {
+      isDaemon = true
+      start()
+    }
+
+    fun isOnMainThread(): Boolean = Thread.currentThread() === mainThread
+
+    fun post(block: () -> Unit) {
+      lock.lock()
+      try {
+        check(!closed) { "FakeMainThreadQueue is closed" }
+        pending.addLast(Runnable(block))
+        changed.signalAll()
+      } finally {
+        lock.unlock()
+      }
+    }
+
+    fun deliverOrPost(block: () -> Unit) {
+      if (isOnMainThread()) block() else post(block)
+    }
+
+    fun pause(timeoutSeconds: Long = 5) {
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+      lock.lock()
+      try {
+        paused = true
+        while (running) {
+          val remaining = deadline - System.nanoTime()
+          check(remaining > 0L) { "Timed out waiting for FakeMainThreadQueue to pause" }
+          changed.awaitNanos(remaining)
+        }
+      } finally {
+        lock.unlock()
+      }
+    }
+
+    fun awaitQueuedCount(minCount: Int, timeoutSeconds: Long = 5) {
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+      lock.lock()
+      try {
+        while (pending.size < minCount) {
+          val remaining = deadline - System.nanoTime()
+          check(remaining > 0L) { "Timed out waiting for $minCount queued tasks (had ${pending.size})" }
+          changed.awaitNanos(remaining)
+        }
+      } finally {
+        lock.unlock()
+      }
+    }
+
+    fun runNext(timeoutSeconds: Long = 5) {
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+      lock.lock()
+      try {
+        check(paused) { "runNext requires paused FakeMainThreadQueue" }
+        while (pending.isEmpty()) {
+          val remaining = deadline - System.nanoTime()
+          check(remaining > 0L) { "Timed out waiting for a task to run" }
+          changed.awaitNanos(remaining)
+        }
+        permits++
+        changed.signalAll()
+        while (permits > 0 || running) {
+          val remaining = deadline - System.nanoTime()
+          check(remaining > 0L) { "Timed out waiting for queued task to finish" }
+          changed.awaitNanos(remaining)
+        }
+        failure?.let { throw AssertionError("Uncaught error on FakeMainThreadQueue", it) }
+      } finally {
+        lock.unlock()
+      }
+    }
+
+    fun resume() {
+      lock.lock()
+      try {
+        paused = false
+        changed.signalAll()
+      } finally {
+        lock.unlock()
+      }
+    }
+
+    override fun close() {
+      lock.lock()
+      try {
+        closed = true
+        changed.signalAll()
+      } finally {
+        lock.unlock()
+      }
+      mainThread.join(5_000)
+      check(!mainThread.isAlive) { "FakeMainThreadQueue thread did not exit" }
+      failure?.let { throw AssertionError("Uncaught error on FakeMainThreadQueue", it) }
     }
   }
 
