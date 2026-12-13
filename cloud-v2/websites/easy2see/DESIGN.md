@@ -54,7 +54,7 @@ pyftsubset Iansui-Regular.ttf --text-file=/tmp/e2s-cjk.txt --flavor=woff2 --layo
 
 - Upstream license: Apache-2.0 (the default branch `dev` of MentraOS; links use `blob/HEAD/LICENSE`, not `main`, which still holds an older MIT copy).
 - Credit Mentra, MentraOS and its contributors prominently on the home page and concisely in the footer, linking https://github.com/Mentra-Community/MentraOS and its Apache-2.0 license.
-- Explain the fork: an account-free, on-device variant focused on captions, translation, teleprompter and local conversation AI; Mentra cloud sessions and telemetry are disabled so speech and transcripts stay on the phone; targets display glasses such as Even G2, with phone-only use supported.
+- Explain the fork: an account-free, on-device variant focused on captions, translation, teleprompter and local conversation AI; Mentra cloud sessions and telemetry are disabled so speech and transcripts stay on the phone; targets display glasses such as MemoMind One and Even G2 (always in that order), with phone-only use supported.
 - Describe the upstream platform respectfully and only with claims we can support; do not promise "no networking" (model downloads and update hosting remain, as the privacy page says).
-- Mentra Live has no display and cannot show captions or teleprompter text.
+- Do not mention Mentra Live.
 - Support and privacy wording, domains and paths (`/support/`, `/privacy/`, canonical `easy2see.app`) are preserved.
