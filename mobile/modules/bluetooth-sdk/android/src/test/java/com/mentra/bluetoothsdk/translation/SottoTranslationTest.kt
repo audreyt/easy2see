@@ -6,6 +6,8 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -483,6 +485,12 @@ class SottoTranslationTest {
           rig.speech.final(postEditPartial)
           assertThat(finalDone.await(5, TimeUnit.SECONDS))
             .describedAs("final drained for '$postEditPartial'").isTrue()
+          val allPostEditEvents = synchronized(sessionEvents) { sessionEvents.drop(eventsBeforePostEdit) }
+          assertThat(allPostEditEvents.map { it["text"].toString() })
+            .describedAs("entire post-edit stream including final for '$postEditPartial'")
+            .doesNotContain("你好 丹增")
+          assertThat(allPostEditEvents.last()["text"]).isEqualTo(expectedPostEdit)
+          assertThat(allPostEditEvents.last()["isFinal"]).isEqualTo(true)
           assertThat(rig.speech.startCount).isEqualTo(1)
           assertThat(sessionUnavailable).isEmpty()
           session.setTranslation(false, emptyList(), null)
@@ -491,6 +499,311 @@ class SottoTranslationTest {
         dispatcher.close()
         executor.shutdownNow()
       }
+    }
+  }
+
+  @Test fun `live glossary save serializes pre-edit worker preview handoff before completing`() {
+    for (postEditPartial in listOf("Hello Tenzin", "Hello Tenzin Yangtso")) {
+      val expectedPostEdit = if (postEditPartial.endsWith("Yangtso")) "你好 丹增央措" else "你好 丹增老師"
+      val dir = files.newFolder()
+      writeModel(dir)
+      val executor = Executors.newFixedThreadPool(2)
+      val dispatcher = executor.asCoroutineDispatcher()
+      try {
+        val workerDeliveryEntered = CountDownLatch(1)
+        val releaseWorkerDelivery = CountDownLatch(1)
+        val saveStarted = CountDownLatch(1)
+        val saveCompleted = CountDownLatch(1)
+        val postEditPreview = CountDownLatch(1)
+        val finalDone = CountDownLatch(1)
+        val preSaveDeliveryCount = AtomicInteger(-1)
+        val eventsAtSaveReturn = AtomicInteger(-1)
+        val pausedOnce = AtomicBoolean(false)
+
+        val rig = PipelineRig(dir, FIXTURE_SHA256, dispatcher = dispatcher)
+        rig.native.onTranslate = { prompt, _ ->
+          if (prompt.contains("[NAME_0]")) "你好 [NAME_0]" else "Sotto output"
+        }
+
+        val sessionEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+        val sessionUnavailable = Collections.synchronizedList(mutableListOf<String>())
+        val session = AndroidTranslationSession(
+          GeminiApiKeyStore(),
+          { error("Cloud client opened") },
+          { event ->
+            if (event["text"] == "你好 丹增" && event["isFinal"] == false && pausedOnce.compareAndSet(false, true)) {
+              workerDeliveryEntered.countDown()
+              check(releaseWorkerDelivery.await(5, TimeUnit.SECONDS)) {
+                "Timed out waiting to release pre-edit worker delivery"
+              }
+              synchronized(sessionEvents) {
+                sessionEvents.add(event)
+                preSaveDeliveryCount.set(sessionEvents.size)
+              }
+            } else {
+              sessionEvents.add(event)
+            }
+            if (event["text"] == expectedPostEdit && event["isFinal"] == false) postEditPreview.countDown()
+            if (event["text"] == expectedPostEdit && event["isFinal"] == true) finalDone.countDown()
+          },
+          sessionUnavailable::add,
+          { rig.pipeline },
+          sottoOnly = true,
+          bundledTargets = setOf("zh-TW"),
+        )
+        rig.pipeline.use {
+          session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+          rig.speech.partial("Hello Tenzin")
+          assertThat(workerDeliveryEntered.await(5, TimeUnit.SECONDS)).isTrue()
+
+          val updated = TaiwanLexicon.save(dir, "Tenzin => 丹增老師\nTenzin Yangtso => 丹增央措\n")
+          val saveThread = Thread {
+            saveStarted.countDown()
+            session.updateLexicon(updated)
+            eventsAtSaveReturn.set(synchronized(sessionEvents) { sessionEvents.size })
+            saveCompleted.countDown()
+          }
+          saveThread.start()
+          assertThat(saveStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+          while (saveThread.state != Thread.State.BLOCKED && saveCompleted.count > 0L && System.nanoTime() < deadline) {
+            Thread.yield()
+          }
+          assertThat(saveCompleted.count)
+            .describedAs("updateLexicon must wait for in-flight worker preview delivery ($postEditPartial)")
+            .isEqualTo(1L)
+          assertThat(saveThread.state).isEqualTo(Thread.State.BLOCKED)
+
+          releaseWorkerDelivery.countDown()
+          assertThat(saveCompleted.await(5, TimeUnit.SECONDS)).isTrue()
+          saveThread.join(5_000)
+          assertThat(saveThread.isAlive).isFalse()
+
+          assertThat(preSaveDeliveryCount.get()).isGreaterThan(0)
+          assertThat(eventsAtSaveReturn.get()).isGreaterThanOrEqualTo(preSaveDeliveryCount.get())
+
+          rig.speech.partial(postEditPartial)
+          assertThat(postEditPreview.await(5, TimeUnit.SECONDS))
+            .describedAs("post-edit preview for '$postEditPartial'").isTrue()
+          rig.speech.final(postEditPartial)
+          assertThat(finalDone.await(5, TimeUnit.SECONDS))
+            .describedAs("final drained for '$postEditPartial'").isTrue()
+
+          val postSaveEvents = synchronized(sessionEvents) { sessionEvents.drop(preSaveDeliveryCount.get()) }
+          assertThat(postSaveEvents).isNotEmpty()
+          assertThat(postSaveEvents.map { it["text"].toString() })
+            .describedAs("all post-save events including final for '$postEditPartial'")
+            .doesNotContain("你好 丹增")
+          assertThat(postSaveEvents.any { it["text"] == expectedPostEdit && it["isFinal"] == false }).isTrue()
+          assertThat(postSaveEvents.last()["text"]).isEqualTo(expectedPostEdit)
+          assertThat(postSaveEvents.last()["isFinal"]).isEqualTo(true)
+          assertThat(rig.speech.startCount).isEqualTo(1)
+          assertThat(sessionUnavailable).isEmpty()
+          session.setTranslation(false, emptyList(), null)
+        }
+      } finally {
+        dispatcher.close()
+        executor.shutdownNow()
+      }
+    }
+  }
+
+  @Test fun `live glossary save serializes cached recognizer preview handoff before completing`() {
+    val dir = files.newFolder()
+    writeModel(dir)
+    val executor = Executors.newFixedThreadPool(2)
+    val dispatcher = executor.asCoroutineDispatcher()
+    try {
+      val seedPreviewDone = CountDownLatch(1)
+      val pauseCachedPreview = AtomicBoolean(false)
+      val previewDeliveryEntered = CountDownLatch(1)
+      val releasePreviewDelivery = CountDownLatch(1)
+      val saveStarted = CountDownLatch(1)
+      val saveCompleted = CountDownLatch(1)
+      val postEditPreview = CountDownLatch(1)
+      val finalDone = CountDownLatch(1)
+      val preSaveDeliveryCount = AtomicInteger(-1)
+      val eventsAtSaveReturn = AtomicInteger(-1)
+
+      val rig = PipelineRig(dir, FIXTURE_SHA256, dispatcher = dispatcher)
+      rig.native.onTranslate = { prompt, callNumber ->
+        if (callNumber == 2) {
+          check(saveCompleted.await(5, TimeUnit.SECONDS)) { "Timed out waiting for glossary save" }
+        }
+        if (prompt.contains("[NAME_0]")) "你好 [NAME_0]" else "Sotto output"
+      }
+
+      val sessionEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+      val sessionUnavailable = Collections.synchronizedList(mutableListOf<String>())
+      val session = AndroidTranslationSession(
+        GeminiApiKeyStore(),
+        { error("Cloud client opened") },
+        { event ->
+          if (pauseCachedPreview.get() &&
+            event["originalText"] == "Hello Tenzin Yangtso" &&
+            event["text"] == "你好 丹增" &&
+            event["isFinal"] == false &&
+            pauseCachedPreview.compareAndSet(true, false)
+          ) {
+            previewDeliveryEntered.countDown()
+            check(releasePreviewDelivery.await(5, TimeUnit.SECONDS)) {
+              "Timed out waiting to release cached recognizer preview delivery"
+            }
+            synchronized(sessionEvents) {
+              sessionEvents.add(event)
+              preSaveDeliveryCount.set(sessionEvents.size)
+            }
+          } else {
+            sessionEvents.add(event)
+          }
+          if (event["originalText"] == "Hello Tenzin" && event["text"] == "你好 丹增" && event["isFinal"] == false) {
+            seedPreviewDone.countDown()
+          }
+          if (event["text"] == "你好 丹增央措" && event["isFinal"] == false) postEditPreview.countDown()
+          if (event["text"] == "你好 丹增央措" && event["isFinal"] == true) finalDone.countDown()
+        },
+        sessionUnavailable::add,
+        { rig.pipeline },
+        sottoOnly = true,
+        bundledTargets = setOf("zh-TW"),
+      )
+      rig.pipeline.use {
+        session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+        rig.speech.partial("Hello Tenzin")
+        assertThat(seedPreviewDone.await(5, TimeUnit.SECONDS)).isTrue()
+
+        pauseCachedPreview.set(true)
+        val speechThread = Thread { rig.speech.partial("Hello Tenzin Yangtso") }
+        speechThread.start()
+        assertThat(previewDeliveryEntered.await(5, TimeUnit.SECONDS)).isTrue()
+
+        val updated = TaiwanLexicon.save(dir, "Tenzin => 丹增老師\nTenzin Yangtso => 丹增央措\n")
+        val saveThread = Thread {
+          saveStarted.countDown()
+          session.updateLexicon(updated)
+          eventsAtSaveReturn.set(synchronized(sessionEvents) { sessionEvents.size })
+          saveCompleted.countDown()
+        }
+        saveThread.start()
+        assertThat(saveStarted.await(5, TimeUnit.SECONDS)).isTrue()
+
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (saveThread.state != Thread.State.BLOCKED && saveCompleted.count > 0L && System.nanoTime() < deadline) {
+          Thread.yield()
+        }
+        assertThat(saveCompleted.count)
+          .describedAs("updateLexicon must wait for in-flight cached recognizer preview delivery")
+          .isEqualTo(1L)
+        assertThat(saveThread.state).isEqualTo(Thread.State.BLOCKED)
+
+        releasePreviewDelivery.countDown()
+        assertThat(saveCompleted.await(5, TimeUnit.SECONDS)).isTrue()
+        saveThread.join(5_000)
+        speechThread.join(5_000)
+        assertThat(saveThread.isAlive).isFalse()
+        assertThat(speechThread.isAlive).isFalse()
+
+        assertThat(preSaveDeliveryCount.get()).isGreaterThan(0)
+        assertThat(eventsAtSaveReturn.get()).isGreaterThanOrEqualTo(preSaveDeliveryCount.get())
+
+        assertThat(postEditPreview.await(5, TimeUnit.SECONDS)).isTrue()
+        rig.speech.final("Hello Tenzin Yangtso")
+        assertThat(finalDone.await(5, TimeUnit.SECONDS)).isTrue()
+
+        val postSaveEvents = synchronized(sessionEvents) { sessionEvents.drop(preSaveDeliveryCount.get()) }
+        assertThat(postSaveEvents).isNotEmpty()
+        assertThat(postSaveEvents.map { it["text"].toString() }).doesNotContain("你好 丹增")
+        assertThat(postSaveEvents.any { it["text"] == "你好 丹增央措" && it["isFinal"] == false }).isTrue()
+        assertThat(postSaveEvents.last()["text"]).isEqualTo("你好 丹增央措")
+        assertThat(postSaveEvents.last()["isFinal"]).isEqualTo(true)
+        assertThat(rig.speech.startCount).isEqualTo(1)
+        assertThat(sessionUnavailable).isEmpty()
+        session.setTranslation(false, emptyList(), null)
+      }
+    } finally {
+      dispatcher.close()
+      executor.shutdownNow()
+    }
+  }
+
+  @Test fun `live glossary save drains already-queued pending speech under the new glossary without another speech callback`() {
+    val dir = files.newFolder()
+    writeModel(dir)
+    val executor = Executors.newFixedThreadPool(2)
+    val dispatcher = executor.asCoroutineDispatcher()
+    try {
+      val preEditStarted = CountDownLatch(1)
+      val releasePreEdit = CountDownLatch(1)
+      val queuedBPreview = CountDownLatch(1)
+      val finalDone = CountDownLatch(1)
+      val rig = PipelineRig(dir, FIXTURE_SHA256, dispatcher = dispatcher)
+      rig.native.onTranslate = { prompt, callNumber ->
+        if (callNumber == 1) {
+          preEditStarted.countDown()
+          check(releasePreEdit.await(5, TimeUnit.SECONDS)) { "Timed out waiting to release pre-edit translation" }
+        }
+        if (prompt.contains("[NAME_0]")) "你好 [NAME_0]" else "Sotto output"
+      }
+
+      val sessionEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+      val sessionUnavailable = Collections.synchronizedList(mutableListOf<String>())
+      val session = AndroidTranslationSession(
+        GeminiApiKeyStore(),
+        { error("Cloud client opened") },
+        { event ->
+          sessionEvents.add(event)
+          if (event["text"] == "你好 丹增央措" &&
+            event["originalText"] == "Hello Tenzin Yangtso" &&
+            event["isFinal"] == false
+          ) {
+            queuedBPreview.countDown()
+          }
+          if (event["text"] == "你好 丹增央措" && event["isFinal"] == true) finalDone.countDown()
+        },
+        sessionUnavailable::add,
+        { rig.pipeline },
+        sottoOnly = true,
+        bundledTargets = setOf("zh-TW"),
+      )
+      rig.pipeline.use {
+        session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+        // Hold A ("Hello Tenzin") in flight, then queue longer source B BEFORE saving the glossary.
+        rig.speech.partial("Hello Tenzin")
+        assertThat(preEditStarted.await(5, TimeUnit.SECONDS)).isTrue()
+        rig.speech.partial("Hello Tenzin Yangtso")
+
+        session.updateLexicon(
+          TaiwanLexicon.save(dir, "Tenzin => 丹增老師\nTenzin Yangtso => 丹增央措\n"),
+        )
+        val eventsAtSaveReturn = synchronized(sessionEvents) { sessionEvents.size }
+
+        // Release A with NO further speech callback: B must drain under the new glossary before any final.
+        releasePreEdit.countDown()
+        assertThat(queuedBPreview.await(5, TimeUnit.SECONDS))
+          .describedAs("queued pending partial B must drain under updated glossary without new speech")
+          .isTrue()
+
+        val previewEvents = synchronized(sessionEvents) { sessionEvents.drop(eventsAtSaveReturn) }
+        assertThat(previewEvents).isNotEmpty()
+        assertThat(previewEvents.map { it["text"].toString() }).doesNotContain("你好 丹增")
+        assertThat(previewEvents.last()["text"]).isEqualTo("你好 丹增央措")
+        assertThat(previewEvents.last()["originalText"]).isEqualTo("Hello Tenzin Yangtso")
+        assertThat(previewEvents.last()["isFinal"]).isEqualTo(false)
+
+        rig.speech.final("Hello Tenzin Yangtso")
+        assertThat(finalDone.await(5, TimeUnit.SECONDS)).isTrue()
+        val allPostSaveEvents = synchronized(sessionEvents) { sessionEvents.drop(eventsAtSaveReturn) }
+        assertThat(allPostSaveEvents.map { it["text"].toString() }).doesNotContain("你好 丹增")
+        assertThat(allPostSaveEvents.last()["text"]).isEqualTo("你好 丹增央措")
+        assertThat(allPostSaveEvents.last()["isFinal"]).isEqualTo(true)
+        assertThat(rig.speech.startCount).isEqualTo(1)
+        assertThat(sessionUnavailable).isEmpty()
+        session.setTranslation(false, emptyList(), null)
+      }
+    } finally {
+      dispatcher.close()
+      executor.shutdownNow()
     }
   }
 

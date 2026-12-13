@@ -237,6 +237,7 @@ internal class AndroidLocalTranslationPipeline(
 
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val stateLock = Any()
+  private val deliveryLock = Any()
   private val sottoSlot = Mutex()
   private val utteranceCounter = AtomicLong(0L)
 
@@ -249,6 +250,7 @@ internal class AndroidLocalTranslationPipeline(
   private var currentUtteranceId: String = nextUtteranceId()
 
   private var inFlight = false
+  private var inFlightPartial: TranslationJob? = null
   private var pendingPartial: TranslationJob? = null
   private val pendingFinals = ArrayDeque<TranslationJob>()
   private var partialDebounceJob: Job? = null
@@ -355,13 +357,17 @@ internal class AndroidLocalTranslationPipeline(
   }
 
   override fun updateLexicon(lexicon: TaiwanLexicon) {
-    synchronized(stateLock) {
-      if (!active || activeDirection != LocalTranslationDirection.EN_TO_ZH_TW) return
-      val nextRevision = ++lexiconRevision
-      lastSubmittedPartialText = ""
-      lastPreviewTranslation = ""
-      pendingPartial = null
-      activeSotto?.updateLexicon(lexicon, nextRevision)
+    synchronized(deliveryLock) {
+      synchronized(stateLock) {
+        if (!active || activeDirection != LocalTranslationDirection.EN_TO_ZH_TW) return
+        val nextRevision = ++lexiconRevision
+        lastPreviewTranslation = ""
+        val queued = pendingPartial?.takeIf { it.utteranceId == currentUtteranceId }
+          ?: inFlightPartial?.takeIf { it.utteranceId == currentUtteranceId }
+        pendingPartial = queued
+        lastSubmittedPartialText = queued?.sourceText ?: ""
+        activeSotto?.updateLexicon(lexicon, nextRevision)
+      }
     }
   }
 
@@ -402,60 +408,63 @@ internal class AndroidLocalTranslationPipeline(
     lastPreviewTranslation = ""
     lexiconRevision = 0L
     inFlight = false
+    inFlightPartial = null
   }
 
   private fun onSpeechText(rawText: String, isFinal: Boolean, expectedGen: Long) {
     val trimmed = rawText.trim()
     if (trimmed.isEmpty()) return
 
-    val preview: Map<String, Any>?
     val debounceMs: Long
-    synchronized(stateLock) {
-      if (!active || generation != expectedGen) return
-      val direction = activeDirection ?: return
-      if (!isFinal && trimmed == lastSubmittedPartialText) return
-      val utteranceId = currentUtteranceId
+    synchronized(deliveryLock) {
+      val preview: Map<String, Any>?
+      synchronized(stateLock) {
+        if (!active || generation != expectedGen) return
+        val direction = activeDirection ?: return
+        if (!isFinal && trimmed == lastSubmittedPartialText) return
+        val utteranceId = currentUtteranceId
 
-      // Sherpa's zh model emits Simplified Chinese; show Taiwan Traditional in heard text too.
-      val displayOriginal = if (direction == LocalTranslationDirection.ZH_TO_EN) {
-        OpenCcS2Twp.convert(trimmed)
-      } else {
-        trimmed
-      }
-      val job = TranslationJob(
-        sourceText = trimmed,
-        displayOriginal = displayOriginal,
-        utteranceId = utteranceId,
-        isFinal = isFinal,
-        direction = direction,
-        targetWireTag = activeTargetWireTag,
-        generation = expectedGen,
-        sotto = activeSotto,
-      )
+        // Sherpa's zh model emits Simplified Chinese; show Taiwan Traditional in heard text too.
+        val displayOriginal = if (direction == LocalTranslationDirection.ZH_TO_EN) {
+          OpenCcS2Twp.convert(trimmed)
+        } else {
+          trimmed
+        }
+        val job = TranslationJob(
+          sourceText = trimmed,
+          displayOriginal = displayOriginal,
+          utteranceId = utteranceId,
+          isFinal = isFinal,
+          direction = direction,
+          targetWireTag = activeTargetWireTag,
+          generation = expectedGen,
+          sotto = activeSotto,
+        )
 
-      // Publish the recognizer's revision immediately. Keep the Chinese row
-      // visible until the translator catches up with the new English.
-      val corrected = lastSubmittedPartialText.isNotEmpty() && trimmed != lastSubmittedPartialText
-      preview = if (job.sotto != null && (!isFinal || corrected)) {
-        job.event(lastPreviewTranslation, displayOriginal, false)
-      } else null
-      if (isFinal) {
-        currentUtteranceId = nextUtteranceId()
-        lastSubmittedPartialText = ""
-        lastPreviewTranslation = ""
-        partialDebounceJob?.cancel()
-        partialDebounceJob = null
-        pendingPartial = null
-        pendingFinals.addLast(job)
-        debounceMs = 0L
-      } else {
-        lastSubmittedPartialText = trimmed
-        pendingPartial = job
-        debounceMs = if (job.sotto != null) 0L else translator.preferredPartialDebounceMs
+        // Publish the recognizer's revision immediately. Keep the Chinese row
+        // visible until the translator catches up with the new English.
+        val corrected = lastSubmittedPartialText.isNotEmpty() && trimmed != lastSubmittedPartialText
+        preview = if (job.sotto != null && (!isFinal || corrected)) {
+          job.event(lastPreviewTranslation, displayOriginal, false)
+        } else null
+        if (isFinal) {
+          currentUtteranceId = nextUtteranceId()
+          lastSubmittedPartialText = ""
+          lastPreviewTranslation = ""
+          partialDebounceJob?.cancel()
+          partialDebounceJob = null
+          pendingPartial = null
+          pendingFinals.addLast(job)
+          debounceMs = 0L
+        } else {
+          lastSubmittedPartialText = trimmed
+          pendingPartial = job
+          debounceMs = if (job.sotto != null) 0L else translator.preferredPartialDebounceMs
+        }
       }
+      preview?.let { onEvent?.invoke(it) }
     }
 
-    preview?.let { onEvent?.invoke(it) }
     if (debounceMs == 0L) drain() else schedulePartialDrain(expectedGen, debounceMs)
   }
 
@@ -488,6 +497,7 @@ internal class AndroidLocalTranslationPipeline(
         ?: pendingPartial?.takeIf { partialDebounceJob == null }?.also { pendingPartial = null }
         ?: return
       inFlight = true
+      inFlightPartial = picked.takeIf { !it.isFinal }
       picked
     }
 
@@ -501,20 +511,28 @@ internal class AndroidLocalTranslationPipeline(
           }
         }
         val translated = outcome?.text?.trim().orEmpty()
-        val event = synchronized(stateLock) {
-          if (!active || generation != next.generation || translated.isEmpty()) return@launch
-          if (next.sotto != null && !next.isFinal) {
-            // A late or pre-glossary-edit translation must never rewind English or repopulate a stale preview.
-            val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
-              outcome!!.lexiconRevision != lexiconRevision
-            if (next.utteranceId != currentUtteranceId ||
-              staleLexicon ||
-              !lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)) return@launch
-            lastPreviewTranslation = translated
-            next.event(translated, lastSubmittedPartialText, false)
-          } else next.event(translated, next.displayOriginal, next.isFinal)
+        if (translated.isNotEmpty()) {
+          synchronized(deliveryLock) {
+            val event = synchronized(stateLock) {
+              if (!active || generation != next.generation) return@synchronized null
+              if (next.sotto != null && !next.isFinal) {
+                // A late or pre-glossary-edit translation must never rewind English or repopulate a stale preview.
+                val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
+                  outcome!!.lexiconRevision != lexiconRevision
+                if (next.utteranceId != currentUtteranceId ||
+                  staleLexicon ||
+                  !lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)) {
+                  return@synchronized null
+                }
+                lastPreviewTranslation = translated
+                next.event(translated, lastSubmittedPartialText, false)
+              } else {
+                next.event(translated, next.displayOriginal, next.isFinal)
+              }
+            }
+            if (event != null) onEvent?.invoke(event)
+          }
         }
-        onEvent?.invoke(event)
       } catch (e: CancellationException) {
         throw e
       } catch (t: Throwable) {
@@ -523,6 +541,7 @@ internal class AndroidLocalTranslationPipeline(
         val shouldContinue = synchronized(stateLock) {
           if (generation == next.generation) {
             inFlight = false
+            inFlightPartial = null
             active && (pendingFinals.isNotEmpty() || (pendingPartial != null && partialDebounceJob == null))
           } else {
             false

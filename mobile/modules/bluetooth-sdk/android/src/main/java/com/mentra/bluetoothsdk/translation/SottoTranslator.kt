@@ -160,13 +160,12 @@ internal class SottoTranslator(
     }
   }
 
-  fun updateLexicon(newLexicon: TaiwanLexicon, revision: Long = 0L) {
+  fun updateLexicon(newLexicon: TaiwanLexicon, revision: Long) {
     if (multilingualTarget != null) return
     synchronized(lexiconLock) {
-      val nextRevision = if (revision > 0L) revision else (pendingLexicon?.revision ?: 0L) + 1L
       val current = pendingLexicon
-      if (current == null || nextRevision >= current.revision) {
-        pendingLexicon = PendingLexicon(nextRevision, newLexicon)
+      if (current == null || revision >= current.revision) {
+        pendingLexicon = PendingLexicon(revision, newLexicon)
       }
     }
   }
