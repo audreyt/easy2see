@@ -1,58 +1,90 @@
-/* Easy2See: a letter on paper.
-   Color and type from Easy2Say; layout restraint from pi-ds4 / pi.dev.
+/* Easy2See: an Audrey Tang broadsheet.
+   Palette, type and rhythm follow audreyt.org's "Civic Broadsheet" system.
    See ../DESIGN.md for the reference mapping. */
 
+/* Latin faces stop at Latin ranges so CJK punctuation stays in Iansui. */
 @font-face {
-  font-family: "Newsreader";
+  font-family: "Spectral";
   font-style: normal;
   font-weight: 400 500;
   font-display: swap;
-  src: url("/assets/fonts/newsreader-latin.woff2") format("woff2");
+  src: url("/assets/fonts/spectral-400.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-2026, U+2030-203A, U+20AC, U+2122, U+2190-2199, U+2212;
 }
 
 @font-face {
-  font-family: "Newsreader";
+  font-family: "Spectral";
   font-style: italic;
   font-weight: 400 500;
   font-display: swap;
-  src: url("/assets/fonts/newsreader-italic-latin.woff2") format("woff2");
+  src: url("/assets/fonts/spectral-400i.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-2026, U+2030-203A, U+20AC, U+2122, U+2190-2199, U+2212;
 }
 
 @font-face {
-  font-family: "DM Sans";
+  font-family: "Spectral";
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("/assets/fonts/spectral-600.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-2026, U+2030-203A, U+20AC, U+2122, U+2190-2199, U+2212;
+}
+
+@font-face {
+  font-family: "Outfit";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/assets/fonts/outfit.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-2026, U+2030-203A, U+20AC, U+2122, U+2190-2199, U+2212;
+}
+
+@font-face {
+  font-family: "Monaspace Argon";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/monaspace-argon-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Monaspace Argon";
   font-style: normal;
   font-weight: 500 700;
   font-display: swap;
-  src: url("/assets/fonts/dm-sans-latin.woff2") format("woff2");
+  src: url("/assets/fonts/monaspace-argon-500.woff2") format("woff2");
 }
 
+/* Subset to the characters these pages use; rebuild it when the Chinese copy changes (DESIGN.md). */
 @font-face {
-  font-family: "JetBrains Mono";
+  font-family: "Iansui";
   font-style: normal;
-  font-weight: 400 500;
+  font-weight: 400;
   font-display: swap;
-  src: url("/assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  src: url("/assets/fonts/iansui-site.woff2") format("woff2");
 }
 
 :root {
-  /* Easy2Say light */
-  --paper: #faf8f3;
-  --shell: #f2efe8;
-  --ink: #1c1718;
-  --text: #2a2325;
-  --plum: #4d2a33;
-  --muted: #75685f;
-  --stone: #b2a496;
-  --border: #e5ddd2;
-  --peach: #fadbc9;
-  --coral: #f4a499;
-  --coral-deep: #d97967;
-  /* Derived from coral-deep so accent text reaches 4.5:1 on paper. */
-  --accent: #a9503f;
+  --paper: #f9f7ef;
+  --warm: #f1ede1;
+  --surface: #ffffff;
+  --ink: #0b1425;
+  --ink-soft: #132039;
+  --text: #22313f;
+  --slate: #394751;
+  --muted: #525f6d;
+  --border: #dcd7c9;
+  --cobalt: #184b90;
+  --gold: #b0361b;
+  --gold-light: #ffa380;
+  --teal: #146572;
+  --seal: #c23a1c;
+  /* Decorative strokes only, never behind small text. */
+  --sun: #f7532b;
 
-  --serif: "Newsreader", "Iowan Old Style", "Songti TC", "Noto Serif TC", "PMingLiU", Georgia, serif;
-  --display: "DM Sans", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
-  --mono: "JetBrains Mono", "SFMono-Regular", "PingFang TC", "Microsoft JhengHei", Consolas, monospace;
+  --serif: "Spectral", "Iansui", "Songti TC", "Noto Serif TC", Georgia, serif;
+  --display: var(--serif);
+  --sans: "Outfit", "Iansui", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+  --mono: "Monaspace Argon", ui-monospace, "SF Mono", Menlo, "Iansui", monospace;
 
   --s1: 0.25rem;
   --s2: 0.5rem;
@@ -66,25 +98,7 @@
   --frame: clamp(1.25rem, 5vw, 2rem);
   --text-body: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
   --text-ui: 0.72rem;
-  color-scheme: light dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* Easy2Say dark */
-    --paper: #1d1719;
-    --shell: #211a1c;
-    --ink: #f2ece4;
-    --text: #cfc4ba;
-    --muted: #97887d;
-    --stone: #8a7d70;
-    --border: #382e30;
-    --peach: #d29a80;
-    --coral: #f4a499;
-    --coral-deep: #e58b78;
-    --accent: #f4a499;
-    --plum: #f4a499;
-  }
+  color-scheme: light;
 }
 
 *,
@@ -107,9 +121,10 @@ body {
   background: var(--paper);
   font-family: var(--serif);
   font-size: var(--text-body);
-  line-height: 1.7;
+  line-height: 1.76;
   overflow-wrap: break-word;
   text-rendering: optimizeLegibility;
+  text-spacing-trim: trim-start;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -123,22 +138,21 @@ main {
 }
 
 :focus-visible {
-  outline: 2px solid var(--coral-deep);
+  outline: 2px solid var(--cobalt);
   outline-offset: 3px;
 }
 
 a {
-  color: inherit;
-  text-decoration: underline dotted;
-  text-decoration-color: var(--stone);
-  text-decoration-thickness: 0.06em;
-  text-underline-offset: 0.2em;
+  color: var(--cobalt);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+  text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
 }
 
 a:hover {
-  color: var(--accent);
-  text-decoration-style: solid;
-  text-decoration-color: var(--coral-deep);
+  color: var(--gold);
+  text-decoration-color: currentColor;
 }
 
 .column {
@@ -152,21 +166,20 @@ a:hover {
   top: -4rem;
   z-index: 10;
   padding: var(--s2) var(--s3);
-  color: var(--paper);
-  background: var(--ink);
-  font-family: var(--mono);
-  font-size: var(--text-ui);
-  letter-spacing: 0.08em;
+  color: var(--ink);
+  background: var(--surface);
+  font-family: var(--sans);
+  font-size: 0.9rem;
   text-decoration: none;
 }
 
 .skip:focus {
   top: var(--s3);
-  color: var(--paper);
 }
 
 .letterhead {
   border-bottom: 1px solid var(--border);
+  background: var(--paper);
 }
 
 .letterhead .column {
@@ -176,11 +189,7 @@ a:hover {
   justify-content: space-between;
   gap: var(--s2) var(--s4);
   padding-block: var(--s3);
-  font-family: var(--mono);
-  font-size: var(--text-ui);
-  font-weight: 500;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font: 500 1rem/1.3 var(--sans);
 }
 
 .letterhead a {
@@ -190,15 +199,18 @@ a:hover {
 .mark {
   display: inline-flex;
   align-items: center;
-  gap: var(--s2);
+  gap: 0.6rem;
   color: var(--ink);
+  font: 600 1.24rem/1.2 var(--serif);
+  letter-spacing: -0.025em;
+  text-decoration: none;
 }
 
 .mark-glyph {
   display: block;
   width: 2.4rem;
   height: 0.8rem;
-  background: var(--accent);
+  background: var(--seal);
   -webkit-mask: url("/assets/easy2see-mark.svg") center / contain no-repeat;
   mask: url("/assets/easy2see-mark.svg") center / contain no-repeat;
 }
@@ -227,7 +239,7 @@ html:lang(zh-TW) h1,
 html:lang(zh-TW) h2,
 html:lang(zh-TW) h3 {
   line-height: 1.4;
-  letter-spacing: 0;
+  letter-spacing: 0.02em;
 }
 
 html:lang(zh-TW) h1 em {
@@ -244,14 +256,14 @@ html:lang(zh-TW) .label {
 
 .letterhead nav a {
   padding-block: var(--s1);
-  color: var(--muted);
+  color: var(--ink);
   border-bottom: 1px solid transparent;
 }
 
 .letterhead nav a:hover,
 .letterhead nav a[aria-current="page"] {
-  color: var(--ink);
-  border-bottom-color: var(--coral-deep);
+  color: var(--gold);
+  border-bottom-color: var(--sun);
 }
 
 h1,
@@ -260,33 +272,33 @@ h3 {
   margin: 0;
   color: var(--ink);
   font-family: var(--display);
-  font-weight: 700;
-  letter-spacing: -0.03em;
+  font-weight: 400;
+  letter-spacing: -0.025em;
   line-height: 1.12;
   text-wrap: balance;
 }
 
 h1 {
-  font-size: clamp(2.1rem, 1.4rem + 3vw, 3.4rem);
+  font-size: clamp(2.4rem, 1.6rem + 3.4vw, 4rem);
 }
 
 h1 em {
-  color: var(--accent);
+  color: var(--gold);
   font-family: var(--serif);
+  font-style: italic;
   font-weight: 400;
-  letter-spacing: -0.02em;
 }
 
 h2 {
-  font-size: clamp(1.4rem, 1.2rem + 0.8vw, 1.75rem);
-  font-weight: 600;
-  letter-spacing: -0.025em;
+  font-size: clamp(1.6rem, 1.3rem + 1vw, 2.4rem);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
 
 h3 {
-  font-size: 1.1rem;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-size: 1.25rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 p {
@@ -295,7 +307,7 @@ p {
 
 strong {
   color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .eyebrow,
@@ -309,9 +321,20 @@ strong {
 }
 
 .eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 13px;
   margin: 0 0 var(--s3);
-  color: var(--accent);
+  color: var(--gold);
   font-weight: 500;
+}
+
+.eyebrow::before {
+  content: "";
+  flex: none;
+  width: 2.5em;
+  height: 2px;
+  background: var(--sun);
 }
 
 .meta {
@@ -321,10 +344,15 @@ strong {
 
 .lede {
   margin-top: var(--s4);
-  color: var(--ink);
-  font-size: clamp(1.2rem, 1.1rem + 0.5vw, 1.4rem);
-  line-height: 1.55;
+  color: var(--slate);
+  font-size: clamp(1.2rem, 1.1rem + 0.5vw, 1.45rem);
+  font-style: italic;
+  line-height: 1.5;
   text-wrap: pretty;
+}
+
+html:lang(zh-TW) .lede {
+  font-style: normal;
 }
 
 .hero,
@@ -339,8 +367,8 @@ strong {
 .note {
   margin: var(--s4) 0;
   padding: var(--s3) var(--s4);
-  background: var(--shell);
-  border-left: 2px solid var(--coral-deep);
+  background: var(--warm);
+  border-left: 2px solid var(--sun);
 }
 
 .note > :last-child {
@@ -349,12 +377,12 @@ strong {
 
 .note h2 {
   margin-bottom: var(--s2);
-  font-size: 1.2rem;
+  font-size: 1.35rem;
 }
 
 .label {
   margin-right: var(--s2);
-  color: var(--accent);
+  color: var(--gold);
   font-weight: 500;
 }
 
@@ -385,9 +413,8 @@ strong {
 .row dt {
   color: var(--ink);
   font-family: var(--display);
-  font-size: 1.1rem;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-size: 1.2rem;
+  letter-spacing: -0.01em;
 }
 
 .row dd {
@@ -451,17 +478,16 @@ strong {
 }
 
 .prose li::marker {
-  color: var(--coral-deep);
+  color: var(--gold);
   font-family: var(--mono);
   font-size: 0.85em;
 }
 
 .site-footer {
   margin-top: var(--s5);
-  padding-block: var(--s4);
-  color: var(--muted);
-  background: var(--shell);
-  border-top: 1px solid var(--border);
+  padding-block: var(--s5);
+  color: #ced6df;
+  background: var(--ink);
   font-family: var(--mono);
   font-size: var(--text-ui);
   letter-spacing: 0.04em;
@@ -477,14 +503,14 @@ strong {
 }
 
 .site-footer a {
-  color: var(--text);
+  color: var(--gold-light);
 }
 
 .site-footer a:hover {
-  color: var(--accent);
+  color: #ffffff;
 }
 
 .i18n{display:contents}
 html[data-lang="zh"] .i18n[lang="en"],html:not([data-lang="zh"]) .i18n[lang="zh-TW"]{display:none}
-.lang-option{font:inherit;letter-spacing:inherit;text-transform:inherit;background:none;border:0;border-bottom:1px solid transparent;padding:var(--s1) 0;color:var(--muted);cursor:pointer}
-.lang-option:hover,.lang-option[aria-pressed="true"]{color:var(--ink);border-bottom-color:var(--coral-deep)}
+.lang-option{font:inherit;letter-spacing:inherit;text-transform:inherit;background:none;border:0;border-bottom:1px solid transparent;padding:var(--s1) 0;color:var(--ink);cursor:pointer}
+.lang-option:hover,.lang-option[aria-pressed="true"]{color:var(--gold);border-bottom-color:var(--sun)}

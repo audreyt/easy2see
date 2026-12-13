@@ -1,59 +1,54 @@
 # Easy2See site: design record
 
-Three static pages (`/`, `/support/`, `/privacy/`) and one stylesheet (`assets/site.css`). No JavaScript, no framework, no analytics, no third-party requests. This file is not a served page; `.assetsignore` and the deploy step decide what ships.
+Five static pages (`/`, `/security/`, `/download/`, `/support/`, `/privacy/`), two stylesheets (`assets/site.css` for tokens, fonts and reading pages; `assets/voices.css` for the illustrated layouts every page opts into with `body.voices`) and one small script (`assets/voices.js`, the EN / 華文 toggle). No framework, no analytics, no third-party requests. This file is not a served page; `.assetsignore` and the deploy step decide what ships.
 
 ## Direction
 
-The user asked for an aesthetic that is completely compatible with the sibling `pi-ds4` guide and the wider pi.dev world, with color tone and fonts taken from the closer sibling `Easy2Say`. Priority order when the references disagree:
+Easy2See reads as a sibling publication of [audreyt.org](https://audreyt.org/) and follows its "Civic Broadsheet" system (`audreyt.org/DESIGN.md`): warm cream paper, midnight ink, Spectral display and body type at weight 400, Outfit for navigation and buttons, Monaspace Argon caps for eyebrows with a vermilion tick, cobalt links, terracotta accents, hairline rules, and always-dark ink chambers for narrative turns. Where audreyt.org and this file disagree, audreyt.org wins.
 
-1. **Easy2Say wins on color and type.** Palette, font families, and light/dark values are copied exactly.
-2. **pi-ds4 / pi.dev win on layout and restraint.** A letter on paper: one reading column, quiet mono letterhead, hairline rules, dotted links, nothing that moves, no cards, no pills, no hero graphic.
-3. The old design (dark SaaS, pill nav, big "lens" graphic, rounded cards, mint accent) is removed entirely.
+What we deliberately do not copy: the vertical `唐鳳` seal (Audrey's personal chop, not the product's mark) and the dark theme (the site stays light, `color-scheme: light`).
 
-## Reference mapping
+## Tokens (`:root` of `assets/site.css`, values from audreyt.org light mode)
 
-| Concern          | Source                         | What we take                                                                                                                                                                                |
-| ---------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Palette (light)  | Easy2Say `docs/css/styles.css` | paper `#faf8f3`, shell `#f2efe8`, ink `#1c1718`, text `#2a2325`, plum `#4d2a33`, muted `#75685f`, stone `#b2a496`, border `#e5ddd2`, peach `#fadbc9`, coral `#f4a499`, coral-deep `#d97967` |
-| Palette (dark)   | Easy2Say                       | paper `#1d1719`, shell `#211a1c`, ink `#f2ece4`, text `#cfc4ba`, muted `#97887d`, stone `#8a7d70`, border `#382e30`, peach `#d29a80`, coral `#f4a499`, coral-deep `#e58b78`                 |
-| Body font        | Easy2Say                       | Newsreader (reading serif)                                                                                                                                                                  |
-| Display font     | Easy2Say                       | DM Sans (headings, brand, feature names)                                                                                                                                                    |
-| UI font          | Easy2Say                       | JetBrains Mono (letterhead, nav, labels, tags)                                                                                                                                              |
-| Light/dark       | Easy2Say + pi-ds4              | `prefers-color-scheme` only; `color-scheme: light dark`; no toggle, so no JS                                                                                                                |
-| Reading measure  | pi-ds4 (`--column: 46rem`)     | one column, 46rem, prose-first                                                                                                                                                              |
-| Letterhead       | pi-ds4 / pi.dev                | small uppercase mono bar: mark, name, three links                                                                                                                                           |
-| Links            | pi-ds4                         | inherit color, dotted underline, solid on hover                                                                                                                                             |
-| Rules            | pi-ds4                         | 1px hairlines between sections; no boxes, no shadows                                                                                                                                        |
-| Headline         | pi.dev + Easy2Say              | DM Sans headline with one italic Newsreader phrase in the accent (Easy2Say `h1 em`, pi.dev "yours")                                                                                         |
-| Controls / tags  | pi.dev                         | mono caps in square brackets, e.g. `[ NEEDS DISPLAY GLASSES ]`                                                                                                                              |
-| Selection, focus | pi-ds4 + Easy2Say              | ink-on-paper selection, 2px coral-deep focus ring                                                                                                                                           |
+| Token          | Value     | Use                                                                    |
+| -------------- | --------- | ---------------------------------------------------------------------- |
+| `--paper`      | `#f9f7ef` | page ground                                                            |
+| `--warm`       | `#f1ede1` | lifted band (`.listening`, notes)                                      |
+| `--surface`    | `#ffffff` | ticket, skip link                                                      |
+| `--ink`        | `#0b1425` | headings, pill button, always-dark chambers (`.tomorrow`, colophons)   |
+| `--text`       | `#22313f` | body                                                                   |
+| `--slate`      | `#394751` | italic intros and ledes                                                |
+| `--muted`      | `#525f6d` | receipts, meta                                                         |
+| `--border`     | `#dcd7c9` | hairlines                                                              |
+| `--cobalt`     | `#184b90` | links (38% underline, full on hover), focus ring                       |
+| `--gold`       | `#b0361b` | eyebrows, `h1 em`, hover, list markers                                 |
+| `--gold-light` | `#ffa380` | accents on ink                                                         |
+| `--teal`       | `#146572` | illustration mineral hue                                               |
+| `--seal`       | `#c23a1c` | the Easy2See glasses mark                                              |
+| `--sun`        | `#f7532b` | decorative strokes only: eyebrow ticks, nav underline, ticket shadow   |
 
-pi.dev itself (inspected in the browser) uses Plantin Now and Departure Mono with a blue accent and a faint grid. We deliberately do not copy those fonts or the blue: that would override the Easy2Say tone the user asked for.
+Font stacks: `--serif` / `--display` (Spectral, then Iansui), `--sans` (Outfit), `--mono` (Monaspace Argon).
 
-## Tokens (all in `:root` of `assets/site.css`)
-
-Color tokens above, plus: `--serif`, `--display`, `--mono` stacks; `--column: 46rem`; spacing scale `--s1..--s7` (0.25, 0.5, 1, 1.5, 2.5, 4, 6 rem); `--rule: 1px solid var(--border)`; sizes `--text-body` (clamp 1.0625 to 1.1875rem), `--text-ui` (0.72rem mono).
-
-Text accent: `--accent` is plum in light and coral in dark. `--accent` in light is `#a9503f`, a darkened coral-deep (about 5:1 on paper). `--coral-deep` is used for decoration (underlines, markers, focus) because it does not reach 4.5:1 on paper.
+The illustrations in `assets/pqai/` (`room`, `people`, `captions`) and the inline RSA / ML-DSA print use the same palette: line ink `#0b1425`, cobalt and teal for the blues, `--sun` / `--seal` / `--gold` for the vermilions, skin tones unchanged. `social.svg` / `social.png` still carry the previous palette.
 
 ## Fonts: self-hosted
 
-Files in `assets/fonts/`, latin subset only, `font-display: swap`, same-origin, so no third-party font request is made.
+All in `assets/fonts/`, same-origin, `font-display: swap`. Latin faces carry audreyt.org's Latin `unicode-range` so CJK punctuation falls through to Iansui.
 
-| Family                      | File                                                      | Weights used | License                               |
-| --------------------------- | --------------------------------------------------------- | ------------ | ------------------------------------- |
-| Newsreader (variable, opsz) | `newsreader-latin.woff2`, `newsreader-italic-latin.woff2` | 400-500      | SIL OFL 1.1, `OFL-Newsreader.txt`     |
-| DM Sans (variable, opsz)    | `dm-sans-latin.woff2`                                     | 500-700      | SIL OFL 1.1, `OFL-DM-Sans.txt`        |
-| JetBrains Mono (variable)   | `jetbrains-mono-latin.woff2`                              | 400-500      | SIL OFL 1.1, `OFL-JetBrains-Mono.txt` |
+| Family          | File                                                          | License (SIL OFL 1.1) |
+| --------------- | ------------------------------------------------------------- | --------------------- |
+| Spectral        | `spectral-400.woff2`, `spectral-400i.woff2`, `spectral-600.woff2` | `OFL-Spectral.txt`    |
+| Outfit          | `outfit.woff2` (variable)                                     | `OFL-Outfit.txt`      |
+| Monaspace Argon | `monaspace-argon-400.woff2`, `monaspace-argon-500.woff2`      | `OFL-Monaspace.txt`   |
+| Iansui          | `iansui-site.woff2` (subset)                                  | `OFL-Iansui.txt`      |
 
-Source: Google Fonts (download only; the site never contacts it). Easy2Say also loads justfont Lanyang for Traditional Chinese; this site is English-only, so it is not included.
+The Latin files are copied from `audreyt.org/fonts/`. `iansui-site.woff2` contains only the CJK characters used on these five pages. After changing Chinese copy, rebuild it from `Iansui-Regular.ttf` (https://github.com/ButTaiwan/iansui):
 
-## Page structure
-
-- Letterhead: mark (the existing `easy2see-mark.svg`, recolored with a CSS mask so it reads on paper), `EASY2SEE`, nav (Home, Support, Privacy).
-- Home: headline and lede, status note, feature list (rows, not cards), "stays on your device", "Built on MentraOS" credit, "Why this fork", questions.
-- Support and Privacy: legal and help text unchanged, set as a letter.
-- Footer (identical on all pages): author, upstream credit with GitHub and Apache-2.0 links, page links, email.
+```sh
+cd cloud-v2/websites/easy2see
+python3 -c "import re,pathlib; t=''.join(pathlib.Path(p).read_text() for p in ['index.html','security/index.html','download/index.html','support/index.html','privacy/index.html']); print(''.join(sorted({c for c in t if ord(c)>=0x2E80 or 0x2000<=ord(c)<=0x206F})),end='')" > /tmp/e2s-cjk.txt
+pyftsubset Iansui-Regular.ttf --text-file=/tmp/e2s-cjk.txt --flavor=woff2 --layout-features='*' --output-file=assets/fonts/iansui-site.woff2
+```
 
 ## Content rules
 
