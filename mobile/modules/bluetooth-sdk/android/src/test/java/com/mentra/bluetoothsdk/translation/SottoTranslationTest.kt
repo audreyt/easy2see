@@ -1193,6 +1193,153 @@ class SottoTranslationTest {
     }
   }
 
+  @Test fun `delayed main queue with two completed previews queued before glossary save retains newer B without more speech`() {
+    runQueuedTwoPreviewsSaveScenario(
+      saves = listOf("Tenzin => 丹增老師\nTenzin Yangtso => 丹增老師全名\n"),
+      expectedPostEditText = "丹增老師全名",
+      forbiddenTexts = listOf("丹增", "丹增央措", "丹增老師"),
+    )
+  }
+
+  @Test fun `rapid consecutive glossary saves across two queued previews deliver newest B under latest revision`() {
+    runQueuedTwoPreviewsSaveScenario(
+      saves = listOf(
+        "Tenzin => 丹增一\nTenzin Yangtso => 丹增第一版\n",
+        "Tenzin => 丹增二\nTenzin Yangtso => 丹增最終版\n",
+      ),
+      expectedPostEditText = "丹增最終版",
+      forbiddenTexts = listOf("丹增", "丹增央措", "丹增一", "丹增二", "丹增第一版"),
+    )
+  }
+
+  private fun runQueuedTwoPreviewsSaveScenario(
+    saves: List<String>,
+    expectedPostEditText: String,
+    forbiddenTexts: List<String>,
+  ) {
+    val dir = files.newFolder()
+    writeModel(dir)
+    val executor = Executors.newFixedThreadPool(2)
+    val dispatcher = executor.asCoroutineDispatcher()
+    FakeMainThreadQueue().use { mainQueue ->
+      try {
+        val initialAPreview = CountDownLatch(1)
+        val initialBPreview = CountDownLatch(1)
+        val postEditBPreview = CountDownLatch(1)
+        val finalDone = CountDownLatch(1)
+        val offMainDispatches = AtomicInteger(0)
+
+        val rig = PipelineRig(
+          dir,
+          FIXTURE_SHA256,
+          dispatcher = dispatcher,
+          deliverOnMain = mainQueue::deliverOrPost,
+        )
+        val sdkEvents = Collections.synchronizedList(mutableListOf<Map<String, Any>>())
+        val sessionUnavailable = Collections.synchronizedList(mutableListOf<String>())
+        val session = AndroidTranslationSession(
+          GeminiApiKeyStore(),
+          { error("Cloud client opened") },
+          { event ->
+            val deliver = {
+              sdkEvents.add(event)
+              if (event["originalText"] == "Tenzin" && event["text"] == "" && event["isFinal"] == false) {
+                initialAPreview.countDown()
+              }
+              if (event["originalText"] == "Tenzin Yangtso" && event["text"] == "" && event["isFinal"] == false) {
+                initialBPreview.countDown()
+              }
+              if (event["originalText"] == "Tenzin Yangtso" && event["text"] == expectedPostEditText && event["isFinal"] == false) {
+                postEditBPreview.countDown()
+              }
+              if (event["originalText"] == "Tenzin Yangtso" && event["text"] == expectedPostEditText && event["isFinal"] == true) {
+                finalDone.countDown()
+              }
+            }
+            if (!mainQueue.isOnMainThread()) {
+              offMainDispatches.incrementAndGet()
+              mainQueue.post(deliver)
+            } else {
+              deliver()
+            }
+          },
+          sessionUnavailable::add,
+          { rig.pipeline },
+          sottoOnly = true,
+          bundledTargets = setOf("zh-TW"),
+        )
+        rig.pipeline.use {
+          session.setTranslation(true, listOf(mapOf("target" to "zh-TW")), "local")
+          // Hold main queue and stage recognizer A ("Tenzin") then recognizer B ("Tenzin Yangtso").
+          mainQueue.pause()
+          mainQueue.post { rig.speech.partial("Tenzin") }
+          mainQueue.post { rig.speech.partial("Tenzin Yangtso") }
+
+          // Run A only; wait for [recognizer B, deliver A (rev 0)].
+          mainQueue.runNext()
+          assertThat(initialAPreview.await(5, TimeUnit.SECONDS)).isTrue()
+          mainQueue.awaitQueuedCount(2)
+
+          // Run B before glossary save; wait for [deliver A (rev 0), deliver B (rev 0)].
+          mainQueue.runNext()
+          assertThat(initialBPreview.await(5, TimeUnit.SECONDS)).isTrue()
+          mainQueue.awaitQueuedCount(2)
+          assertThat(synchronized(sdkEvents) { sdkEvents.size }).isEqualTo(2)
+
+          // Publish glossary edit(s) on IO thread while both rev-0 deliveries await main execution.
+          val saveCompleted = CountDownLatch(1)
+          val saveThread = Thread {
+            for (raw in saves) {
+              session.updateLexicon(TaiwanLexicon.save(dir, raw))
+            }
+            saveCompleted.countDown()
+          }
+          saveThread.start()
+          assertThat(saveCompleted.await(5, TimeUnit.SECONDS))
+            .describedAs("updateLexicon must not block on the paused main queue")
+            .isTrue()
+          saveThread.join(5_000)
+          assertThat(saveThread.isAlive).isFalse()
+
+          val eventsAtSaveReturn = synchronized(sdkEvents) { sdkEvents.size }
+          assertThat(eventsAtSaveReturn).isEqualTo(2)
+
+          // Drain with NO further speech callback: newest undelivered B must render before any final.
+          mainQueue.resume()
+          assertThat(postEditBPreview.await(5, TimeUnit.SECONDS))
+            .describedAs("newest undelivered preview B must render under updated glossary without new speech")
+            .isTrue()
+
+          val postSaveBeforeFinal = synchronized(sdkEvents) { sdkEvents.drop(eventsAtSaveReturn) }
+          assertThat(postSaveBeforeFinal).hasSize(1)
+          assertThat(postSaveBeforeFinal.single()["originalText"]).isEqualTo("Tenzin Yangtso")
+          assertThat(postSaveBeforeFinal.single()["text"]).isEqualTo(expectedPostEditText)
+          assertThat(postSaveBeforeFinal.single()["isFinal"]).isEqualTo(false)
+
+          mainQueue.post { rig.speech.final("Tenzin Yangtso") }
+          assertThat(finalDone.await(5, TimeUnit.SECONDS)).isTrue()
+
+          val allPostSaveEvents = synchronized(sdkEvents) { sdkEvents.drop(eventsAtSaveReturn) }
+          assertThat(allPostSaveEvents.map { it["originalText"].toString() }).containsOnly("Tenzin Yangtso")
+          assertThat(allPostSaveEvents.map { it["text"].toString() }).doesNotContainAnyElementsOf(forbiddenTexts)
+          assertThat(allPostSaveEvents.any {
+            it["originalText"] == "Tenzin Yangtso" && it["text"] == expectedPostEditText && it["isFinal"] == false
+          }).isTrue()
+          assertThat(allPostSaveEvents.last()["originalText"]).isEqualTo("Tenzin Yangtso")
+          assertThat(allPostSaveEvents.last()["text"]).isEqualTo(expectedPostEditText)
+          assertThat(allPostSaveEvents.last()["isFinal"]).isEqualTo(true)
+          assertThat(offMainDispatches.get()).isEqualTo(0)
+          assertThat(rig.speech.startCount).isEqualTo(1)
+          assertThat(sessionUnavailable).isEmpty()
+          session.setTranslation(false, emptyList(), null)
+        }
+      } finally {
+        dispatcher.close()
+        executor.shutdownNow()
+      }
+    }
+  }
+
   @Test fun `missing multilingual pack does not disable Sotto or advertise a network fallback`() {
     val rig = PipelineRig(files.root, FIXTURE_SHA256, mapOf("es" to "Spanish")) { it != SottoTranslator.LMT }
     rig.pipeline.use { pipeline ->

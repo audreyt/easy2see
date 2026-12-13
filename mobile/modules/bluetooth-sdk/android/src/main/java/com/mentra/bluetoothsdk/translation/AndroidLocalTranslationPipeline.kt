@@ -236,8 +236,8 @@ internal class AndroidLocalTranslationPipeline(
     deliverOnMain = mainThreadDeliverer(),
   )
 
-  override var onEvent: ((Map<String, Any>) -> Unit)? = null
-  override var onUnavailable: ((String) -> Unit)? = null
+  @Volatile override var onEvent: ((Map<String, Any>) -> Unit)? = null
+  @Volatile override var onUnavailable: ((String) -> Unit)? = null
 
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val stateLock = Any()
@@ -256,6 +256,7 @@ internal class AndroidLocalTranslationPipeline(
   private var inFlight = false
   private var inFlightPartial: TranslationJob? = null
   private var pendingPartial: TranslationJob? = null
+  private var undeliveredPartial: TranslationJob? = null
   private val pendingFinals = ArrayDeque<TranslationJob>()
   private var partialDebounceJob: Job? = null
   private var prepareJob: Job? = null
@@ -272,6 +273,12 @@ internal class AndroidLocalTranslationPipeline(
     val targetWireTag: String,
     val generation: Long,
     val sotto: SottoTranslator?,
+  )
+
+  private data class DeferredLexiconRequeue(
+    val generation: Long,
+    val lexiconRevision: Long,
+    val job: TranslationJob,
   )
 
   private fun nextUtteranceId(): String = "al-${utteranceCounter.incrementAndGet()}"
@@ -349,9 +356,14 @@ internal class AndroidLocalTranslationPipeline(
         false
       }
       if (!ready) {
-        val shouldNotify = synchronized(stateLock) { active && generation == gen && !this@AndroidLocalTranslationPipeline.secondaryFallback }
+        var callback: ((String) -> Unit)? = null
+        val shouldNotify = synchronized(stateLock) {
+          val ok = active && generation == gen && !this@AndroidLocalTranslationPipeline.secondaryFallback
+          if (ok) callback = onUnavailable
+          ok
+        }
         log("AndroidLocalTranslate: translator prepare unavailable direction=$direction secondary=$secondaryFallback")
-        if (shouldNotify) onUnavailable?.invoke("android-local-translation-unavailable")
+        if (shouldNotify) callback?.invoke("android-local-translation-unavailable")
       }
     }
     synchronized(stateLock) {
@@ -361,16 +373,46 @@ internal class AndroidLocalTranslationPipeline(
   }
 
   override fun updateLexicon(lexicon: TaiwanLexicon) {
+    var deferredRequeue: DeferredLexiconRequeue? = null
     synchronized(deliveryLock) {
       synchronized(stateLock) {
-        if (!active || activeDirection != LocalTranslationDirection.EN_TO_ZH_TW) return
+        if (!active || activeDirection != LocalTranslationDirection.EN_TO_ZH_TW || activeSotto == null) return
         val nextRevision = ++lexiconRevision
         lastPreviewTranslation = ""
-        val queued = pendingPartial?.takeIf { it.utteranceId == currentUtteranceId }
-          ?: inFlightPartial?.takeIf { it.utteranceId == currentUtteranceId }
-        pendingPartial = queued
-        lastSubmittedPartialText = queued?.sourceText ?: ""
         activeSotto?.updateLexicon(lexicon, nextRevision)
+        val pendingOrInFlight = pendingPartial?.takeIf { it.utteranceId == currentUtteranceId }
+          ?: inFlightPartial?.takeIf { it.utteranceId == currentUtteranceId }
+        val newestUndelivered = undeliveredPartial?.takeIf { it.utteranceId == currentUtteranceId }
+        if (pendingOrInFlight != null) {
+          pendingPartial = pendingOrInFlight
+          lastSubmittedPartialText = pendingOrInFlight.sourceText
+        } else if (newestUndelivered != null) {
+          pendingPartial = null
+          lastSubmittedPartialText = newestUndelivered.sourceText
+          deferredRequeue = DeferredLexiconRequeue(generation, nextRevision, newestUndelivered)
+        } else {
+          pendingPartial = null
+          lastSubmittedPartialText = ""
+        }
+      }
+    }
+    deferredRequeue?.let { req ->
+      deliverOnMain {
+        val shouldDrain = synchronized(stateLock) {
+          if (!active || generation != req.generation || lexiconRevision != req.lexiconRevision) {
+            return@synchronized false
+          }
+          if (undeliveredPartial !== req.job || req.job.utteranceId != currentUtteranceId) {
+            return@synchronized false
+          }
+          if (pendingPartial != null || inFlightPartial != null) {
+            return@synchronized false
+          }
+          pendingPartial = req.job
+          lastSubmittedPartialText = req.job.sourceText
+          !inFlight && partialDebounceJob == null
+        }
+        if (shouldDrain) drain()
       }
     }
   }
@@ -403,6 +445,7 @@ internal class AndroidLocalTranslationPipeline(
     activeSotto = null
     activeTargetWireTag = ""
     pendingPartial = null
+    undeliveredPartial = null
     pendingFinals.clear()
     partialDebounceJob?.cancel()
     partialDebounceJob = null
@@ -427,6 +470,7 @@ internal class AndroidLocalTranslationPipeline(
     val debounceMs: Long
     synchronized(deliveryLock) {
       val preview: Map<String, Any>?
+      var callback: ((Map<String, Any>) -> Unit)? = null
       synchronized(stateLock) {
         if (!active || generation != expectedGen) return
         val direction = activeDirection ?: return
@@ -456,6 +500,7 @@ internal class AndroidLocalTranslationPipeline(
         preview = if (job.sotto != null && (!isFinal || corrected)) {
           job.event(lastPreviewTranslation, displayOriginal, false)
         } else null
+        callback = onEvent
         if (isFinal) {
           currentUtteranceId = nextUtteranceId()
           lastSubmittedPartialText = ""
@@ -463,18 +508,28 @@ internal class AndroidLocalTranslationPipeline(
           partialDebounceJob?.cancel()
           partialDebounceJob = null
           pendingPartial = null
+          undeliveredPartial = null
           pendingFinals.addLast(job)
           debounceMs = 0L
         } else {
           lastSubmittedPartialText = trimmed
           pendingPartial = job
+          undeliveredPartial = job
           debounceMs = if (job.sotto != null) 0L else translator.preferredPartialDebounceMs
         }
       }
-      preview?.let { onEvent?.invoke(it) }
+      preview?.let { callback?.invoke(it) }
     }
 
     if (debounceMs == 0L) drain() else schedulePartialDrain(expectedGen, debounceMs)
+  }
+
+  private fun isCurrentSottoPartialLocked(job: TranslationJob, outcomeRevision: Long): Boolean {
+    val staleLexicon = job.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
+      outcomeRevision != lexiconRevision
+    return job.utteranceId == currentUtteranceId &&
+      !staleLexicon &&
+      lastSubmittedPartialText.startsWith(job.sourceText, ignoreCase = true)
   }
 
   private fun TranslationJob.event(translation: String, original: String, final: Boolean): Map<String, Any> = mapOf(
@@ -527,52 +582,40 @@ internal class AndroidLocalTranslationPipeline(
           if (translated.isEmpty() || !active || generation != next.generation) {
             false
           } else if (next.sotto != null && !next.isFinal) {
-            val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
-              outcome!!.lexiconRevision != lexiconRevision
-            next.utteranceId == currentUtteranceId &&
-              !staleLexicon &&
-              lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)
+            val valid = isCurrentSottoPartialLocked(next, outcome!!.lexiconRevision)
+            if (valid && pendingPartial === next) {
+              pendingPartial = null
+            }
+            valid
           } else {
             true
           }
         }
         if (shouldDeliver) {
           deliverOnMain {
-            var requeued = false
             synchronized(deliveryLock) {
+              var callback: ((Map<String, Any>) -> Unit)? = null
               val event = synchronized(stateLock) {
                 if (!active || generation != next.generation) return@synchronized null
-                if (next.sotto != null && !next.isFinal) {
+                val built = if (next.sotto != null && !next.isFinal) {
                   // Re-validate on the main delivery thread right before inline SDK listener
                   // dispatch so a pre-edit worker result queued behind a recognizer callback
                   // can never cross glossary publication or rewind a newer preview.
-                  val staleLexicon = next.direction == LocalTranslationDirection.EN_TO_ZH_TW &&
-                    outcome!!.lexiconRevision != lexiconRevision
-                  if (next.utteranceId != currentUtteranceId ||
-                    staleLexicon ||
-                    !lastSubmittedPartialText.startsWith(next.sourceText, ignoreCase = true)) {
-                    if (staleLexicon &&
-                      next.utteranceId == currentUtteranceId &&
-                      pendingPartial == null &&
-                      inFlightPartial == null &&
-                      pendingFinals.isEmpty() &&
-                      lastSubmittedPartialText.isEmpty()
-                    ) {
-                      pendingPartial = next
-                      lastSubmittedPartialText = next.sourceText
-                      requeued = true
-                    }
+                  if (!isCurrentSottoPartialLocked(next, outcome!!.lexiconRevision)) {
                     return@synchronized null
                   }
                   lastPreviewTranslation = translated
+                  if (undeliveredPartial === next) undeliveredPartial = null
                   next.event(translated, lastSubmittedPartialText, false)
                 } else {
+                  if (!next.isFinal && undeliveredPartial === next) undeliveredPartial = null
                   next.event(translated, next.displayOriginal, next.isFinal)
                 }
+                callback = onEvent
+                built
               }
-              if (event != null) onEvent?.invoke(event)
+              if (event != null) callback?.invoke(event)
             }
-            if (requeued) drain()
           }
         }
       } catch (e: CancellationException) {
